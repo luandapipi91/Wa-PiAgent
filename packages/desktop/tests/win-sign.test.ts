@@ -21,7 +21,13 @@ import {
 	existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+
+/**
+ * POSIX 风格的假路径 → 宿主风格的等价值：被测代码用 path.join 拼路径（Windows 下是反斜杠），
+ * 断言里写 "/opt/bin/lib" 在 Windows 上必失败。其余分隔符保留（与大小写类断言无关）。
+ */
+const hostPath = (p: string) => p.split("/").join(sep);
 
 const winSign = require("../scripts/win-sign.cjs");
 
@@ -84,13 +90,13 @@ describe("parseVerifyOutput（必须按文本判定，退出码不可信）", ()
 describe("resolveOsslsigncode（工具来源优先级）", () => {
 	test("WA_PI_OSSLSIGNCODE 环境变量最高优先，且带出同目录 lib 的 DYLD_LIBRARY_PATH", () => {
 		const r = winSign.resolveOsslsigncode({
-			env: { WA_PI_OSSLSIGNCODE: "/opt/bin/osslsigncode" },
+			env: { WA_PI_OSSLSIGNCODE: hostPath("/opt/bin/osslsigncode") },
 			home: "/Users/x",
-			exists: (p: string) => p === "/opt/bin/lib",
+			exists: (p: string) => p === hostPath("/opt/bin/lib"),
 			readdir: () => [],
 		});
-		expect(r.path).toBe("/opt/bin/osslsigncode");
-		expect(r.env.DYLD_LIBRARY_PATH).toBe("/opt/bin/lib");
+		expect(r.path).toBe(hostPath("/opt/bin/osslsigncode"));
+		expect(r.env.DYLD_LIBRARY_PATH).toBe(hostPath("/opt/bin/lib"));
 	});
 
 	test("扫描 electron-builder 缓存：多个 winCodeSign 版本取最新的 10.12 二进制", () => {
@@ -99,15 +105,16 @@ describe("resolveOsslsigncode（工具来源优先级）", () => {
 			home: "/Users/x",
 			exists: () => true,
 			readdir: (p: string) => {
-				if (p.includes("/winCodeSign")) {
+				if (p.includes("winCodeSign")) {
 					return ["winCodeSign-2.6.0", "winCodeSign-2.10.0"];
 				}
 				return [];
 			},
 		});
 		expect(r.path).toContain("winCodeSign-2.10.0");
-		expect(r.path).toContain("darwin/10.12/osslsigncode");
-		expect(r.env.DYLD_LIBRARY_PATH).toContain("darwin/10.12/lib");
+		// 缓存内相对路径由 path.join 拼出（Windows 下为反斜杠），断言用 hostPath 换算
+		expect(r.path).toContain(hostPath("darwin/10.12/osslsigncode"));
+		expect(r.env.DYLD_LIBRARY_PATH).toContain(hostPath("darwin/10.12/lib"));
 	});
 
 	test("全都没有 → null（由调用方给出修复指引）", () => {

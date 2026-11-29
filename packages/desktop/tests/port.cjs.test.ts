@@ -123,7 +123,7 @@ test("killPortOccupants: netstat PID 是死进程（幽灵占用）→ 回退扫
 	if (process.platform !== "win32") return;
 	// 真实占用一个端口：杀完 netstat 给的死 PID 后 isPortInUse 仍为 true，模拟幽灵句柄
 	const s = createServer();
-	await new Promise<void>((r) => s.listen(59778, r));
+	await new Promise<void>((r) => s.listen(59778, "127.0.0.1", r));
 	const savedDir = process.env.WA_PI_DIR;
 	process.env.WA_PI_DIR = "C:\\wa-pi-ghost";
 	const calls: { cmd: string; args: string[] }[] = [];
@@ -176,7 +176,7 @@ test("killPortOccupants: netstat PID 是死进程（幽灵占用）→ 回退扫
 test("killPortOccupants: 幽灵扫描不误杀 CLI 模式 / 其他数据目录的进程", async () => {
 	if (process.platform !== "win32") return;
 	const s = createServer();
-	await new Promise<void>((r) => s.listen(59779, r));
+	await new Promise<void>((r) => s.listen(59779, "127.0.0.1", r));
 	const savedDir = process.env.WA_PI_DIR;
 	process.env.WA_PI_DIR = "C:\\wa-pi-ghost";
 	const calls: { cmd: string; args: string[] }[] = [];
@@ -245,7 +245,7 @@ test("killPortOccupants: 幽灵扫描不误杀 CLI 模式 / 其他数据目录�
 test("killPortOccupants: 幽灵扫描也找不到我方进程 → 不抛错，返回已杀 PID", async () => {
 	if (process.platform !== "win32") return;
 	const s = createServer();
-	await new Promise<void>((r) => s.listen(59780, r));
+	await new Promise<void>((r) => s.listen(59780, "127.0.0.1", r));
 	const fakeSpawn = mock((cmd: string) => {
 		if (cmd === "netstat")
 			return {
@@ -307,7 +307,7 @@ test("waitPortReleased: 端口被监听时轮询窗口后返回 false，空闲�
 test("killPortOccupants: 同前缀兄弟目录（如 wa-pi-ghost2）的进程不误杀", async () => {
 	if (process.platform !== "win32") return;
 	const s = createServer();
-	await new Promise<void>((r) => s.listen(59781, r));
+	await new Promise<void>((r) => s.listen(59781, "127.0.0.1", r));
 	const savedDir = process.env.WA_PI_DIR;
 	process.env.WA_PI_DIR = "C:\\wa-pi-ghost";
 	const calls: { cmd: string; args: string[] }[] = [];

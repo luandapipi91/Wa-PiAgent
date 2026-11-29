@@ -14,15 +14,16 @@ const winCert = require("../scripts/win-cert.cjs");
 describe("win-cert（证书路径与来源解析）", () => {
 	test("certPaths：p12/pass/cer 三个文件都在指定目录下", () => {
 		const p = winCert.certPaths("/tmp/ac-test");
-		expect(p.p12).toBe("/tmp/ac-test/win-signing.p12");
-		expect(p.password).toBe("/tmp/ac-test/win-signing.pass");
-		expect(p.cer).toBe("/tmp/ac-test/win-signing.cer"); // DER（Windows Import-Certificate 只认 DER）
-		expect(p.pem).toBe("/tmp/ac-test/win-signing.pem"); // PEM 另存，供 openssl 校验用
+		// 下四个路径由 path.join 拼出（宿主分隔符），期望值同样用 join 构造
+		expect(p.p12).toBe(join("/tmp/ac-test", "win-signing.p12"));
+		expect(p.password).toBe(join("/tmp/ac-test", "win-signing.pass"));
+		expect(p.cer).toBe(join("/tmp/ac-test", "win-signing.cer")); // DER（Windows Import-Certificate 只认 DER）
+		expect(p.pem).toBe(join("/tmp/ac-test", "win-signing.pem")); // PEM 另存，供 openssl 校验用
 	});
 
 	test("resolveCertDir：默认 ~/.wa-pi-ac，WA_PI_AC_DIR 可覆盖", () => {
 		expect(winCert.resolveCertDir({ env: {}, home: "/Users/x" })).toBe(
-			"/Users/x/.wa-pi-ac",
+			join("/Users/x", ".wa-pi-ac"),
 		);
 		expect(
 			winCert.resolveCertDir({ env: { WA_PI_AC_DIR: "/data/ac" }, home: "/Users/x" }),
@@ -71,7 +72,7 @@ describe("win-cert（证书路径与来源解析）", () => {
 			readFile: () => "  secret-pass\n\n",
 		});
 		expect(m).toEqual({
-			p12: "/Users/x/.wa-pi-ac/win-signing.p12",
+			p12: join("/Users/x", ".wa-pi-ac", "win-signing.p12"),
 			password: "secret-pass",
 			source: "file",
 		});

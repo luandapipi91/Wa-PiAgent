@@ -112,8 +112,14 @@ function makeFakeApp(): string {
 	const contents = join(dir, "Contents");
 	const macos = join(contents, "MacOS");
 	mkdirSync(macos, { recursive: true });
-	// 拷贝任意系统 Mach-O 作为可执行文件（签名只要求是有效二进制/脚本）
-	copyFileSync("/bin/echo", join(macos, "FakeApp"));
+	// 拷贝任意系统 Mach-O 作为可执行文件（签名只要求是有效二进制/脚本）。
+	// Windows 上没有 /bin/echo：该用例只走「security 无证书 → 直接返回 signed:false」，
+	// 不会真的执行 codesign，写个占位脚本即可；真实 codesign 的用例是 darwin 专属。
+	if (process.platform === "darwin") {
+		copyFileSync("/bin/echo", join(macos, "FakeApp"));
+	} else {
+		writeFileSync(join(macos, "FakeApp"), "#!/bin/sh\nexit 0\n", "utf8");
+	}
 	chmodSync(join(macos, "FakeApp"), 0o755);
 	writeFileSync(
 		join(contents, "Info.plist"),

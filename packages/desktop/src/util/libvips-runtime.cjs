@@ -17,7 +17,7 @@
 // 下载失败只告警不阻断启动（kernel 侧行为与现状一致：深度重排不可用，下次启动重试）。
 const { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, rmSync } =
 	require("node:fs");
-const { join } = require("node:path");
+const { basename, dirname, join } = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const NPM_MIRROR = "https://registry.npmmirror.com";
@@ -107,14 +107,16 @@ async function ensureLibvipsRuntime({
 			`.tmp-${spec.version}.tgz`,
 		);
 		writeFileSync(tgz, buf);
+		// 解压时不给 tar 任何含盘符的绝对路径：Windows 的 bsdtar / Git Bash tar 会把
+		// 「C:\…」当成远程主机（"Cannot connect to C:"）。做法是 cwd 落到版本目录、
+		// 归档用相对路径（tgz 在上一级）；不用 --force-local——macOS 自带的 libarchive
+		// tar 不认该参数，反而会把 --force-local 当成员名。
 		const r = spawnSync("tar", [
 			"-xzf",
-			tgz,
-			"-C",
-			verDir,
+			`../${basename(tgz)}`,
 			"--strip-components",
 			"1",
-		]);
+		], { cwd: verDir });
 		rmSync(tgz, { force: true });
 		if (r.status !== 0) {
 			throw new Error(`tar 解压失败: ${String(r.stderr)}`);

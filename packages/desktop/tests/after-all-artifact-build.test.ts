@@ -70,6 +70,7 @@ const winSign = require("../scripts/win-sign.cjs");
 const afterAllArtifactBuild = require("../scripts/after-all-artifact-build.cjs");
 const originalVerifyWindowsArtifacts = winSign.verifyWindowsArtifacts;
 const originalCheckWinYmlHash = winSign.checkWinYmlHash;
+const originalSyncWinYmlHash = winSign.syncWinYmlHash;
 
 /** 真实 BuildResult 形状：只有 outDir/artifactPaths/platformToTargets/configuration
  *  （没有 electronPlatformName、没有 packager —— 那是 afterPack 的 PackContext）。 */
@@ -86,11 +87,13 @@ describe("afterAllArtifactBuild（Windows 签名校验）", () => {
 	beforeEach(() => {
 		winSign.verifyWindowsArtifacts = originalVerifyWindowsArtifacts;
 		winSign.checkWinYmlHash = originalCheckWinYmlHash;
+		winSign.syncWinYmlHash = originalSyncWinYmlHash;
 		delete process.env.WA_PI_SKIP_WIN_SIGN;
 	});
 	afterEach(() => {
 		winSign.verifyWindowsArtifacts = originalVerifyWindowsArtifacts;
 		winSign.checkWinYmlHash = originalCheckWinYmlHash;
+		winSign.syncWinYmlHash = originalSyncWinYmlHash;
 		delete process.env.WA_PI_SKIP_WIN_SIGN;
 	});
 
@@ -171,6 +174,7 @@ describe("afterAllArtifactBuild（平台判定）", () => {
 			makeWinArtifactContext(["/fake/release/setup.exe"]),
 		);
 		expect(seen.productFilename).toBe("WA PI Agent");
-		expect(seen.appOutDir).toBe("/fake/release/win-unpacked");
+		// appOutDir 是宿主 fs 路径（被测实现用 path.join 拼），期望值同样用 join 构造，不绑平台分隔符
+		expect(seen.appOutDir).toBe(join("/fake/release", "win-unpacked"));
 	});
 });

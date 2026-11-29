@@ -57,10 +57,11 @@ async function makeTarball(version = "1.3.4"): Promise<Buffer> {
 		"utf8",
 	);
 	await writeFile(join(src, "package", "lib", "libvips-cpp.8.18.7.dylib"), "fake dylib");
-	const tgz = join(src, "pkg.tgz");
-	const r = spawnSync("tar", ["-czf", tgz, "-C", src, "package"]);
+	// tar 的参数不带盘符（cwd 切到 src、输出用相对名）：Windows 的 bsdtar 会把含冒号的
+	// 路径当远程主机（"Cannot connect to C:"），Git Bash 自带的 tar 同样如此。
+	const r = spawnSync("tar", ["-czf", "pkg.tgz", "package"], { cwd: src });
 	if (r.status !== 0) throw new Error(`tar 造 fixture 失败: ${r.stderr}`);
-	return Buffer.from(await Bun.file(tgz).arrayBuffer());
+	return Buffer.from(await Bun.file(join(src, "pkg.tgz")).arrayBuffer());
 }
 
 afterEach(async () => {
@@ -224,14 +225,16 @@ describe("ensureLibvipsRuntime", () => {
 			"@img/sharp-libvips-darwin-x64": "1.3.4",
 		});
 		const tarball = await makeTarball("1.3.4");
+		const logs: string[] = [];
 		const result = await ensureLibvipsRuntime({
 			nativeNodeModules: join(base, "native", "node_modules"),
 			runtimeDir: join(base, "runtime"),
 			platform: "darwin",
 			arch: "x64",
-			log: noopLog,
+			log: { info: () => {}, error: (...a: unknown[]) => logs.push(a.map(String).join(" ")), warn: () => {} },
 			fetchImpl: (async () => ({ ok: true, arrayBuffer: async () => tarball })) as any,
 		});
+		if (result.action !== "downloaded") throw new Error("下载失败，日志: " + logs.join(" | "));
 		const libDir = join(
 			base,
 			"runtime",

@@ -7,7 +7,7 @@
 	"main": "src/main.cjs",
 	"scripts": {
 		"typecheck": "tsc --noEmit",
-		"test": "bun test",
+		"test": "bun test --isolate",
 		"dev": "unset ELECTRON_RUN_AS_NODE && electron .",
 		"build:win": "bun run scripts/build.ts --target=win",
 		"build:linux": "bun run scripts/build.ts --target=linux",
