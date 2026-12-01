@@ -748,6 +748,23 @@ export function FileViewer({ path, onClose, sessionId, toolbarPortalId }: FileVi
 	const [scrollTop, setScrollTop] = useState(0);
 	const [viewportHeight, setViewportHeight] = useState(0);
 	const [lineHeight, setLineHeight] = useState(DEFAULT_LINE_HEIGHT);
+	// md 块实测高度缓存（块下标 → 像素高）；切换文件时随 scrollTop 一并清空
+	const [mdHeights, setMdHeights] = useState<Record<number, number>>({});
+
+	// 切换文件（path 变）必须重置滚动位置与实测块高。
+	//
+	// 2026-12-01 反馈：重新打开别的文件预览，内容渲染不出来，滚一下鼠标滚轮才出现。
+	// 根因：scrollTop 是 React state，只在 onScroll 里更新；而切换文件后 DOM 内容变短，
+	// 浏览器把实际 scrollTop clamp 到 0——clamp 不触发 scroll 事件，state 就停在旧值。
+	// 于是 computeBlockWindow 按旧位置把窗口算到新文件的末尾块，topSpacer 把内容整体
+	// 推到视口外：看起来是一片空白，滚一下轮才重算。
+	// mdHeights 同理：块下标不变但内容全换了，旧文件的实测高度对新文件是错的。
+	// eslint-disable-next-line react-hooks/exhaustive-deps
+	useEffect(() => {
+		setScrollTop(0);
+		setMdHeights({});
+		if (bodyRef.current) bodyRef.current.scrollTop = 0;
+	}, [path]);
 
 	// 测量视口高度与实际行高（行高随 --font-scale 缩放，实测后修正以保证滚动位置准确）
 	useEffect(() => {
@@ -779,7 +796,6 @@ export function FileViewer({ path, onClose, sessionId, toolbarPortalId }: FileVi
 		() => (isMarkdown && content !== null ? splitMarkdownBlocks(content) : []),
 		[isMarkdown, content],
 	);
-	const [mdHeights, setMdHeights] = useState<Record<number, number>>({});
 	const mdOffsets = useMemo(() => {
 		const offs = new Array<number>(mdBlocks.length + 1);
 		offs[0] = 0;
