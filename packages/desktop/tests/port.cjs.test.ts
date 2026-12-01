@@ -14,51 +14,65 @@ import {
 // isPortInUse 的探测原理是「试绑定同端口」，若探测绑 wildcard（Node listen(port) 默认 [::]），
 // 与 specific 地址不冲突 → 误判「端口空闲」→ sidecar 30s 未就绪（Windows 实测），
 // 故探测必须与 kernel 同绑 127.0.0.1。
+
+/** 动态探测一个空闲回环端口。
+ *  原先用例硬编码 59992-59997，其中 59997 会撞上外部进程（实测 agent-browser 调试端口
+ *  长期占着 127.0.0.1:59997）导致打包 gate 必红 EADDRINUSE；改为按需探测，
+ *  随机高位起点避开常见固定端口分配。 */
+async function pickFreePort(): Promise<number> {
+	const start = 30000 + Math.floor(Math.random() * 20000);
+	return findAvailablePort(start, 200);
+}
 test("isPortInUse: 服务绑 127.0.0.1（specific）时必须探测为占用", async () => {
+	const port = await pickFreePort();
 	const s = createServer();
-	await new Promise<void>((r) => s.listen(59994, "127.0.0.1", r));
+	await new Promise<void>((r) => s.listen(port, "127.0.0.1", r));
 	try {
-		expect(await isPortInUse(59994)).toBe(true);
+		expect(await isPortInUse(port)).toBe(true);
 	} finally {
 		await new Promise<void>((r) => s.close(() => r()));
 	}
 });
 
 test("waitForPort: 服务绑 127.0.0.1 时也能等到就绪", async () => {
+	const port = await pickFreePort();
 	const s = createServer();
-	await new Promise<void>((r) => s.listen(59992, "127.0.0.1", r));
+	await new Promise<void>((r) => s.listen(port, "127.0.0.1", r));
 	try {
-		expect(await waitForPort(59992, 2000)).toBe(true);
+		expect(await waitForPort(port, 2000)).toBe(true);
 	} finally {
 		await new Promise<void>((r) => s.close(() => r()));
 	}
 });
 
 test("waitForPort: 端口起来后 resolve true", async () => {
+	const port = await pickFreePort();
 	const s = createServer();
 	// 被探测服务与 kernel 同绑 127.0.0.1（回环收紧后的生产场景）
-	await new Promise<void>((r) => s.listen(59997, "127.0.0.1", r));
-	const ok = await waitForPort(59997, 2000);
+	await new Promise<void>((r) => s.listen(port, "127.0.0.1", r));
+	const ok = await waitForPort(port, 2000);
 	expect(ok).toBe(true);
 	await new Promise<void>((r) => s.close(() => r()));
 });
 
 test("waitForPort: 超时 resolve false", async () => {
-	const ok = await waitForPort(59996, 500); // 没人监听
+	const port = await pickFreePort(); // 探测为空闲即没人监听
+	const ok = await waitForPort(port, 500);
 	expect(ok).toBe(false);
 });
 
 test("findAvailablePort: 起始端口空闲时返回该端口", async () => {
-	const port = await findAvailablePort(59995);
-	expect(port).toBe(59995);
+	const port = await pickFreePort();
+	expect(await findAvailablePort(port)).toBe(port);
 });
 
 test("findAvailablePort: 起始端口被占用时返回下一个可用端口", async () => {
+	const port = await pickFreePort();
 	const s = createServer();
-	await new Promise<void>((r) => s.listen(59993, "127.0.0.1", r));
+	await new Promise<void>((r) => s.listen(port, "127.0.0.1", r));
 	try {
-		const port = await findAvailablePort(59993, 5);
-		expect(port).toBeGreaterThan(59993);
+		const found = await findAvailablePort(port, 5);
+		expect(found).toBeGreaterThan(port);
 	} finally {
 		await new Promise<void>((r) => s.close(() => r()));
 	}
