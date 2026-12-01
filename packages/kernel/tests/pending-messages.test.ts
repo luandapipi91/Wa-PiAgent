@@ -57,6 +57,44 @@ test("投递抛错 → 条目保留且失败次数 +1", async () => {
 	expect(after.failures).toBe(1);
 });
 
+test("并发：ack 与新消息 enqueue 交错时，已确认条目不得复活", async () => {
+	// 2026-12-01 事故：会话（pi 子进程）崩溃后重进，已完成的对话被重新发出去跑一遍。
+	// 根因：ack 与 enqueue 各自「读全量 → 改 → 整体写回」，模块无串行化。两者并发时
+	// 都读到含 A 的旧快照，ack 写回不含 A 的列表、enqueue 随后写回含 A 的列表 →
+	// A（早已投递完成）复活在 WAL 里。残留条目在下次进程重建时被 _createSession
+	// 末尾的 drain 当新消息重投，模型于是把同一轮再跑一遍。
+	for (let i = 0; i < 50; i++) {
+		const sid = `s-race-ack-${i}-${Date.now()}`;
+		try {
+			const done = await enqueue(sid, { text: "早已完成的消息" });
+			await Promise.all([ack(sid, done.id), enqueue(sid, { text: "新消息" })]);
+			const left = await listAll(sid);
+			expect(left.map((e) => e.text)).toEqual(["新消息"]);
+		} finally {
+			await rm(pendingFile(sid), { force: true });
+		}
+	}
+});
+
+test("并发：markFailed 与新消息 enqueue 交错时不丢新消息", async () => {
+	for (let i = 0; i < 50; i++) {
+		const sid = `s-race-fail-${i}-${Date.now()}`;
+		try {
+			const failing = await enqueue(sid, { text: "投递失败的消息" });
+			await Promise.all([
+				markFailed(sid, failing.id),
+				enqueue(sid, { text: "新消息" }),
+			]);
+			const left = await listAll(sid);
+			const failed = left.find((e) => e.id === failing.id);
+			expect(failed?.failures).toBe(1);
+			expect(left.some((e) => e.text === "新消息")).toBe(true);
+		} finally {
+			await rm(pendingFile(sid), { force: true });
+		}
+	}
+});
+
 test("Windows 瞬时文件锁（EPERM）：rename 目标被短暂占用时重试后写入成功", async () => {
 	// 实测：bun fs.open('r') 占住目标文件 → rename 报 EPERM errno -4048，与生产
 	// steerMessage 偶发「followUp drain 失败: EPERM」（Windows 杀毒/索引/前次句柄

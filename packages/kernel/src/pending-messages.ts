@@ -43,6 +43,37 @@ export function pendingFile(sessionId: string): string {
 	return join(WA_PI_DIR, "pending", `${sessionId}.jsonl`);
 }
 
+// 每个会话的读-改-写串行链。
+//
+// 背景（2026-12-01 事故）：会话（pi 子进程）崩溃后重进，已完成的对话被重新发出去
+// 跑一遍。根因就在本模块——enqueue / ack / markFailed 各自「读全量 → 改 → 整体写回」，
+// 三者并发时都基于同一份旧快照：ack 写回不含 A 的列表，紧随其后的 enqueue 写回
+// 含 A 的列表，A（早已投递完成）于是复活在 WAL 里。残留条目在下次进程重建时被
+// agent-manager._createSession 末尾的 drain 当新消息重投 → 模型把同一轮再跑一遍。
+//
+// 实测（修复前）：ack 与 enqueue 并发 300 次，214 次把已确认条目写回。
+// 真实触发场景很常见：用户看到回复开始输出（prompt 已 resolve，正在 ack），
+// 立刻补发下一句（enqueue）——两者正好交错。
+//
+// 所以所有写操作必须按 sessionId 串行。链尾在空闲时自动回收（map 不增长）。
+const writeChains = new Map<string, Promise<void>>();
+
+/** 把 fn 排到该会话的写链尾部；前序失败不影响后续 */
+function serialize<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+	const prev = writeChains.get(sessionId) ?? Promise.resolve();
+	const run = prev.then(fn, fn);
+	const tail = run.then(
+		() => {},
+		() => {},
+	);
+	writeChains.set(sessionId, tail);
+	// 链尾回收：若该会话已无排队操作，删除以免 map 无限增长
+	void tail.then(() => {
+		if (writeChains.get(sessionId) === tail) writeChains.delete(sessionId);
+	});
+	return run;
+}
+
 /** 原子写全部条目：临时文件 + rename，防半行 */
 async function writeAll(
 	sessionId: string,
@@ -89,18 +120,20 @@ export async function enqueue(
 	sessionId: string,
 	entry: { text: string; images?: ImageContent[] },
 ): Promise<PendingEntry> {
-	const full: PendingEntry = {
-		id: `pm_${randomUUID()}`,
-		sessionId,
-		text: entry.text,
-		...(entry.images ? { images: entry.images } : {}),
-		createdAt: Date.now(),
-		failures: 0,
-	};
-	const list = await listAll(sessionId);
-	list.push(full);
-	await writeAll(sessionId, list);
-	return full;
+	return serialize(sessionId, async () => {
+		const full: PendingEntry = {
+			id: `pm_${randomUUID()}`,
+			sessionId,
+			text: entry.text,
+			...(entry.images ? { images: entry.images } : {}),
+			createdAt: Date.now(),
+			failures: 0,
+		};
+		const list = await listAll(sessionId);
+		list.push(full);
+		await writeAll(sessionId, list);
+		return full;
+	});
 }
 
 /** 读出该会话全部未确认条目（文件不存在 → 空队列；损坏行跳过） */
@@ -127,10 +160,12 @@ export async function listAll(sessionId: string): Promise<PendingEntry[]> {
 
 /** 删除单个条目（按 id）。幂等：条目不存在（可能已删）时静默返回 */
 export async function remove(sessionId: string, id: string): Promise<void> {
-	const list = await listAll(sessionId);
-	const next = list.filter((e) => e.id !== id);
-	if (next.length === list.length) return; // 无该 id → 已删/不存在，幂等
-	await writeAll(sessionId, next);
+	return serialize(sessionId, async () => {
+		const list = await listAll(sessionId);
+		const next = list.filter((e) => e.id !== id);
+		if (next.length === list.length) return; // 无该 id → 已删/不存在，幂等
+		await writeAll(sessionId, next);
+	});
 }
 
 /** 确认消费（投递成功）：删除对应 WAL 条目。语义化别名，底层复用 remove */
@@ -140,11 +175,13 @@ export async function ack(sessionId: string, id: string): Promise<void> {
 
 /** 投递失败：条目保留，失败次数 +1。幂等：条目不存在时静默返回 */
 export async function markFailed(sessionId: string, id: string): Promise<void> {
-	const list = await listAll(sessionId);
-	const entry = list.find((e) => e.id === id);
-	if (!entry) return; // 已被 ack（投递成功与失败回调竞态）→ 幂等
-	entry.failures += 1;
-	await writeAll(sessionId, list);
+	return serialize(sessionId, async () => {
+		const list = await listAll(sessionId);
+		const entry = list.find((e) => e.id === id);
+		if (!entry) return; // 已被 ack（投递成功与失败回调竞态）→ 幂等
+		entry.failures += 1;
+		await writeAll(sessionId, list);
+	});
 }
 
 /** 清空该会话的全部 pending。**唯一调用场景是用户明确放弃排队消息**：
@@ -152,5 +189,7 @@ export async function markFailed(sessionId: string, id: string): Promise<void> {
  *  停止/立即都不再清它（2026-11-18 语义修正）——队列会保留，所以 WAL 也必须保留；
  *  否则重启后 drain 会把用户还在等的消息静默丢掉。 */
 export async function clearSession(sessionId: string): Promise<void> {
-	await rm(pendingFile(sessionId), { force: true });
+	return serialize(sessionId, async () => {
+		await rm(pendingFile(sessionId), { force: true });
+	});
 }
