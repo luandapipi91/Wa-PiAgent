@@ -1,7 +1,7 @@
 ## 2026-12-01
 - test(desktop): port.cjs 用例改为动态探测空闲端口——原硬编码 59992-59997，其中 59997 撞上外部进程（实测 agent-browser 调试端口长期占用 127.0.0.1:59997）导致打包 gate 必红 EADDRINUSE；新增 pickFreePort() 从随机高位起点探测，7 个用例全部改用，语义不变（16 pass）
 - test(kernel): knowledge-watcher 「取消后同批变更不被轮询立刻重试」用例窗口 4000/6000→20s——同 cancelIndex 同一根因（打包并行下轮询定时器被 CPU 饿死），本次实测 4059ms 稳定超时；至此该文件所有轮询类等待窗口统一 ≥20s，无小于 8s 的零星窗口
-- chore(release): 0.10.20 发版——随包收入文件预览切换空白修复（0f493076）；发布说明按实际改动写（修复 1）
+- chore(release): 0.10.20 发版——随包收入文件预览切换空白修复（0f493076）；发布说明按实际改动写（修复 1）；mac zip 208847550 / win exe 188163376
 - fix(frontend): 修「重新打开别的文件预览时空白，滚一下鼠标滚轮内容才出现」——根因：FileViewer 的 scrollTop 是组件 state，只在 onScroll 更新；切换文件后 DOM 内容变短，浏览器把实际 scrollTop clamp 回 0 但 clamp 不触发 scroll 事件，state 停在旧值 → computeBlockWindow 按旧位置把窗口算到新文件末尾块、topSpacer 把内容整体推到视口外，视觉上就是空白，滚轮触发 onScroll 才重算；修法：path 变化时重置 scrollTop、mdHeights 与容器 scrollTop（mdHeights 的块下标不变但内容全换，旧实测高度对新文件是错的）；TDD 先红（切文件后 body 只剩最后一块、首块被顶出视口）后绿，frontend 全量 3780 pass / 2 skip / 0 fail，4 包 typecheck 过
 - test(kernel): knowledge-watcher 的 cancelIndex 用例等待窗口 5s→20s——打包 gate（全量并行 4 路 + max-concurrency 8）下 pollIntervalMs=50 的定时器被 CPU 饿死，原 5s 窗口连续两轮打包稳定超时（单跑 227ms 即过），与同文件其它用例 8–15s 对齐；纯负载鲁棒性，不改任何断言语义
 - chore(release): 0.10.19 发版——随包收入会话崩溃重进重跑修复（5f97ad25）；发布说明按实际改动写（修复 1）；mac zip 208847452 / win exe 188163304
