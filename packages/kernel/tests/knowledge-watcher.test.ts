@@ -223,12 +223,14 @@ test("cancelIndex 仅中止当前轮自动索引，watcher（监听/轮询）继
   });
   try {
     await writeMd("cancelled.md", "# 取消目标\n内容");
-    await waitFor(() => calls === 1, 5_000); // 轮询发现变更 → 防抖 → 自动索引起跑并挂住
+    // 20s：打包 gate 是全量并行（4 路 + max-concurrency 8）跑，pollIntervalMs=50 的定时器会被
+    // CPU 饿死，原 5s 窗口实测稳定超时（打包时必现、单跑 227ms），与同文件其它用例 8–15s 对齐放宽
+    await waitFor(() => calls === 1, 20_000); // 轮询发现变更 → 防抖 → 自动索引起跑并挂住
     expect(w.indexing).toBe(true);
 
     w.cancelIndex();
     release(); // 放行当前轮：signal 已 aborted，runIndex 走取消收尾（恢复 ready、删 job）
-    await waitFor(() => !w.indexing, 5_000);
+    await waitFor(() => !w.indexing, 20_000);
     expect(w.stopped).toBe(false); // watcher 未被拆：监听/轮询继续接后续变更
     expect(w.fsWatcher).not.toBeNull();
     expect(store.getJob(kbId)).toBeNull();
