@@ -265,13 +265,15 @@ test("取消后同批变更不被轮询立刻重试（尊重用户取消），�
     },
   });
   await writeMd("b.md", "# B\n\n取消前的新文件。");
-  await waitFor(() => calls >= 1, 4000);
+  // 20s/20s：同 cancelIndex 用例——打包 gate 全量并行时轮询定时器被 CPU 饿死，
+  // 原 4000/6000 窗口在打包下稳定超时（4059ms 实测），与同文件其它用例 8–15s 对齐放宽
+  await waitFor(() => calls >= 1, 20_000);
   // 跨过多个轮询周期：同批变更不得自动重试（否则「取消」形同虚设）
   await sleep(1200);
   expect(calls).toBe(1);
   // 新变更到来：基线未推进 → 差异重新触发，且这轮会把取消前那批一起索引
   await writeMd("c.md", "# C\n\n又一个文件。");
-  await waitFor(() => calls >= 2, 6000);
+  await waitFor(() => calls >= 2, 20_000);
   await waitFor(() => {
     const db = openKbDb(waPiDir, kbId);
     try {
