@@ -38,6 +38,7 @@ import { useAgentsStore } from "../store/agents";
 import { useContactsStore } from "../store/contacts";
 import { TaskDoneFrog } from "./ui/frog/TaskDoneFrog";
 import { DelegateCard } from "./blocks/DelegateCard";
+import { BackgroundTaskCard } from "./blocks/BackgroundTaskCard";
 import { useThrottledValue } from "./blocks/useThrottledValue";
 import { ExportButton } from "./blocks/ExportButton";
 import { FileChangeSummary } from "./blocks/FileChangeSummary";
@@ -1650,6 +1651,18 @@ export const MessageRow = memo(function MessageRow({
 				/>
 			);
 		}
+		// 后台任务（background_run）— 内联卡片，从 store 读实时状态
+		if (seg.kind === "background") {
+			return (
+				<BackgroundTaskCard
+					key={seg.call.id}
+					sessionId={sessionId}
+					toolCall={seg.call}
+					result={row.toolResults.get(seg.call.id)}
+					isStreaming={segIsStreaming}
+				/>
+			);
+		}
 		// 并行派发（历史 fleet 记录）— 同样由统一后的 DelegateCard 内联渲染（按序号配对 tasks）
 		if (seg.kind === "fleet") {
 			return (
@@ -1934,7 +1947,8 @@ type Segment =
 	  }
 	| { kind: "toolCalls"; calls: any[]; firstBlockIdx: number }
 	| { kind: "delegate"; call: any; firstBlockIdx: number }
-	| { kind: "fleet"; call: any; firstBlockIdx: number };
+	| { kind: "fleet"; call: any; firstBlockIdx: number }
+	| { kind: "background"; call: any; firstBlockIdx: number };
 
 /**
  * 把 assistant content 切成渲染段，保持 SDK 事件到达的时间线顺序。
@@ -1943,7 +1957,7 @@ type Segment =
  * 规则：
  * - 连续同类型（thinking / text / 普通 toolCall）合并成一个段。
  * - 类型变化时立即结束当前段，按出现顺序开启新段。
- * - delegate/fleet toolCall 作为切割锚点：遇到时先 flush 当前段，再插入独立 delegate/fleet 段。
+ * - delegate/fleet/background_run toolCall 作为切割锚点：遇到时先 flush 当前段，再插入独立段。
  *
  * 例：text₁ → toolCall → text₂ → delegate → text₃ → fleet → text₄
  *   → [text₁][toolCalls][delegate][text₂][fleet][text₃][text₄]
@@ -1997,6 +2011,9 @@ export function segmentBlocks(blocks: any[]): Segment[] {
 			} else if (b.name === "fleet") {
 				push();
 				segs.push({ kind: "fleet", call: b, firstBlockIdx: idx });
+			} else if (b.name === "background_run") {
+				push();
+				segs.push({ kind: "background", call: b, firstBlockIdx: idx });
 			} else {
 				if (!cur || cur.kind !== "toolCalls") {
 					push();

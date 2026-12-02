@@ -1432,6 +1432,25 @@ const en = {
 		logEmpty: "No commits yet",
 		loadMore: "Load more",
 	},
+	// Background tasks (inline card for background_run; shared with the detail dialog)
+	background: {
+		title: "Background tasks",
+		empty: "No background tasks in this session yet",
+		running: "Running",
+		success: "Success",
+		failed: "Failed",
+		timeout: "Timed out",
+		cancelled: "Cancelled",
+		interrupted: "Interrupted",
+		stop: "Stop",
+		viewOutput: "View output",
+		delete: "Delete record",
+		clearFinished: "Clear finished",
+		cancelFailed: "Failed to stop",
+		deleteFailed: "Failed to delete",
+		// Beyond the 14 briefed keys: hint shown in the expanded body of a running card
+		outputLiveWriting: "Output streaming to {{path}}",
+	},
 	// Kernel structured error messages (codes mirror the sdk-errors mapping table
 	// and provider-test on the kernel side). Keys are dotted full codes, resolved
 	// by formatKernelError in util/kernel-error.ts.

@@ -1387,6 +1387,25 @@ const zh = {
 		logEmpty: "暂无提交记录",
 		loadMore: "加载更多",
 	},
+	// 后台任务（background_run 内联卡片 + 详情弹窗共用）
+	background: {
+		title: "后台任务",
+		empty: "这个会话还没有后台任务",
+		running: "运行中",
+		success: "成功",
+		failed: "失败",
+		timeout: "超时",
+		cancelled: "已取消",
+		interrupted: "已中断",
+		stop: "停止",
+		viewOutput: "查看输出",
+		delete: "删除记录",
+		clearFinished: "清除已结束",
+		cancelFailed: "终止失败",
+		deleteFailed: "删除失败",
+		// 简报 14 key 之外的必要文案：运行中卡片的展开区提示（路径动态插入）
+		outputLiveWriting: "输出实时写入 {{path}}",
+	},
 	// kernel 结构化错误文案（code 与 kernel 侧 sdk-errors 映射表 / provider-test 一一对应）。
 	// key 为带点号的完整 code，由 util/kernel-error.ts 的 formatKernelError 查表渲染。
 	kernelMsg: {
