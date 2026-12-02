@@ -222,9 +222,12 @@ test("cancelIndex 仅中止当前轮自动索引，watcher（监听/轮询）继
     },
   });
   try {
+    // 先等挂载基线就绪再写入：watchKb 挂载时异步拍首轮快照作为基线，高负载下基线扫描可能晚于
+    // writeMd 完成——变更被吞进基线后轮询再也看不到差异，fs.watch 若同时错过就再无触发源
+    // （实测打包 gate 下 20s 窗口也等不到、单跑 227ms 过去）。同文件基线类用例同法。
+    await sleep(300);
     await writeMd("cancelled.md", "# 取消目标\n内容");
-    // 20s：打包 gate 是全量并行（4 路 + max-concurrency 8）跑，pollIntervalMs=50 的定时器会被
-    // CPU 饿死，原 5s 窗口实测稳定超时（打包时必现、单跑 227ms），与同文件其它用例 8–15s 对齐放宽
+    // 20s：打包 gate 全量并行时轮询定时器/扫描被 CPU 饿死，窗口给足
     await waitFor(() => calls === 1, 20_000); // 轮询发现变更 → 防抖 → 自动索引起跑并挂住
     expect(w.indexing).toBe(true);
 
@@ -264,9 +267,9 @@ test("取消后同批变更不被轮询立刻重试（尊重用户取消），�
       return runIndex(ctx, kbId, fakeEmbed) as Promise<IndexResult>;
     },
   });
+  await sleep(300); // 等挂载基线就绪再写入（高负载下基线晚到会把变更吞掉，同 cancelIndex 用例）
   await writeMd("b.md", "# B\n\n取消前的新文件。");
-  // 20s/20s：同 cancelIndex 用例——打包 gate 全量并行时轮询定时器被 CPU 饿死，
-  // 原 4000/6000 窗口在打包下稳定超时（4059ms 实测），与同文件其它用例 8–15s 对齐放宽
+  // 20s：打包 gate 并行下轮询被饿死，窗口给足
   await waitFor(() => calls >= 1, 20_000);
   // 跨过多个轮询周期：同批变更不得自动重试（否则「取消」形同虚设）
   await sleep(1200);
