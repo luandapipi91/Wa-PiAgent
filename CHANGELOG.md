@@ -1,4 +1,5 @@
 ## 2026-12-03
+- feat(kernel,frontend): 新增后台任务——background_run/status/cancel 工具，结束后回写发起会话（运行中排队/空闲拉起/已回收重建），会话顶栏后台任务入口可停止与清理
 - feat(frontend): 会话后台任务入口与面板（任务 8）——SessionView 顶栏新增 btn-background-tasks 图标按钮（照文件树开关同款 fv-btn--icon 模板，始终可见，runningCount>0 时渲染 bg-badge 数字角标），点开 BackgroundTasksPanel（ui/Modal 基座）：每行命令（等宽 title 全文点击复制）/状态标签/耗时（running 用 useLiveElapsed 实时、终态 formatDuration 冻结）/按钮（running 停止、终态查看输出+删除记录，行内按钮 stopPropagation），点行打开 BackgroundTaskDetailModal 与面板同屏叠放（详情打开期间禁面板自身 ESC 防一键双关），「清除已结束」无终态时禁用，空态文案复用 background.empty；会话打开副作用即 fetchTasks（失败静默），App.tsx 顶部副作用 import 保证启动即订阅 SSE；i18n 全部复用既有 key 零新增；TDD 先红后绿，面板 5 例 + 入口 3 例新测试，与队列三态/卡片/详情/store 合计 98 pass 0 fail，typecheck 4 包 0 error（附注：bun test 不带 --isolate 合跑多文件时 RTL act 环境/mock 仅注册一次，属既有基建限制，官方口径 --isolate 无此问题）
 
 ## 2026-12-02

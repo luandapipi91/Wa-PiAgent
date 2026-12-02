@@ -64,6 +64,10 @@ const ALL_BRIDGE_TOOLS = [
 	"preview_open",
 	"im_push_to",
 	"list_contacts",
+	// 后台任务三工具（wa-pi-bridge.extension.ts 注册，清单随实现同步演进）
+	"background_run",
+	"background_status",
+	"background_cancel",
 ];
 
 const validAskParams: AskParams = {
