@@ -54,6 +54,8 @@ test("[第三层] session:messages 走 AgentSession.messages", async () => {
     dispose: () => {},
   };
   const agentManager = {
+    // 任务 4 起 agent:prompt 路径必调（与真实语义一致：无委派返回 null，校验通过）
+    validateHostDelegations: () => null,
     ensureStarted: async (_pid: string, _an: string, _sid: string) =>
       fakeSession,
     prompt: async () => {},
@@ -122,6 +124,8 @@ test("[第三层] session:messages 会话不存在返回空数组", async () => 
     messages: [{ role: "user", content: "x", timestamp: 1 }],
   };
   const agentManager = {
+    // 任务 4 起 agent:prompt 路径必调（与真实语义一致：无委派返回 null，校验通过）
+    validateHostDelegations: () => null,
     ensureStarted: async (_pid: string, _an: string, _sid: string) =>
       fakeSession,
     prompt: async () => {},
@@ -223,6 +227,8 @@ test("[第三层] session:messages 文件直读快速路径", async () => {
     dispose: () => {},
   };
   const agentManager = {
+    // 任务 4 起 agent:prompt 路径必调（与真实语义一致：无委派返回 null，校验通过）
+    validateHostDelegations: () => null,
     ensureStarted: async (_pid: string, _an: string, _sid: string) =>
       fakeSession,
     prompt: async () => {},
@@ -305,6 +311,8 @@ test("[第三层] session:messages 文件缺失（ENOENT）返回空数组", asy
     dispose: () => {},
   };
   const agentManager = {
+    // 任务 4 起 agent:prompt 路径必调（与真实语义一致：无委派返回 null，校验通过）
+    validateHostDelegations: () => null,
     ensureStarted: async (_pid: string, _an: string, _sid: string) =>
       fakeSession,
     prompt: async () => {},
@@ -377,6 +385,8 @@ test("[第三层] session:messages 会话 busy 时返回 isActive:true", async (
     dispose: () => {},
   };
   const agentManager = {
+    // 任务 4 起 agent:prompt 路径必调（与真实语义一致：无委派返回 null，校验通过）
+    validateHostDelegations: () => null,
     ensureStarted: async (_pid: string, _an: string, _sid: string) =>
       fakeSession,
     isSessionBusy: (_sid: string) => true,
@@ -423,6 +433,8 @@ test("[第三层] session:messages 的 isActive 传递 _promptLocks 信号（pro
     releaseStart = r;
   });
   const agentManager = {
+    // 任务 4 起 agent:prompt 路径必调（与真实语义一致：无委派返回 null，校验通过）
+    validateHostDelegations: () => null,
     ensureStarted: async (_p: string, _a: string, _s: string) => {
       await startGate;
       return { messages: [] };
@@ -547,6 +559,8 @@ test("[第三层] session:messages scheduler 会话跳过 touch 与 prewarm", as
   const started: string[] = [];
   const touched: string[] = [];
   const agentManager = {
+    // 任务 4 起 agent:prompt 路径必调（与真实语义一致：无委派返回 null，校验通过）
+    validateHostDelegations: () => null,
     ensureStarted: async (_pid: string, _an: string, sid: string) => {
       started.push(sid);
       return {

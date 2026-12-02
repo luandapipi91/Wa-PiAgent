@@ -332,31 +332,40 @@ test("宿主委派结果：custom_message 落盘在首条 assistant 之前，且
 			e.type === "custom_message" &&
 			e.customType === HOST_DELEGATION_CUSTOM_TYPE,
 	);
-	// bun:test 的 expect 无第二参 message：失败定位靠上方 console 输出的 dump()
-	console.log(`[delivery] ${dump()}`);
-	expect(userIdx >= 0).toBe(true);
-	expect(customIdx).toBeGreaterThan(userIdx);
-	expect(asstIdx).toBeGreaterThan(customIdx);
+	// (a)(b)(c) 断言包在 try/catch：成功路径零输出（全局约束「测试输出应当干净」），
+	// 失败时打印一次完整诊断（jsonl 序列 + 请求分布）再 rethrow
+	//（bun:test 的 expect 无第二参 message，失败定位靠这里的 dump）。
+	try {
+		// (a) 用户消息之后、首条 assistant 之前存在 wa-pi-delegation custom_message 条目
+		expect(userIdx >= 0).toBe(true);
+		expect(customIdx).toBeGreaterThan(userIdx);
+		expect(asstIdx).toBeGreaterThan(customIdx);
 
-	// (b) 主 LLM 首个请求的输入已含委派结果文本（「已委派：Explore」唯一出现在
-	// 主进程请求；子代理请求只有任务原文）
-	const mainReqIdx = llmRequests.findIndex((r) =>
-		JSON.stringify(r.messages).includes(USER_TEXT),
-	);
-	expect(mainReqIdx >= 0).toBe(true);
-	console.log(
-		`[delivery] 主 LLM 首个请求 = 第 ${mainReqIdx} 个（共 ${llmRequests.length} 个）`,
-	);
-	expect(
-		JSON.stringify(llmRequests[mainReqIdx].messages).includes(RESULT_MARKER),
-	).toBe(true);
+		// (b) 主 LLM 首个请求的输入已含委派结果文本（「已委派：Explore」唯一出现在
+		// 主进程请求；子代理请求只有任务原文）
+		const mainReqIdx = llmRequests.findIndex((r) =>
+			JSON.stringify(r.messages).includes(USER_TEXT),
+		);
+		expect(mainReqIdx >= 0).toBe(true);
+		expect(
+			JSON.stringify(llmRequests[mainReqIdx].messages).includes(RESULT_MARKER),
+		).toBe(true);
 
-	// (c) readSessionHistory 返回里含 role:"custom" 且 customType:"wa-pi-delegation" 的消息
-	const history = await readSessionHistory(piSessionFile);
-	const customMsg = history.find(
-		(m: any) =>
-			m.role === "custom" && m.customType === HOST_DELEGATION_CUSTOM_TYPE,
-	);
-	expect(customMsg).toBeTruthy();
-	expect((customMsg as any)?.content).toContain("PINEAPPLE-42");
+		// (c) readSessionHistory 返回里含 role:"custom" 且 customType:"wa-pi-delegation" 的消息
+		const history = await readSessionHistory(piSessionFile);
+		const customMsg = history.find(
+			(m: any) =>
+				m.role === "custom" && m.customType === HOST_DELEGATION_CUSTOM_TYPE,
+		);
+		expect(customMsg).toBeTruthy();
+		expect((customMsg as any)?.content).toContain("PINEAPPLE-42");
+	} catch (err) {
+		const mainReqIdx = llmRequests.findIndex((r) =>
+			JSON.stringify(r.messages).includes(USER_TEXT),
+		);
+		console.log(
+			`[delivery] 断言失败：${dump()}；主 LLM 首个请求 = 第 ${mainReqIdx} 个（共 ${llmRequests.length} 个）`,
+		);
+		throw err;
+	}
 }, 90_000);
