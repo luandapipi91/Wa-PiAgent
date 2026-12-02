@@ -1,4 +1,5 @@
 ## 2026-12-02
+- feat(shared): @ 智能体直达委派第一步——新增 DelegationSpec/HostDelegationDetails/HostDelegationCustomMessage 类型与 HOST_DELEGATION_* 常量（types.ts），新建 delegations.ts 提供 validateDelegationRequest（缺省字段宽松：model/thinking→null、attachRounds→0、attachments→[]）、truncateLine 与委派用户/结果消息文本构造，bun:test 12 例全绿（全包 211 pass）
 - test(kernel): knowledge-watcher 两个取消类用例补「等挂载基线就绪」——真根因不是窗口不够而是竞态：watchKb 挂载时异步拍首轮快照当基线，高负载下基线扫描晚于 writeMd，变更被吞进基线后轮询再也看不到差异、fs.watch 同时错过即再无触发源（实测打包 gate 下 20s 窗口也等不到、单跑 227ms 过）；按同文件基线类用例的既有做法在写入前 sleep(300)，两个用例均恢复绿灯（15 pass）
 - chore(release): 0.10.21 发版——随包收入模型选择面板 label 可辨识性修复（08aa2c1b）；发布说明按实际改动写（修复 1）；mac zip 208847743 / win exe 188163808
 - fix(frontend): 模型选择面板 label 可辨识性修复——超长「厂商/modelId」不再被尾部截断看不全：① 面板两栏 flex-1 等分改 flex-auto 按内容分配（窄内容的思考强度栏此前挤占一半宽度是截断根因）② 超长 label（>32 字符）中间截断保留两头（厂商头部 + 型号尾部，新增 lib/truncate-middle 纯函数），CSS truncate 兜底极窄容器 ③ 面板项与 Main/Delegate 选择器按钮 hover 原生 title 显示完整「厂商/模型 | 思考」；TDD：单测 9 例 + 组件测试 5 例 + E2E 2 例（截断形态/title/模型栏宽于思考栏/面板不出视口），frontend 全量 3793 pass 0 fail、delegate-setting/composer/im-session-model E2E 21 pass（含既有 340px 窄视口场景），浏览器截图确认短名完整显示、超长名两头可辨识
