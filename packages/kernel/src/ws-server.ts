@@ -70,6 +70,7 @@ import {
 	type TuiHostFrame,
 } from "./tui-host-registry";
 import {
+	getBridgeSession,
 	handleBridgeRequest,
 	handleBridgeStream,
 	isBridgeStreamTool,
@@ -1007,6 +1008,37 @@ export class WSServer {
 				if (url.pathname.startsWith("/api/")) {
 					const res = await this.router.handle(req);
 					return res ?? Response.json({ error: "not_found" }, { status: 404 });
+				}
+				// pi 进程内 bridge 扩展在 before_agent_start 拉取宿主委派结果（一次性消费：取走即清）。
+				// GET /bridge/host-delegation?sessionId=<id>[&toolCallId=<id>]，头 x-bridge-token：<token>
+				//   坏 token → 401 { ok:false, error:"bad_token" }；会话未注册 → 404 { ok:false, error:"unknown_session" }
+				//   成功 → { ok:true, message: HostDelegationCustomMessage | null }（无挂起时 message 为 null）
+				if (url.pathname === "/bridge/host-delegation") {
+					if (req.method !== "GET")
+						return new Response("Method Not Allowed", { status: 405 });
+					const token = req.headers.get("x-bridge-token") ?? "";
+					if (!verifyBridgeToken(token))
+						return Response.json(
+							{ ok: false, error: "bad_token" },
+							{ status: 401 },
+						);
+					const sessionId = url.searchParams.get("sessionId") ?? "";
+					if (typeof sessionId !== "string" || !sessionId)
+						return Response.json(
+							{ ok: false, error: "invalid_body" },
+							{ status: 400 },
+						);
+					const ctx = getBridgeSession(sessionId);
+					if (!ctx)
+						return Response.json(
+							{ ok: false, error: "unknown_session" },
+							{ status: 404 },
+						);
+					// toolCallId 可选：传了则必须与 pending.details.toolCallId 相等才返回
+					const toolCallId = url.searchParams.get("toolCallId") ?? undefined;
+					const message =
+						ctx.takeHostDelegation?.(toolCallId ?? undefined) ?? null;
+					return Response.json({ ok: true, message }, { status: 200 });
 				}
 				// pi 进程内 bridge 扩展的宿主工具回调（RPC 架构下 customTools 的替代）
 				if (url.pathname === "/bridge/tool") {

@@ -426,7 +426,9 @@ test("session_start 不再注册 custom() 兜底补丁（内置命令已由 pi �
 
 	// pi 1.2.0：before_agent_start 对 custom run（扩展 triggerTurn 触发）同样触发，
 	// 返回的 message 两类 run 都会注入——日期注入与触发方式无关，故意不判 messageType。
-	const dateMsg = handlers["before_agent_start"]![0]({
+	// 任务 6 起 handler 为 async（先拉宿主委派结果走 steer 投递，再取日期消息）：
+	// 这里 bridge env 指向不可达地址（快速失败返回 null），await 后只断言日期注入。
+	const dateMsg = await handlers["before_agent_start"]![0]({
 		messageType: "custom",
 		message: {},
 	});

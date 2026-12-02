@@ -23,6 +23,11 @@ interface SessionLogEntry {
 	parentId?: string | null;
 	timestamp?: string;
 	message?: unknown;
+	/** custom_message 条目（扩展注入的 custom 消息，pi 落盘形态） */
+	customType?: string;
+	content?: unknown;
+	display?: boolean;
+	details?: unknown;
 	/** compaction 节点：压缩后保留的第一条 entry id（与 pi buildContextEntries 语义对齐） */
 	firstKeptEntryId?: string;
 	/** compaction 节点：压缩摘要文本 */
@@ -216,20 +221,48 @@ export async function readSessionHistory(
 		}
 
 		const msgs = visible
+			// custom_message（扩展注入的 custom 消息）与 message 条目同样入历史：
+			// 转 SDK 内存形状（role:"custom"，顶层无 type）。display:false 的条目
+			// （如 wa-pi-date-context）按 pi TUI 语义是隐藏项，不进历史列表
+			// （wa-pi 前端无 display 过滤，kernel 侧过滤保持改动前的前端可见面）；
+			// 委派结果（wa-pi-delegation，display:true）照常入历史。
 			.filter(
-				(e): e is SessionLogEntry & { message: any; timestamp?: string } =>
-					e.type === "message" &&
-					e.message != null &&
-					// pi 0.86+ 会把系统提示（sections+toolsAdded/Removed）持久化为 role:"system" 条目，
-					// 它不是对话内容：不进聊天历史、不下发前端（前端另有兜底防御）
-					(e.message as { role?: unknown }).role !== "system",
+				(e): e is SessionLogEntry & { timestamp?: string } => {
+					if (
+						e.type === "custom_message" &&
+						typeof e.customType === "string" &&
+						e.display !== false
+					)
+						return true;
+					return (
+						e.type === "message" &&
+						e.message != null &&
+						// pi 0.86+ 会把系统提示（sections+toolsAdded/Removed）持久化为 role:"system" 条目，
+						// 它不是对话内容：不进聊天历史、不下发前端（前端另有兜底防御）
+						(e.message as { role?: unknown }).role !== "system"
+					);
+				},
 			)
 			// 浅拷贝 + 附加行级落盘时刻（Pi 单块轮 assistant 消息在 prompt 时预创建，
 			// message.timestamp 不可靠 ≈ user 时刻；真实耗时在 jsonl 每行的落盘 timestamp）
-			.map((e) => ({
-				...(e.message as any),
-				_lineTs: e.timestamp ? Date.parse(e.timestamp) : undefined,
-			}));
+			.map((e) => {
+				if (e.type === "custom_message") {
+					const ts = e.timestamp ? Date.parse(e.timestamp) : NaN;
+					return {
+						role: "custom" as const,
+						customType: e.customType as string,
+						content: e.content,
+						display: e.display,
+						details: e.details,
+						timestamp: Number.isFinite(ts) ? ts : 0,
+						_lineTs: Number.isFinite(ts) ? ts : undefined,
+					};
+				}
+				return {
+					...(e.message as any),
+					_lineTs: e.timestamp ? Date.parse(e.timestamp) : undefined,
+				};
+			});
 		// 压缩节点转摘要消息（与 pi createCompactionSummaryMessage 对齐：role=compactionSummary）
 		if (compaction && typeof (compaction as any).summary === "string") {
 			const c = compaction as any;

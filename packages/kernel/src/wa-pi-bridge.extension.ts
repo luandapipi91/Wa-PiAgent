@@ -45,6 +45,7 @@ import {
 	PREVIEW_OPEN_DESCRIPTION,
 	PreviewOpenParamsSchema,
 } from "./tool-schemas.ts";
+import type { HostDelegationCustomMessage } from "./tool-schemas.ts";
 import {
 	applySizeLimit,
 	markMissingFiles,
@@ -797,7 +798,45 @@ export default function (pi: ExtensionAPI) {
 		};
 	};
 
-	pi.on("before_agent_start", () => {
+	// ———— @ 宿主委派结果投递（kernel 预执行 → 本扩展在 agent 启动前注入）————
+	// kernel 在发 prompt 前已并发跑完委派批次并把结果消息挂在 bridge ctx
+	// （handle.pendingHostDelegation）。本扩展在 before_agent_start 经
+	// GET /bridge/host-delegation 拉取（一次性消费：取走即清），经 steer
+	// 通道投递，让主 LLM 在本轮就看到子代理结果，不再重复委派。
+	// 任何失败（bridge 未配置/网络/非 ok）都返回 null：投递是增强而非前置条件。
+	const fetchHostDelegation = async (): Promise<HostDelegationCustomMessage | null> => {
+		if (!BRIDGE_URL || !BRIDGE_TOKEN || !BRIDGE_SESSION_ID) return null;
+		try {
+			const url = `${BRIDGE_URL}/bridge/host-delegation?sessionId=${encodeURIComponent(BRIDGE_SESSION_ID)}`;
+			const res = await fetch(url, {
+				headers: { "x-bridge-token": BRIDGE_TOKEN },
+				signal: AbortSignal.timeout(10_000), // 本地请求，10s 足够；失败即放弃本轮投递
+			});
+			if (!res.ok) return null;
+			const data = (await res.json()) as {
+				ok: boolean;
+				message: HostDelegationCustomMessage | null;
+			};
+			return data.ok && data.message ? data.message : null;
+		} catch {
+			return null;
+		}
+	};
+
+	pi.on("before_agent_start", async () => {
+		// 宿主委派结果优先：有结果就走 steer 通道投递（卡片渲染 + 进本轮上下文）
+		const host = await fetchHostDelegation();
+		if (host) {
+			await pi.sendMessage(
+				{
+					customType: host.customType,
+					content: host.content,
+					display: host.display,
+					details: host.details,
+				},
+				{ deliverAs: "steer" },
+			);
+		}
 		const message = takeDateMessage();
 		return message ? { message } : undefined;
 	});
