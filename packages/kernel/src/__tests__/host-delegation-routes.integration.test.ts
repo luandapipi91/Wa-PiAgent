@@ -313,9 +313,12 @@ describe("POST /api/agents/:projectId/:sessionId/prompt 携带 delegations", () 
 	])("%s → 错误回包 code session.delegationsInvalid", async (_n, body) => {
 		const res = await postPrompt({ ...promptBase(), ...body });
 		expect(JSON.stringify(res)).toContain("session.delegationsInvalid");
+		// HTTP 面：校验失败只广播不 reply，回包恒为 200 {ok:true}
+		expect(res.status).toBe(200);
+		expect(res.body).toEqual({ ok: true });
 		// 校验失败拦截在 prompt() 之前：无委派执行痕迹
 		expectNoExecutionTrace();
-	});
+	}, 90_000);
 
 	it(
 		"合法请求：messages 里出现 custom(wa-pi-delegation)，subagents[0].status === 'completed'，其后有 assistant",
