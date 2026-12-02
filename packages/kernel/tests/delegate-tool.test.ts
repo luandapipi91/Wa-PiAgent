@@ -531,7 +531,11 @@ test("makeSpawnFn: resolveConfig 成功 → 经 fake-pi 确定性跑通并回传
 		runSubagentAgent: realRunSubagentAgent,
 	});
 	const result = await spawn("test-agent", "task", "tc-ok");
-	expect(resolveConfig).toHaveBeenCalledWith("test-agent");
+	// 走链契约：makeSpawnFn 把调用级覆盖作为 task 参数传给 resolveConfig（缺省 null=不覆盖）
+	expect(resolveConfig).toHaveBeenCalledWith("test-agent", {
+		model: null,
+		thinking: null,
+	});
 	expect(result.isError).toBe(false);
 	expect(result.text).toContain("回声:task");
 	// fake-pi 支持 get_session_stats → usage 透传

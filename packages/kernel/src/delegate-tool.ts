@@ -39,6 +39,7 @@ import type {
 	ToolStats,
 } from "@wa-pi/shared";
 import type { SubagentMeta } from "./subagent-instance-store";
+import type { ImageContent } from "./agent-manager";
 import {
 	assertAgentId,
 	jsonlPath,
@@ -91,6 +92,8 @@ export interface DelegateSpawnResult {
 // （前端按 toolCallId 定位卡片）。多任务时所有子任务共享同一次工具调用的 toolCallId。
 // 第五个参数 sessionFile：子代理转录落盘路径（pi --session），由 execute 按 agentId 算出后透传；
 // 不传则回退 --no-session（不落盘），故为可选（紧跟同样可选的 taskIndex 之后）。
+// 第七个参数 extra：宿主直传通道（@ 智能体卡片）——model 走卡片级取值链（最高优先），
+// images 随子代理 prompt 发送（多模态）。仅内部类型，LLM 的 DelegateParamsSchema 不变。
 export type DelegateSpawnFn = (
 	agent: string,
 	task: string,
@@ -101,6 +104,8 @@ export type DelegateSpawnFn = (
 	sessionFile?: string,
 	/** 调用级思考强度覆盖（delegate tasks[].thinking）；缺省不覆盖（保持 resolveConfig 合并结果） */
 	thinkingOverride?: ThinkingLevel,
+	/** 宿主直传：卡片级显式 model + 任务附图；缺省不覆盖 */
+	extra?: { model?: string | null; images?: ImageContent[] },
 ) => Promise<DelegateSpawnResult>;
 
 /**
@@ -171,6 +176,26 @@ export function buildDelegateRoster(
 		"## Available Subagents（agent 参数填下列名称）\n" +
 		lines.join("\n")
 	);
+}
+
+/**
+ * delegate 工具 execute 的内部参数类型（仅内部，不经 LLM 参数校验）。
+ * 任务项在 LLM 侧字段（agent/task/resume/thinking）之外增加宿主直传字段：
+ * - model：卡片级显式 model（@ 智能体直达委派），取值链最高优先；缺省走会话/配置链；
+ * - promptText：随任务发给子代理的正文（父会话摘录 + 原文）；缺省用 task 原文；
+ * - images：任务附图（多模态），随 prompt 发送。
+ * meta 里的 task 恒为原文（审计/弹窗展示），摘录只进子代理 prompt。
+ */
+export interface DelegateExecuteArgs {
+	tasks: Array<{
+		agent: string;
+		task: string;
+		resume?: string;
+		thinking?: ThinkingLevel;
+		model?: string | null;
+		promptText?: string;
+		images?: ImageContent[];
+	}>;
 }
 
 /** 构造 delegate 工具（闭包绑 askTo + spawn）。每个 session 一份实例，始终注册（内置类型不依赖 askTo）。 */
@@ -417,14 +442,7 @@ export function makeDelegateTool(opts: {
 		},
 		async execute(
 			toolCallId: string,
-			args: {
-				tasks: Array<{
-					agent: string;
-					task: string;
-					resume?: string;
-					thinking?: ThinkingLevel;
-				}>,
-			},
+			args: DelegateExecuteArgs,
 		): Promise<{
 			content: Array<{ type: "text"; text: string }>;
 			details:
@@ -656,7 +674,8 @@ export function makeDelegateTool(opts: {
 								// meta 写盘走 safeWriteMeta（与新建路径同约定）：写失败仅告警，不把整个工具调用带崩
 								// 分组字段（toolCallId/taskIndex/task）覆盖为本次调用（三处写盘同理）：委托记录
 								// 弹窗按 meta.toolCallId 分组，不覆盖的话 resume 实例留在首次创建那次委派的
-								// 分组里，本次弹窗左侧列表缺行。本轮 task 已由 pi 追加进同一份 jsonl，审计不丢。
+								// 分组里，本次弹窗左侧列表缺行。本轮 promptText ?? task 已由 pi 追加进同一份
+								// jsonl（meta 记原文，摘录只进子代理 prompt），审计不丢。
 								await safeWriteMeta({
 									...meta,
 									toolCallId,
@@ -667,15 +686,18 @@ export function makeDelegateTool(opts: {
 									updatedAt: Date.now(),
 									resumeCount,
 								});
-								const out = await opts.spawn(
-									spawnAgent,
-									t.task,
-									toolCallId,
-									index,
-									jsonl,
-									// 缺省不传第 6 参：调用形状与旧契约一致（spawn mock 精确参数断言不破）
-									...(t.thinking ? [t.thinking] : []),
-								);
+								// 宿主直传（@ 智能体卡片）：task 用 promptText（摘录+原文，缺省仍原文）；
+								// 第 7 参 extra（model/images）任一存在时连同第 6 参一起传（thinking 缺省用
+								// undefined 占位，保证 extra 恒在第 7 位）；全缺省时不传第 6/7 参：调用形状
+								// 与旧契约一致（spawn mock 精确参数断言不破）。
+								const spawnTask = t.promptText ?? t.task;
+								const hasExtras = t.model != null || (t.images?.length ?? 0) > 0;
+								const spawnArgs: Parameters<DelegateSpawnFn> = hasExtras
+									? [spawnAgent, spawnTask, toolCallId, index, jsonl, t.thinking, { model: t.model ?? undefined, images: t.images }]
+									: t.thinking
+										? [spawnAgent, spawnTask, toolCallId, index, jsonl, t.thinking]
+									: [spawnAgent, spawnTask, toolCallId, index, jsonl];
+								const out = await opts.spawn(...spawnArgs);
 								await safeWriteMeta({
 									...meta,
 									toolCallId,
@@ -823,15 +845,19 @@ export function makeDelegateTool(opts: {
 						// 所有子任务共享同一个 delegate 工具调用的 toolCallId：前端卡片靠它定位，
 						// 内部按 progress.taskIndex 区分各子任务
 						try {
+							// 宿主直传（@ 智能体卡片）：task 用 promptText（摘录+原文，缺省仍原文）；
+							// 第 7 参 extra（model/images）任一存在时连同第 6 参一起传（thinking 缺省用
+							// undefined 占位，保证 extra 恒在第 7 位）；全缺省时不传第 6/7 参：调用形状
+							// 与旧契约一致（spawn mock 精确参数断言不破）。
+							const spawnTask = t.promptText ?? t.task;
+							const hasExtras = t.model != null || (t.images?.length ?? 0) > 0;
+							const spawnArgs: Parameters<DelegateSpawnFn> = hasExtras
+								? [spawnAgent, spawnTask, toolCallId, index, jsonl, t.thinking, { model: t.model ?? undefined, images: t.images }]
+								: t.thinking
+									? [spawnAgent, spawnTask, toolCallId, index, jsonl, t.thinking]
+								: [spawnAgent, spawnTask, toolCallId, index, jsonl];
 							const { text, isError, toolStats, usage, interrupted, elapsedMs } =
-								await opts.spawn(
-								spawnAgent,
-								t.task,
-								toolCallId,
-								index,
-								jsonl,
-								...(t.thinking ? [t.thinking] : []),
-							);
+								await opts.spawn(...spawnArgs);
 							// 终态落盘：usage 用扁平形状（SubagentUsageShape），拆包后审计/列表直接读
 							await safeWriteMeta({
 								...metaBase,
@@ -972,7 +998,12 @@ export function makeDelegateTool(opts: {
  * onProgress 回调实时转发子智能体执行过程（工具调用/文本输出），用于前端过程展示。
  */
 export function makeSpawnFn(opts: {
-	resolveConfig: (agentName: string) => Promise<WaPiSpawnConfig | null>;
+	/** 从 agent 名解析 spawn 配置；task 携带本次委派的卡片级覆盖（model/thinking），
+	 *  统一走 resolveSpawnTargets 取值链（task → 会话 → 配置 → 主），缺省=不覆盖 */
+	resolveConfig: (
+		agentName: string,
+		task?: { model?: string | null; thinking?: ThinkingLevel | null },
+	) => Promise<WaPiSpawnConfig | null>;
 	/** 将 skills 白名单（name[]）解析为文件路径；未提供则子代理不加载技能 */
 	resolveSkillPaths?: (skillNames: string[]) => Promise<string[]>;
 	cwd: string;
@@ -1023,8 +1054,15 @@ export function makeSpawnFn(opts: {
 		taskIndex?: number,
 		sessionFile?: string,
 		thinkingOverride?: ThinkingLevel,
+		extra?: { model?: string | null; images?: ImageContent[] },
 	) => {
-		const config = await opts.resolveConfig(agent);
+		// 取值链统一入口：调用级 thinking/model 覆盖（tasks[].thinking + extra.model）
+		// 经 resolveConfig 的 task 参数走 resolveSpawnTargets 优先级链（卡片 → 会话 → 配置 → 主），
+		// 不再对 config 后置赋值（旧路径已删，保证只有一条链）
+		const config = await opts.resolveConfig(agent, {
+			model: extra?.model ?? null,
+			thinking: thinkingOverride ?? null,
+		});
 		if (!config) {
 			// elapsedMs: 0 而非缺省：返回块要渲染 <elapsed>，0 明确表达「没跑」
 			const result = {
@@ -1042,9 +1080,6 @@ export function makeSpawnFn(opts: {
 		}
 		// skillsAllOff=true 表示显式全不选：子代理也不加载任何技能（传空数组）
 		// 否则 skills 非空按白名单解析，空数组则 undefined（保持原语义）
-		// 调用级思考强度覆盖：delegate tasks[].thinking 传入时优先于 resolveConfig
-		// 的合并结果（agent 覆盖配置 > 继承主会话），仅本次委派生效
-		if (thinkingOverride) config.thinking = thinkingOverride;
 		const skillPaths = config.skillsAllOff
 			? []
 			: opts.resolveSkillPaths && config.skills.length
@@ -1093,6 +1128,8 @@ export function makeSpawnFn(opts: {
 					: undefined,
 				// 转录落盘：pi --session <路径>（未传则 runSubagent 回退 --no-session）
 				sessionFile,
+				// 任务附图（宿主直传通道）：随子代理 prompt 发送（多模态）；缺省不带图
+				images: extra?.images,
 				skillPaths,
 				extensionPaths: opts.extensionPaths,
 				cliPath: opts.runnerOpts?.cliPath,

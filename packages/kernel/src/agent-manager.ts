@@ -1100,8 +1100,10 @@ export class AgentManager {
 
 		// resolveSpawnConfig：从 ConfigStore 读 WaPi 配置（用户在 UI 设置的 model/thinking/tools/skills），
 		// 内置 subagent 类型不在 store 里——从 SUBAGENT_TYPES 常量读元信息 + ~/.pi/agent/agents/*.md 读系统提示词。
+		// task：本次委派的卡片级显式覆盖（@ 智能体直达委派），空/缺省=不覆盖，走会话/配置链
 		const resolveSpawnConfig = async (
 			agentName: string,
+			task?: { model?: string | null; thinking?: ThinkingLevel | null },
 		): Promise<WaPiSpawnConfig | null> => {
 			// 内置 subagent 类型：从 SUBAGENT_TYPES 元信息 + agents/*.md 读定义（用户可覆盖）
 			if (isSubagentType(agentName)) {
@@ -1123,7 +1125,7 @@ export class AgentManager {
 						);
 						model = null;
 					}
-					// 取值优先级链抽纯函数（规格 §6.3）：delegate（会话级委派覆盖）→ override → current → null
+					// 取值优先级链抽纯函数（规格 §6.3）：task（卡片级）→ delegate（会话级委派覆盖）→ override → current → null
 					const session = this.sessions.get(sessionId);
 					const targets = resolveSpawnTargets({
 						isNamedAgent: false,
@@ -1132,6 +1134,8 @@ export class AgentManager {
 						currentThinking: session?.currentThinking ?? null,
 						delegateModel: session?.currentDelegateModel ?? null,
 						delegateThinking: session?.currentDelegateThinking ?? null,
+						taskModel: task?.model ?? null,
+						taskThinking: task?.thinking ?? null,
 					});
 					return {
 						name: builtin.name,
@@ -1167,7 +1171,7 @@ export class AgentManager {
 				);
 				cfgModel = null;
 			}
-			// 取值优先级链抽纯函数（规格 §6.3）：delegate → cfg → currentModel；
+			// 取值优先级链抽纯函数（规格 §6.3）：task（卡片级）→ delegate → cfg → currentModel；
 			// thinking 不回退 currentThinking（resolveSpawnTargets 命名分支钉住）
 			const session = this.sessions.get(sessionId);
 			const targets = resolveSpawnTargets({
@@ -1177,6 +1181,8 @@ export class AgentManager {
 				currentThinking: session?.currentThinking ?? null,
 				delegateModel: session?.currentDelegateModel ?? null,
 				delegateThinking: session?.currentDelegateThinking ?? null,
+				taskModel: task?.model ?? null,
+				taskThinking: task?.thinking ?? null,
 			});
 			return {
 				name: cfg.displayName,
@@ -3186,13 +3192,14 @@ export class AgentManager {
 
 /**
  * spawn 取值优先级链（规格 §6.3）：决定委派 spawn 子代理时使用的 model/thinking。
- * 会话级委派覆盖（delegateModel/delegateThinking）有值时最高优先；null=跟随
- * （未设置/显式重置，任务 1 的 prompt 写入路径保证句柄上只有 null 或具体值）。
- * - 内置 subagent：model/thinking 依次 delegate → override → current → null；
- * - 命名 agent：model 走 delegate → agentConfig.model → currentModel → null；
- *   thinking 只走 delegate → agentConfig.thinking → null（不回退 currentThinking，
+ * 卡片级显式覆盖（taskModel/taskThinking，@ 智能体直达委派）最高优先；其次是
+ * 会话级委派覆盖（delegateModel/delegateThinking）；null=跟随（未设置/显式重置，
+ * 任务 1 的 prompt 写入路径保证句柄上只有 null 或具体值）。
+ * - 内置 subagent：model/thinking 依次 task → delegate → override → current → null；
+ * - 命名 agent：model 走 task → delegate → agentConfig.model → currentModel → null；
+ *   thinking 只走 task → delegate → agentConfig.thinking → null（不回退 currentThinking，
  *   与改造前 cfg.thinking 单值行为一致，见规格 §6.3 行为变更标注）。
- * 调用级 tasks[].thinking 在 makeSpawnFn 中最终覆盖，优先级仍高于本函数结果。
+ * 调用级 tasks[].thinking/model 已统一作为本函数入参走链，不再另行后置覆盖。
  */
 export function resolveSpawnTargets(input: {
 	isNamedAgent: boolean;
@@ -3202,6 +3209,8 @@ export function resolveSpawnTargets(input: {
 	currentThinking: ThinkingLevel | null;
 	delegateModel: string | null; // 会话级委派覆盖，null=跟随
 	delegateThinking: ThinkingLevel | null;
+	taskModel?: string | null; // 卡片级显式 model（最高优先），null/缺省=不覆盖
+	taskThinking?: ThinkingLevel | null; // 卡片级显式 thinking（最高优先），null/缺省=不覆盖
 }): { model: string | null; thinking: ThinkingLevel | null } {
 	const {
 		isNamedAgent,
@@ -3211,18 +3220,24 @@ export function resolveSpawnTargets(input: {
 		currentThinking,
 		delegateModel,
 		delegateThinking,
+		taskModel,
+		taskThinking,
 	} = input;
 	if (isNamedAgent) {
 		// 命名 agent：thinking 不回退 currentThinking（钉住现状，不回归）
 		return {
-			model: delegateModel ?? agentConfig?.model ?? currentModel ?? null,
-			thinking: delegateThinking ?? agentConfig?.thinking ?? null,
+			model:
+				taskModel ?? delegateModel ?? agentConfig?.model ?? currentModel ?? null,
+			thinking:
+				taskThinking ?? delegateThinking ?? agentConfig?.thinking ?? null,
 		};
 	}
 	// 内置 subagent：无 override 时跟随主会话当前 model/thinking
 	return {
-		model: delegateModel ?? override?.model ?? currentModel ?? null,
-		thinking: delegateThinking ?? override?.thinking ?? currentThinking ?? null,
+		model:
+			taskModel ?? delegateModel ?? override?.model ?? currentModel ?? null,
+		thinking:
+			taskThinking ?? delegateThinking ?? override?.thinking ?? currentThinking ?? null,
 	};
 }
 

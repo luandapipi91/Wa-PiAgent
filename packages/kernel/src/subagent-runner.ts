@@ -24,6 +24,8 @@ import {
 	type RpcEvent,
 } from "./rpc-client";
 import { composeSubagentPrompt } from "./system-prompt";
+// 仅类型导入（与 pi-ai ImageContent 同形，定义在 agent-manager.ts）：运行时无循环依赖
+import type { ImageContent } from "./agent-manager";
 
 /** WaPi 侧的 agent 配置片段（从 AgentConfig 提取） */
 export interface WaPiSpawnConfig {
@@ -116,6 +118,8 @@ export interface SubagentRunOpts {
 	extensionPaths?: string[];
 	/** 子代理会话文件路径（pi --session）：传了就落盘（转录留档 + 可 resume）；未传回退 --no-session */
 	sessionFile?: string;
+	/** 任务附图（多模态）：随 client.prompt 第二参发给子代理 pi；空/缺省不带图（行为不变） */
+	images?: ImageContent[];
 	/** 测试覆盖：pi CLI 入口 / 运行时 */
 	cliPath?: string;
 	runtime?: string;
@@ -390,7 +394,12 @@ export async function runSubagentAgent(
 		};
 		opts?.signal?.addEventListener("abort", onAbort, { once: true });
 		try {
-			await client.prompt(task);
+			// 任务附图随 prompt 发送（pi RPC prompt 命令的 images 字段）；
+			// 空/缺省不传第二参，命令体保持旧形状（无 images 键）
+			await client.prompt(
+				task,
+				opts?.images?.length ? { images: opts.images } : undefined,
+			);
 			// settled 超时兜底：子代理 pi 若卡死（永不发 agent_settled 也不退出），
 			// 超时后 reject → 走 finally dispose 回收进程。否则 await settled 永久阻塞，
 			// 进程泄漏累积 → macOS SIGKILL（历史 bug）。

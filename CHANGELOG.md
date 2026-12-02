@@ -1,4 +1,5 @@
 ## 2026-12-02
+- feat(kernel): 子智能体取值链支持卡片级 model/thinking，任务可带摘录文本与图片——resolveSpawnTargets 新增最高优先的 taskModel/taskThinking（卡片 > 会话 > 配置 > 主；命名 thinking 仍不回退主），resolveSpawnConfig 加 task 参数两处调用透传；DelegateSpawnFn 加第 7 参 extra（model/images），DelegateExecuteArgs 新增 model/promptText/images 仅内部透传（spawn task 用 promptText ?? task，meta.task 仍原文）；makeSpawnFn 删 thinking 后置赋值统一走链，runSubagentAgent 新增 images 透传 client.prompt 第二参（新增 prompt-dump-pi fixture 验证）；新增 3 个测试文件 8 例 + 既有测试适配新契约（断言值不变），新增/回归 195 pass、tsc 干净
 - feat(shared): 会话摘录 excerpt 纯函数（按轮数、截断与总量上限）——新建 context-excerpt.ts（listExcerptRounds / buildContextExcerpt / estimateExcerptTokens / EXCERPT_CAPS），并桶导出；总量裁剪按截断前原始轮文本从最早丢轮，bun:test 8 例全绿（全包 221 pass）、tsc 干净
 - test(shared): 修审查第 1 轮两处——补宽松归一化用例（仅 agent/task → 归一 null/null/0/[]、空数组不 ok）与 index.ts 桶导出 delegations，单文件 14 pass、全包 213 pass、typecheck 干净
 - feat(shared): @ 智能体直达委派第一步——新增 DelegationSpec/HostDelegationDetails/HostDelegationCustomMessage 类型与 HOST_DELEGATION_* 常量（types.ts），新建 delegations.ts 提供 validateDelegationRequest（缺省字段宽松：model/thinking→null、attachRounds→0、attachments→[]）、truncateLine 与委派用户/结果消息文本构造，bun:test 12 例全绿（全包 211 pass）
