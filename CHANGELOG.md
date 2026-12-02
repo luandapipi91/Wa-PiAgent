@@ -1,5 +1,8 @@
-## 2026-12-01
+## 2026-12-02
+- chore(release): 0.10.21 发版——随包收入模型选择面板 label 可辨识性修复（08aa2c1b）；发布说明按实际改动写（修复 1）
 - fix(frontend): 模型选择面板 label 可辨识性修复——超长「厂商/modelId」不再被尾部截断看不全：① 面板两栏 flex-1 等分改 flex-auto 按内容分配（窄内容的思考强度栏此前挤占一半宽度是截断根因）② 超长 label（>32 字符）中间截断保留两头（厂商头部 + 型号尾部，新增 lib/truncate-middle 纯函数），CSS truncate 兜底极窄容器 ③ 面板项与 Main/Delegate 选择器按钮 hover 原生 title 显示完整「厂商/模型 | 思考」；TDD：单测 9 例 + 组件测试 5 例 + E2E 2 例（截断形态/title/模型栏宽于思考栏/面板不出视口），frontend 全量 3793 pass 0 fail、delegate-setting/composer/im-session-model E2E 21 pass（含既有 340px 窄视口场景），浏览器截图确认短名完整显示、超长名两头可辨识
+
+## 2026-12-01
 - test(desktop): port.cjs 用例改为动态探测空闲端口——原硬编码 59992-59997，其中 59997 撞上外部进程（实测 agent-browser 调试端口长期占用 127.0.0.1:59997）导致打包 gate 必红 EADDRINUSE；新增 pickFreePort() 从随机高位起点探测，7 个用例全部改用，语义不变（16 pass）
 - test(kernel): knowledge-watcher 「取消后同批变更不被轮询立刻重试」用例窗口 4000/6000→20s——同 cancelIndex 同一根因（打包并行下轮询定时器被 CPU 饿死），本次实测 4059ms 稳定超时；至此该文件所有轮询类等待窗口统一 ≥20s，无小于 8s 的零星窗口
 - chore(release): 0.10.20 发版——随包收入文件预览切换空白修复（0f493076）；发布说明按实际改动写（修复 1）；mac zip 208847550 / win exe 188163376
