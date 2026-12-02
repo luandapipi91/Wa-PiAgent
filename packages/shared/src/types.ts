@@ -2168,7 +2168,7 @@ export const BACKGROUND_ERROR_CODES = {
 	running: "background.running",
 } as const;
 
-/** 本会话并发运行的后台任务上限 */
+/** 全局并发运行的后台任务上限 */
 export const BACKGROUND_MAX_CONCURRENT = 8;
 
 /** 任务记录里保留的输出末尾行数上限 */

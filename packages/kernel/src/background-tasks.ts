@@ -144,7 +144,7 @@ interface RunningEntry {
 
 export interface BackgroundTaskManagerDeps {
 	broadcast: (event: WSServerEvent) => void;
-	/** 每会话并发运行上限，缺省 BACKGROUND_MAX_CONCURRENT */
+	/** 全局并发运行上限，缺省 BACKGROUND_MAX_CONCURRENT */
 	maxConcurrent?: number;
 	/** 缺省 detectBash；测试可注入 */
 	resolveShell?: () => string | null;
@@ -180,11 +180,9 @@ export class BackgroundTaskManager {
 		timeoutSec?: number;
 		toolCallId?: string;
 	}): Promise<BackgroundTaskRecord> {
-		// 并发闸：按会话计数（BACKGROUND_MAX_CONCURRENT 语义为"本会话并发上限"）
+		// 并发闸：全局计数（BACKGROUND_MAX_CONCURRENT 是全局并发上限，不限单会话）
 		let active = 0;
-		for (const e of this.running.values())
-			if (e.record.sessionId === input.sessionId && e.record.status === "running")
-				active++;
+		for (const e of this.running.values()) if (e.record.status === "running") active++;
 		if (active >= this.maxConcurrent)
 			throw new KernelError(BACKGROUND_ERROR_CODES.concurrencyLimit);
 
@@ -242,7 +240,9 @@ export class BackgroundTaskManager {
 					/* 已关闭 */
 				}
 			}
+			// 删掉刚写的 running 记录与空 .log（openSync 已建文件），目录空则一并删
 			await rm(taskJsonPath(record), { force: true }).catch(() => {});
+			await rm(logPath, { force: true }).catch(() => {});
 			await this.removeDirIfEmpty(dir);
 			throw new KernelError(
 				BACKGROUND_ERROR_CODES.spawnFailed,
@@ -252,17 +252,27 @@ export class BackgroundTaskManager {
 		}
 
 		record.pid = child.pid;
-		await atomicWrite(taskJsonPath(record), JSON.stringify(record)); // 回写 pid
-
+		// 先登记再回写 pid：回写失败时进程仍在跟踪中（后续 settle 正常），只告警不抛
 		const entry: RunningEntry = { record, child, fd };
 		this.running.set(id, entry);
+		try {
+			await atomicWrite(taskJsonPath(record), JSON.stringify(record)); // 回写 pid
+		} catch (err) {
+			console.warn(`[background-tasks] 回写 pid 失败（任务仍被跟踪）${id}:`, err);
+		}
 
 		child.on("error", (err) => {
-			// spawn 后异步失败（罕见）：不留悬空 running 记录
-			console.warn(`[background-tasks] 进程启动异常 ${id}:`, err);
-			this.cleanupEntry(entry);
-			void rm(taskJsonPath(record), { force: true }).catch(() => {});
-			void this.removeDirIfEmpty(dir);
+			if (!record.pid) {
+				// 进程确未启动（如 pid 回写前即失败）：不留悬空 running 记录
+				console.warn(`[background-tasks] 进程未启动，清理记录 ${id}:`, err);
+				this.cleanupEntry(entry);
+				void rm(taskJsonPath(record), { force: true }).catch(() => {});
+				void this.removeDirIfEmpty(dir);
+				return;
+			}
+			// 进程已在跟踪中：不删记录，走正常 settle → failed（落盘 + 广播 + onSettled）
+			console.warn(`[background-tasks] 进程异常 ${id}:`, err);
+			void this.settle(id, null, null, `进程启动异常：${(err as Error)?.message ?? err}`);
 		});
 		// 用 close 而非 exit：close 在 stdio 结束后触发，settle 读 .log 尾部时字节已全部落盘
 		child.on("close", (code, signal) => void this.settle(id, code, signal));
@@ -490,7 +500,12 @@ export class BackgroundTaskManager {
 	 * 记录已非 running（cancel/cancelAll 抢先置终态）→ 只做资源清理，不改状态；
 	 * 否则完整 settle：关 fd、算 outputBytes/outputTail、写终态记录、广播、onSettled。
 	 */
-	private async settle(taskId: string, code: number | null, signal: string | null): Promise<void> {
+	private async settle(
+		taskId: string,
+		code: number | null,
+		signal: string | null,
+		errorDetail?: string, // child error 事件兜底（进程未正常退出，无 code/signal）
+	): Promise<void> {
 		const entry = this.running.get(taskId);
 		if (!entry) return;
 		const rec = entry.record;
@@ -517,9 +532,9 @@ export class BackgroundTaskManager {
 			rec.status = "failed";
 			rec.exitCode = code;
 		} else {
-			// 非本类 kill 的外部信号终止
+			// 外部信号终止，或 child error 事件兑底
 			rec.status = "failed";
-			rec.error = `进程被信号终止：${signal ?? "unknown"}`;
+			rec.error = errorDetail ?? `进程被信号终止：${signal ?? "unknown"}`;
 		}
 
 		await atomicWrite(taskJsonPath(rec), JSON.stringify(rec)).catch(() => {});

@@ -271,6 +271,27 @@ describe("BackgroundTaskManager", () => {
 		expect(existsSync(join(bgRoot(), "s10"))).toBe(false);
 	});
 
+	test("并发上限全局生效：跨会话计数，第 maxConcurrent+1 个被拒", async () => {
+		const { m } = newManager({ maxConcurrent: 2 });
+		await m.start({ sessionId: "s-cc-1", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		await m.start({ sessionId: "s-cc-2", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		const code = await errorCodeOf(
+			m.start({ sessionId: "s-cc-3", projectId: "p1", cwd: tmpDir, command: "echo x" }),
+		);
+		expect(code).toBe("background.concurrencyLimit");
+		// 三个会话目录下总共只有 2 个 json（第三个会话无任何记录）
+		let jsonCount = 0;
+		for (const sid of ["s-cc-1", "s-cc-2", "s-cc-3"]) {
+			try {
+				const files = await readdir(join(bgRoot(), sid));
+				jsonCount += files.filter((f) => f.endsWith(".json")).length;
+			} catch {
+				// 目录不存在（如 s-cc-3）
+			}
+		}
+		expect(jsonCount).toBe(2);
+	});
+
 	test("start throws spawnFailed and leaves no record when shell unavailable", async () => {
 		const { m } = newManager({ resolveShell: () => null });
 		expect(
@@ -279,6 +300,16 @@ describe("BackgroundTaskManager", () => {
 			),
 		).toBe("background.spawnFailed");
 		expect(existsSync(join(bgRoot(), "s11"))).toBe(false);
+	});
+
+	test("spawn 失败（shell 不可执行）不留任何文件：json/log 均删、目录不存在", async () => {
+		const { m } = newManager({ resolveShell: () => "/nonexistent/shell" });
+		expect(
+			await errorCodeOf(
+				m.start({ sessionId: "s17", projectId: "p1", cwd: tmpDir, command: "echo x" }),
+			),
+		).toBe("background.spawnFailed");
+		expect(existsSync(join(bgRoot(), "s17"))).toBe(false);
 	});
 
 	test("tail is capped at 3KB for a single huge line", async () => {
