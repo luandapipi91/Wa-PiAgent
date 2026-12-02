@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { WA_PI_DIR } from "@wa-pi/shared";
+import type { DelegationSpec } from "@wa-pi/shared";
 import type { ImageContent } from "./agent-manager";
 
 /** pending WAL 条目：入队即落盘，ack 后从文件删除 */
@@ -32,6 +33,10 @@ export interface PendingEntry {
 	text: string;
 	/** 多模态图片（与 ImageContent 同形），随 prompt 一并重投 */
 	images?: ImageContent[];
+	/** @ 智能体直达委派批次 id（"host_" + uuid）：与 delegations 成对出现，无委派时不写键 */
+	delegationId?: string;
+	/** @ 委派批次规格：drain 重投时读回传给 _sendPromptNow（委派卡片不随交接窗口丢失） */
+	delegations?: DelegationSpec[];
 	/** 入队时刻（ms） */
 	createdAt: number;
 	/** 投递失败次数（每次投递 reject 后 +1） */
@@ -118,7 +123,13 @@ async function renameWithRetry(tmp: string, file: string): Promise<void> {
 /** 入队：生成 id/时间戳并原子落盘，返回完整条目（调用方拿 id 做 ack） */
 export async function enqueue(
 	sessionId: string,
-	entry: { text: string; images?: ImageContent[] },
+	entry: {
+		text: string;
+		images?: ImageContent[];
+		/** @ 委派批次 id（与 delegations 成对）；无委派时不写键（普通消息条目形态不变） */
+		delegationId?: string;
+		delegations?: DelegationSpec[];
+	},
 ): Promise<PendingEntry> {
 	return serialize(sessionId, async () => {
 		const full: PendingEntry = {
@@ -126,6 +137,10 @@ export async function enqueue(
 			sessionId,
 			text: entry.text,
 			...(entry.images ? { images: entry.images } : {}),
+			// 委派批次原样落盘：delegations 在场时 delegationId 必有（上游 validateDelegationRequest 保证）
+			...(entry.delegations
+				? { delegationId: entry.delegationId, delegations: entry.delegations }
+				: {}),
 			createdAt: Date.now(),
 			failures: 0,
 		};

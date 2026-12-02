@@ -1,4 +1,5 @@
 ## 2026-12-03
+- feat(kernel): prompt 链路透传委派批次（WAL/排队/直发三路径）并校验请求——PendingEntry/enqueue 与 prompt opts 增加 delegationId/delegations（无委派不写键），handle 缺失走 WAL、busy 入 followUpList、空闲直发、进程 ready 重投与 settled drain 均读回传 _sendPromptNow 第 6 参 host（本任务只透传不执行）；新增 AgentManager.validateHostDelegations（shared 结构校验 + canInvokeAgent 名单，handle 缺失只结构校验）与 handle.canInvokeAgent（delegate-tool 导出 makeCanInvoke 工厂，makeDelegateTool 内部同源），prompt 内双保险校验失败抛 session.delegationsInvalid（detail 带「第 N 项」中文文案），ws-server agent:prompt 在 prompt 前校验失败广播拦截，routes/chat.ts 透传 body 字段；新增 2 测试文件 9 例（RED 8 fail→GREEN 9 pass），回归 delegate-tool/spawn-config/prompt-integration 66 pass、kernel tsc 干净
 - refactor(kernel): 提取 buildSpawnCallArgs 统一新建/resume 两路径的 spawn 参数构造——消除宿主直传通道（promptText/extra 占位规则）六行逐字重复（改一处漏一处致 resume 静默分叉的隐患），调用形状不变（无 extra 仍 5 参、有 extra 时第 6 参 undefined 占位、extra 恒第 7 位）；补 resume 路径透传用例（先新建再 resume 带 extras：第 2 次调用第 2/6/7 参 + meta.task 原文 + resumeCount=1），指定覆盖 4 文件 + 邻接 resume/snapshot/partial 5 文件全绿、tsc 干净
 
 ## 2026-12-02

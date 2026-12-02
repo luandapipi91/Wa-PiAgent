@@ -25,6 +25,7 @@ import type {
 	CommandInfo,
 	SubagentProgressEvent,
 	CodemodeLevel,
+	DelegationSpec,
 } from "@wa-pi/shared";
 import {
 	WA_PI_DIR,
@@ -41,6 +42,7 @@ import {
 	SYSTEM_PROJECT_CWD,
 	matchKernelCommand,
 	BUILTIN_TOOL_DESCRIPTIONS,
+	validateDelegationRequest,
 } from "@wa-pi/shared";
 import type { ProjectStore } from "./project-store";
 import type { ConfigStore } from "./config-store";
@@ -79,6 +81,7 @@ import {
 import { reconcileDanglingAsks } from "./ask-tool";
 import {
 	makeDelegateTool,
+	makeCanInvoke,
 	buildDelegateRoster,
 	makeSpawnFn,
 } from "./delegate-tool";
@@ -282,6 +285,10 @@ interface SessionHandle {
 		text: string;
 		images?: ImageContent[];
 		pendingId?: string;
+		/** @ 委派批次 id（与 pending WAL 条目同形；无委派时缺省） */
+		delegationId?: string;
+		/** @ 委派批次规格：drain 读回传给 _sendPromptNow（与 WAL 条目字段一致） */
+		delegations?: DelegationSpec[];
 	}>;
 	/** 引导消息列表（优先级高于 followUpList，agent_settled 时优先 drain；images 随条目透传；pendingId 同上） */
 	steerList: Array<{
@@ -328,6 +335,10 @@ interface SessionHandle {
 	 *  排队队列本身保留（用户随时可「立即」/「清空」）；用户下一次发送
 	 *  （prompt / 引导 / 立即，统一经 _sendPromptNow）自动解除。 */
 	queuePaused: boolean;
+	/** @ 智能体直达委派的名单谓词（makeCanInvoke(askTo)：askTo 名单 + 内置 subagent 类型）。
+	 *  validateHostDelegations 用它校验请求里的 agent 是否可调起，与 delegate 工具同一份
+	 *  askToTargets，两处名单口径一致。 */
+	canInvokeAgent: (name: string) => boolean;
 	/** 崩溃自动接力计数（当前任务周期内）：用户主动发消息时清零（熔断参数） */
 	autoResumeCount: number;
 	/** 最近一次活跃时间戳（ms）：prompt / message_end / steer / 打开会话时刷新。
@@ -1682,6 +1693,8 @@ export class AgentManager {
 			messagesStale: false,
 			netDegraded: false,
 			queuePaused: false,
+			// @ 委派名单谓词：与 delegate 工具同一份 askToTargets，口径一致
+			canInvokeAgent: makeCanInvoke(askToTargets),
 			lastActiveAt: Date.now(),
 		};
 		const client = createClient({
@@ -1788,6 +1801,9 @@ export class AgentManager {
 						text: p.text,
 						images: p.images,
 						pendingId: p.id,
+						// @ 委派批次随条目读回（旧条目/普通消息无此字段，为 undefined 不影响）
+						delegationId: p.delegationId,
+						delegations: p.delegations,
 					})),
 				);
 				console.log(
@@ -1800,6 +1816,13 @@ export class AgentManager {
 					first.text,
 					first.images,
 					first.pendingId,
+					// @ 委派批次随重投透传：delegations 在场时 delegationId 必非空（validateDelegationRequest 保证）
+					first.delegations
+						? {
+								delegationId: first.delegationId!,
+								delegations: first.delegations,
+							}
+						: undefined,
 				).catch((err) => {
 					console.error(`[kernel] session ${sessionId} pending 重投失败:`, err);
 					// 投递失败不丢：放回队头等下一次 agent_settled 重试，WAL 条目保留
@@ -1930,6 +1953,13 @@ export class AgentManager {
 						entry.text,
 						entry.images,
 						entry.pendingId,
+						// @ 委派批次随排队条目读回透传（steer 条目无此字段，不传）
+						entry.delegations
+							? {
+									delegationId: entry.delegationId!,
+									delegations: entry.delegations,
+								}
+							: undefined,
 					).catch((err) => {
 						console.error(`[kernel] session ${sessionId} followUp drain 失败:`, err);
 						// 投递失败不丢消息：条目放回队头等下一次 agent_settled 重试，
@@ -2092,6 +2122,9 @@ export class AgentManager {
 		text: string,
 		images?: ImageContent[],
 		pendingId?: string,
+		/** @ 智能体直达委派批次（任务 4 只透传登记，不做任何执行；任务 5 接入）：
+		 *  随本轮 prompt 到位后由 delegate 通道执行。无委派时为 undefined。 */
+		host?: { delegationId: string; delegations: DelegationSpec[] },
 	): Promise<void> {
 		// pi RPC 模式不解析内置斜杠命令（仅交互模式解析，见 pi.dev/docs/latest/rpc：
 		// builtin TUI 命令不会通过 prompt 执行），文本若按普通 prompt 发出会被当作
@@ -2312,6 +2345,32 @@ export class AgentManager {
 		});
 	}
 
+	/**
+	 * 校验 @ 智能体直达委派请求（结构 + 名单）：返回 null=合法，否则为中文错误文案（带「第 N 项」）。
+	 * 先走 shared validateDelegationRequest（宽松归一 + 结构校验），再逐项过 handle.canInvokeAgent
+	 * 名单（makeCanInvoke(askTo)，与 delegate 工具同一谓词，两处口径一致）。
+	 * handle 缺失（冷启动/重建中）时名单校验跳过：留到任务 5 执行时由 delegate 内层拒绝。
+	 */
+	validateHostDelegations(
+		sessionId: string,
+		delegationId: string | undefined,
+		delegations: unknown,
+	): string | null {
+		const v = validateDelegationRequest({ delegationId, delegations });
+		if (!v.ok) return v.error;
+		if (!v.delegations) return null; // 无委派批次 = 普通消息，合法
+		const handle = this.sessions.get(sessionId);
+		// handle 缺失：canInvokeAgent 不可用，名单校验留给执行时（delegate 内层）
+		if (!handle) return null;
+		for (let i = 0; i < v.delegations.length; i++) {
+			const spec = v.delegations[i];
+			if (!handle.canInvokeAgent(spec.agent)) {
+				return `第 ${i + 1} 项的智能体「${spec.agent}」不在可调起列表中`;
+			}
+		}
+		return null;
+	}
+
 	/** 发送用户输入。agent 运行中时进本地排队列表；空闲时直接 prompt。 */
 	async prompt(
 		sessionId: string,
@@ -2324,6 +2383,10 @@ export class AgentManager {
 			/** 会话级委派覆盖：undefined=不变更句柄记录，null=显式重置为跟随 */
 			delegateThinking?: ThinkingLevel | null;
 			attachments?: AttachmentRef[];
+			/** @ 委派批次 id（"host_" + uuid，与 delegations 成对） */
+			delegationId?: string;
+			/** @ 委派批次规格（宽松归一后由 validateDelegationRequest 保证结构合法） */
+			delegations?: DelegationSpec[];
 		},
 	): Promise<void> {
 		// 全链路日志（任务 4）：desktop.log 此前对消息收发零记录，排障无痕
@@ -2331,6 +2394,30 @@ export class AgentManager {
 			`[agent-manager] prompt session=${sessionId} len=${text.length} images=${opts?.attachments?.length ?? 0}`,
 		);
 		const handle = this.sessions.get(sessionId);
+
+		// @ 委派批次校验（双保险：ws-server 已拦截，这里兜住 REST/IM 等直调方）。
+		// 先结构校验 + 宽松归一；handle 在场时 validateHostDelegations 再过名单——
+		// 它内部对 handle 缺失自动跳过名单校验（冷启动 WAL 只做结构校验，
+		// 名单留到任务 5 执行时由 delegate 内层拒绝）。
+		const dv = validateDelegationRequest({
+			delegationId: opts?.delegationId,
+			delegations: opts?.delegations,
+		});
+		if (!dv.ok) {
+			throw new KernelError("session.delegationsInvalid", undefined, dv.error);
+		}
+		const delegationErr = this.validateHostDelegations(
+			sessionId,
+			dv.delegationId,
+			dv.delegations,
+		);
+		if (delegationErr !== null) {
+			throw new KernelError(
+				"session.delegationsInvalid",
+				undefined,
+				delegationErr,
+			);
+		}
 		// handle 不存在（冷启动进行中 / 进程已被回收待重建）：先落 pending WAL，
 		// 进程 ready 后由 _createSession 末尾的 drain 自动重投。
 		// 修复交接窗口静默丢消息（2026-10-08 事故）：此前此处直接 throw，上层仅
@@ -2345,7 +2432,13 @@ export class AgentManager {
 				text,
 				opts?.attachments ?? [],
 			);
-			await enqueuePending(sessionId, { text: finalText, images });
+			await enqueuePending(sessionId, {
+				text: finalText,
+				images,
+				// @ 委派批次随条目落盘：drain 重投时读回传 _sendPromptNow（卡片不丢）
+				delegationId: dv.delegationId,
+				delegations: dv.delegations,
+			});
 			// 排队回执：WAL 落盘即广播 pending_update（前端队列面板三态「待投递」消费）。
 			// handle 未就绪无 meta，projectId/agentName 传空串：事件沿 sdk:event 信封走
 			// 既有 onEvent 通道，前端按信封的 sessionId 路由，不依赖这两个字段。
@@ -2409,6 +2502,9 @@ export class AgentManager {
 		const pendingEntry = await enqueuePending(sessionId, {
 			text: finalText,
 			images,
+			// @ 委派批次随条目落盘：busy 排队/重试都以此为账本
+			delegationId: dv.delegationId,
+			delegations: dv.delegations,
 		});
 
 		if (handle.busy) {
@@ -2417,6 +2513,9 @@ export class AgentManager {
 				text: finalText,
 				images,
 				pendingId: pendingEntry.id,
+				// @ 委派批次随条目排队：drain 读回传 _sendPromptNow
+				delegationId: dv.delegationId,
+				delegations: dv.delegations,
 			});
 			this._emitLocalQueueUpdate(sessionId, handle);
 			return;
@@ -2431,6 +2530,13 @@ export class AgentManager {
 			finalText,
 			images,
 			pendingEntry.id,
+			// @ 委派批次直发透传：delegations 在场时 delegationId 必非空（validateDelegationRequest 保证）
+			dv.delegations
+				? {
+						delegationId: dv.delegationId!,
+						delegations: dv.delegations,
+					}
+				: undefined,
 		);
 		this._emitLocalQueueUpdate(sessionId, handle);
 	}

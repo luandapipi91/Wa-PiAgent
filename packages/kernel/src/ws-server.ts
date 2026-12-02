@@ -11,6 +11,7 @@ import {
 	sanitizeOpenEnv,
 	WA_PI_DIR,
 	toKernelPayload,
+	validateDelegationRequest,
 } from "@wa-pi/shared";
 import type { DirEntry } from "@wa-pi/shared";
 import type { ConfigStore } from "./config-store";
@@ -1939,6 +1940,40 @@ export class WSServer {
 				// 此时 isStreaming=false 误走直发而非 followUp 入队，与 steer:promote 配合导致
 				// 消息重复发送（session s-e34af47e 日志确证）。错误走 catch 广播。
 				if (promptReady) {
+					// @ 委派批次错误广播（本地辅助：校验与归一两处复用同一广播形状）
+					const broadcastDelegationInvalid = (detail: string) => {
+						this.broadcast({
+							type: "error",
+							message: "委派参数无效",
+							code: "session.delegationsInvalid",
+							detail,
+							agentName: event.agentName,
+							sessionId: event.sessionId,
+						});
+					};
+					// @ 委派批次校验（结构 + 名单）：失败广播错误并拦截，不投递。
+					// 此刻 ensureStarted 已完成，handle 在场 → 名单校验生效
+					//（与 delegate 工具同一谓词，两处名单口径一致）。
+					const delegationErr =
+						this.opts.agentManager.validateHostDelegations(
+							event.sessionId,
+							event.delegationId,
+							event.delegations,
+						);
+					if (delegationErr !== null) {
+						broadcastDelegationInvalid(delegationErr);
+						return;
+					}
+					// 名单已过：宽松归一（缺省字段补默认值）后透传给 prompt
+					const dv = validateDelegationRequest({
+						delegationId: event.delegationId,
+						delegations: event.delegations,
+					});
+					if (!dv.ok) {
+						// 理论不可达（上方 validateHostDelegations 已含同一结构校验）：防御性兜底
+						broadcastDelegationInvalid(dv.error);
+						return;
+					}
 					this.opts.agentManager
 						.prompt(event.sessionId, event.text, {
 							model: event.model,
@@ -1946,6 +1981,8 @@ export class WSServer {
 							delegateModel: event.delegateModel,
 							delegateThinking: event.delegateThinking,
 							attachments: event.attachments,
+							delegationId: dv.delegationId,
+							delegations: dv.delegations,
 						})
 						.catch((err) => {
 							this.broadcast({

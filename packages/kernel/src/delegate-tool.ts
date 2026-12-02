@@ -109,13 +109,19 @@ export type DelegateSpawnFn = (
 ) => Promise<DelegateSpawnResult>;
 
 /**
- * 判断 agent 名是否允许调起：在 askTo 名单内，或者是内置 subagent 类型名。
+ * 构造「agent 名是否允许调起」的判定函数：在 askTo 名单内，或是内置 subagent 类型名。
  * 内置类型（general-purpose / Explore / Plan）走本地 .md 定义（pi-open-agents
  * frontmatter 格式，见 builtin-agents.ts），不在 WaPi 的 askTo 关系网里——
  * 任何主智能体都可调起。
+ *
+ * 可复用工厂：delegate 工具内部与宿主侧名单校验（AgentManager.validateHostDelegations，
+ * @ 智能体直达委派的请求拦截）共用同一谓词，保证两处名单口径一致。
  */
-function canInvoke(agent: string, askTo: DelegateTarget[]): boolean {
-	return askTo.some((t) => t.name === agent) || isSubagentType(agent);
+export function makeCanInvoke(
+	askTo: DelegateTarget[],
+): (agent: string) => boolean {
+	return (agent: string) =>
+		askTo.some((t) => t.name === agent) || isSubagentType(agent);
 }
 
 /** 构造"可调起名单"错误文案：实名列表 + 内置类型提示 */
@@ -443,6 +449,8 @@ export function makeDelegateTool(opts: {
 	getCallSignal?: () => AbortSignal | undefined;
 }) {
 	const parentSessionId = opts.sessionId;
+	// 名单谓词：与宿主侧 validateHostDelegations 同一工厂，口径一致
+	const canInvoke = makeCanInvoke(opts.askTo);
 	// 中止即时快照的进度采集：key 为 toolCallId，值为该次派发各任务最近一条进度事件
 	//（execute 进入时登记、finally 清理；notifyProgress 由注册点在 spawnFn onProgress 转发）
 	const latestProgress = new Map<string, Map<number, SubagentProgressEvent>>();
@@ -778,7 +786,7 @@ export function makeDelegateTool(opts: {
 								};
 							}
 						}
-						if (!canInvoke(t.agent, opts.askTo)) {
+						if (!canInvoke(t.agent)) {
 							// 越权调起：不建实例（无 meta、无转录），返回块的 agent_id / transcript 留空；
 							// <type> 用请求名（未归一化——没进过 spawn）
 							return {
