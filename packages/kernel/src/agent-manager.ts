@@ -354,12 +354,14 @@ interface SessionHandle {
 	 *  取走（或下次执行覆盖）后为 null。 */
 	pendingHostDelegation: HostDelegationCustomMessage | null;
 	/** @ 宿主委派执行器（_createSession 闭包，绑定本会话的 delegateTool/subagentAborts/进度槽位）：
-	 *  每任务构造摘录与附件后经 delegate 通道并发执行，返回结果消息（不挂 UI，由扩展取走投递）。 */
+	 *  每任务构造摘录与附件后经 delegate 通道并发执行。返回 message（结果消息）与 userAborted
+	 *  （「用户停止」事实：闭包内 controller.signal.aborted，只有 abort/teardown 级联触发；
+	 *  runner 的 crash/探活超时兑底也标 interrupted 但不代表用户停止，不能用作判定）。 */
 	runHostDelegations: (
 		delegationId: string,
 		delegations: DelegationSpec[],
 		history: AgentMessage[],
-	) => Promise<HostDelegationCustomMessage>;
+	) => Promise<{ message: HostDelegationCustomMessage; userAborted: boolean }>;
 }
 
 /** abort RPC 无响应的默认兜底超时（ms）：pi agent loop 卡死时强杀进程，保证停止生效 */
@@ -1385,11 +1387,14 @@ export class AgentManager {
 		// @ 宿主委派执行器（任务 5）：闭包绑定本会话的 delegateTool/subagentAborts/进度槽位。
 		// 在 _sendPromptNow 发 prompt 前调用：并发跑完委派批次，结果消息由调用方挂
 		// handle.pendingHostDelegation，pi 侧扩展经 bridgeCtx.takeHostDelegation 取走。
+		// 返回 userAborted：「用户停止」事实，以本闭包的 controller.signal.aborted 为准——
+		// 只有 abort()/teardown 级联会触发它；runner 的 crash/探活超时兑底同样把批次标为
+		// interrupted，但不代表用户停止（失败不连坐，不能据此中止主回合）。
 		const runHostDelegations = async (
 			delegationId: string,
 			delegations: DelegationSpec[],
 			history: AgentMessage[],
-		): Promise<HostDelegationCustomMessage> => {
+		): Promise<{ message: HostDelegationCustomMessage; userAborted: boolean }> => {
 			// 中止登记：与 delegate 派发同一张表——用户点停止时 abort()/_teardownSession 对全表 abort；
 			// 下面的 currentCallSignal 让 delegateTool.execute 经 getCallSignal 拿到本信号，
 			// 既有中止级联（中止占位快照 + 子代理优雅中止）原样生效。
@@ -1439,22 +1444,29 @@ export class AgentManager {
 					// 经 delegate 通道并发执行：单任务失败/异常由 execute 结构化返回（不连坐、不抛）；
 					// 本函数自身异常向上抛（_sendPromptNow 的 catch 复位 busy 并 rethrow）
 					const r = await delegateTool.execute(delegationId, { tasks });
+					// 「用户停止」事实：在 execute 返回后、finally 清理前读取——只有 abort()/
+					// teardown 级联触发本 controller；批次 interrupted 的其它来源（runner crash/
+					// 探活超时兑底）不改变它，避免子代理崩溃被误判为用户停止
+					const userAborted = controller.signal.aborted;
 					// 组装结果消息（shared 定稿形状）：content 按 delegations 对齐各结果块
 					return {
-						role: "custom",
-						customType: HOST_DELEGATION_CUSTOM_TYPE,
-						display: true,
-						timestamp: Date.now(),
-						content: buildHostDelegationResultText(
-							delegations,
-							r.content.map((c) => c.text),
-						),
-						details: {
-							toolCallId: delegationId,
-							delegations,
-							subagents: r.details?.subagents ?? [],
-							interrupted: r.details?.interrupted ?? false,
+						message: {
+							role: "custom",
+							customType: HOST_DELEGATION_CUSTOM_TYPE,
+							display: true,
+							timestamp: Date.now(),
+							content: buildHostDelegationResultText(
+								delegations,
+								r.content.map((c) => c.text),
+							),
+							details: {
+								toolCallId: delegationId,
+								delegations,
+								subagents: r.details?.subagents ?? [],
+								interrupted: r.details?.interrupted ?? false,
+							},
 						},
+						userAborted,
 					};
 				} finally {
 					// 调用级信号清空，避免泄漏到下次工具调用（宿主路径未设进度槽位，不重复清）
@@ -2260,26 +2272,31 @@ export class AgentManager {
 			// 结果消息挂 handle 待 pi 扩展在 before_agent_start 取走注入本轮上下文。
 			// 异常向上抛：下方 catch 复位 busy 并 rethrow（与 prompt 失败同路径，
 			// WAL 条目保留待重投）。
+			// hostAborted：「用户停止」事实，来自 runHostDelegations 闭包内 controller.signal.aborted
+			//（只有 abort/teardown 级联触发；批次 interrupted 另有 runner crash/探活超时兑底来源，
+			// 不代表用户停止，子代理崩溃不连坐、不中止主回合）。
+			let hostAborted = false;
 			if (host) {
-				handle.pendingHostDelegation = await handle.runHostDelegations(
+				const run = await handle.runHostDelegations(
 					host.delegationId,
 					host.delegations,
 					handle.messages,
 				);
+				handle.pendingHostDelegation = run.message;
+				hostAborted = run.userAborted;
 			}
 			await handle.client.prompt(
 				text,
 				images && images.length > 0 ? { images } : undefined,
 			);
-			// @ 委派批次执行期间用户点了停止（批次 interrupted）：主消息仍发出（落盘 +
+			// @ 委派批次执行期间用户点了停止（hostAborted）：主消息仍发出（落盘 +
 			// pi 扩展 before_agent_start 投递结果，任务 6 机制），但主回合立即中止——
 			// 用户已喊停，LLM 不继续跑。不用 handle.userAborted 判定：abort() 的结算清位
-			// 发生在其自身 await 链内（pi 空闲时 RPC 立即返回），委派返回前已被清位；
-			// 批次 interrupted 由 execute 的中止快照链路保证，与「预执行窗口点过停止」等价。
+			// 发生在其自身 await 链内（pi 空闲时 RPC 立即返回），委派返回前已被清位。
 			// 复用既有 abort()：置 userAborted（被中止轮 agent_end 标 synthetic 不播音效）
 			// → abort RPC（含 5s 超时强杀兑底）→ 暂停队列 → 结算复位 + 合成 agent_end。
 			// 之后的 WAL ack 等逻辑不变（消息已投递，应 ack）。
-			if (host && handle.pendingHostDelegation?.details.interrupted) {
+			if (hostAborted) {
 				console.log(
 					`[agent-manager] 委派执行期间被停止，中止本轮主回合 session=${sessionId}`,
 				);

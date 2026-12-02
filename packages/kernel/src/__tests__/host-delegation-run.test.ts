@@ -325,6 +325,26 @@ test("执行后 handle.pendingHostDelegation 等于返回的消息；takeHostDel
 	expect(handle.pendingHostDelegation?.details.toolCallId).toBe("host_take2");
 });
 
+test("子代理进程异常退出（runner catch 兑底）不触发主回合中止：批次 interrupted 但用户未停止", async () => {
+	const { session, am, fake, handle } = await setup();
+	// 模拟 runner catch 兑底路径（探活/settle 超时、子代理进程提前退出）：
+	// 返回 interrupted=true 但不是用户中止（controller 未触发，无 abort 级联）
+	behaviorFor = async () => ({
+		text: "子代理进程提前退出",
+		isError: true,
+		interrupted: true,
+	});
+	await am.prompt(session.id, "已委派：会崩的任务", {
+		model: MODEL,
+		delegationId: "host_crash",
+		delegations: [spec("Explore", "会崩")],
+	});
+	// 批次 interrupted=true（消息形状不变，失败不连坐）
+	expect(handle.pendingHostDelegation?.details.interrupted).toBe(true);
+	// 用户未停止：不调 abort、主回合不被中止（LLM 照常基于结果继续）
+	expect(fake.aborts).toBe(0);
+});
+
 test("委派预执行期间用户点停止：子代理 interrupted、主 prompt 仍发出、随后主回合被 abort", async () => {
 	const { session, am, fake, handle } = await setup();
 	// runner 挂起等中止信号（模拟长委派）
