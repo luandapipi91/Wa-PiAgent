@@ -869,3 +869,50 @@ test("toolbarPortalId：错误态不渲染关闭按钮（标题栏负责关闭�
 	await waitFor(() => expect(screen.getByTestId("fv-error")).toBeTruthy());
 	expect(screen.queryByTitle("关闭")).toBeNull();
 });
+
+// ===== 切换文件时的滚动位置重置（2026-12-01 反馈）=====
+test("md：从已滚动位置切到另一个文件 → 新文件从顶部渲染，不得空白", async () => {
+	// 用户反馈：重新打开别的文件预览，内容渲染不出来，滚一下鼠标滚轮才出现。
+	// 根因：scrollTop 是组件 state，切换文件时不重置；DOM 滚动位置被浏览器 clamp 到 0
+	// 不会触发 scroll 事件 → state 停在旧值 → computeBlockWindow 把窗口算到末尾块、
+	// topSpacer 把内容整体推到视口外 → 看起来就是空白，滚轮触发 onScroll 才重算。
+	const longMd = Array.from(
+		{ length: 40 },
+		(_, i) => `## 章节 ${i}\n\n正文第 ${i} 段`,
+	).join("\n\n");
+	const shortMd = "## 新文件第一节\n\n内容甲\n\n## 新文件第二节\n\n内容乙";
+	const switchFake = makeFakeFsTransport((evt) => {
+		if (evt.type !== "fs:readFile") return undefined;
+		const map: Record<string, string> = {
+			"/work/demo/long.md": longMd,
+			"/work/demo/short.md": shortMd,
+		};
+		const text = map[evt.path as string];
+		if (text === undefined) return undefined;
+		return {
+			content: Buffer.from(text, "utf-8").toString("base64"),
+			mimeType: "text/markdown",
+		};
+	});
+	_setFsTransport(switchFake.transport);
+
+	const { rerender } = render(
+		<FileViewer path="/work/demo/long.md" onClose={() => {}} />,
+	);
+	await waitFor(() =>
+		expect(screen.getAllByTestId("text-block").length).toBeGreaterThan(0),
+	);
+
+	// 模拟用户读完长文件滚到很远处（state 与 DOM 同步推进）
+	fireEvent.scroll(screen.getByTestId("fv-body"), { target: { scrollTop: 99999 } });
+
+	// 切到另一个较短的文件
+	rerender(<FileViewer path="/work/demo/short.md" onClose={() => {}} />);
+	await waitFor(() =>
+		expect(screen.getByTestId("fv-body").textContent).toContain("新文件第一节"),
+	);
+
+	// 顶部占位必须归零：非零即内容被推到视口外（= 用户看到的空白）
+	const spacer = screen.getByTestId("fv-body").firstElementChild as HTMLElement;
+	expect(spacer.style.height).toBe("0px");
+});
