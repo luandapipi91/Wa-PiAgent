@@ -204,6 +204,51 @@ test("background_run 无 bash → 「未找到可用的 bash」文本（不抛�
 	expect(await textOf(r)).toBe("无法启动后台任务：未找到可用的 bash");
 });
 
+test("background_run cwd 不存在 → 「工作目录不存在」文本（与无 bash 文案区分）", async () => {
+	const manager = new BackgroundTaskManager({
+		broadcast: () => {},
+		resolveShell: () => "/bin/sh",
+	});
+	const handler = createBackgroundToolHandler(manager);
+	const badCwd = join(tmpdir(), "bg-tools-no-such-cwd-" + Date.now());
+	const r = await handler("s-badcwd", "p1", badCwd, "background_run", {
+		command: "sleep 30",
+	});
+	expect(await textOf(r)).toBe("无法启动后台任务：工作目录不存在");
+});
+
+test("background_status 无尾部时省略「输出末尾：」行（与 formatWriteBackText 一致）", async () => {
+	const manager = makeManager();
+	const handler = createBackgroundToolHandler(manager);
+	// 造一条 outputTail 为空的终态记录（直接落盘，不经 spawn）
+	const { mkdir } = await import("node:fs/promises");
+	const { atomicWrite } = await import("../src/scheduler-assets");
+	const dir = join(process.env.WA_PI_DIR!, "background-tasks", "s-notail");
+	await mkdir(dir, { recursive: true });
+	const rec = {
+		id: "bg-notail",
+		sessionId: "s-notail",
+		projectId: "p1",
+		kind: "shell" as const,
+		command: "true",
+		cwd: tmp,
+		status: "success" as const,
+		startedAt: new Date().toISOString(),
+		finishedAt: new Date().toISOString(),
+		exitCode: 0,
+		outputFilePath: join(dir, "bg-notail.log"),
+		outputTail: [],
+	};
+	await atomicWrite(join(dir, "bg-notail.json"), JSON.stringify(rec));
+	const r = await handler("s-notail", "p1", tmp, "background_status", {
+		taskId: "bg-notail",
+	});
+	const text = await textOf(r);
+	expect(text).toContain("状态：成功");
+	expect(text).not.toContain("输出末尾：");
+	expect(text).toContain(`完整输出：${rec.outputFilePath}`);
+});
+
 // ===== AgentManager.handleTool 分发 background_* =====
 
 import { AgentManager } from "../src/agent-manager";

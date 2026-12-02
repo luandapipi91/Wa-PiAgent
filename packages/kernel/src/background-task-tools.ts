@@ -115,7 +115,7 @@ async function runTool(
 		});
 	} catch (e) {
 		if (!(e instanceof KernelError)) throw e;
-		return textResult(`无法启动后台任务：${startErrorZh(e.code)}`);
+		return textResult(`无法启动后台任务：${startErrorZh(e.code, e.detail)}`);
 	}
 	return textResult(
 		[
@@ -131,10 +131,12 @@ async function runTool(
 }
 
 /** start 失败的错误码 → 中文文案（其余原样给 code，让模型拿到事实） */
-function startErrorZh(code: string): string {
+function startErrorZh(code: string, detail?: string): string {
 	if (code === BACKGROUND_ERROR_CODES.concurrencyLimit)
 		return `后台任务已达上限 ${BACKGROUND_MAX_CONCURRENT} 个，请先终止部分任务`;
-	if (code === BACKGROUND_ERROR_CODES.spawnFailed) return "未找到可用的 bash";
+	if (code === BACKGROUND_ERROR_CODES.spawnFailed)
+		// 同一错误码两种来源：cwd 预检失败 vs shell 不可用，按 detail 区分文案
+		return detail?.includes("工作目录") ? "工作目录不存在" : "未找到可用的 bash";
 	return code;
 }
 
@@ -159,15 +161,15 @@ async function statusTool(
 	const rec = await manager.get(p.taskId);
 	// 跨会话隔离：记录不属于本会话 → 与未知 id 同样按「未找到」处理
 	if (!rec || rec.sessionId !== sessionId) return notFound(p.taskId);
-	return textResult(
-		[
-			`任务 ${rec.id}  状态：${STATUS_ZH[rec.status]}  命令：${rec.command}`,
-			`耗时：${elapsedText(rec)}  退出码：${rec.exitCode ?? "-"}`,
-			"输出末尾：",
-			(rec.outputTail ?? []).join("\n"),
-			`完整输出：${rec.outputFilePath}`,
-		].join("\n"),
-	);
+	const lines = [
+		`任务 ${rec.id}  状态：${STATUS_ZH[rec.status]}  命令：${rec.command}`,
+		`耗时：${elapsedText(rec)}  退出码：${rec.exitCode ?? "-"}`,
+	];
+	// 无尾部时省略「输出末尾：」行（与 formatWriteBackText 一致，避免空段误导）
+	if (rec.outputTail && rec.outputTail.length > 0)
+		lines.push("输出末尾：", ...rec.outputTail);
+	lines.push(`完整输出：${rec.outputFilePath}`);
+	return textResult(lines.join("\n"));
 }
 
 // background_cancel：跨会话/未知 → 未找到；非运行中 → 现状文本；成功 → 已终止
