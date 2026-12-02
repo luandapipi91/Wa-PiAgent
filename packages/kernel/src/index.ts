@@ -5,6 +5,7 @@ import { ProviderStore } from "./provider-store";
 import { syncCompactionOverrides } from "./compaction-overrides";
 import { AgentManager, IDLE_REAP_THRESHOLD_MS } from "./agent-manager";
 import { BackgroundTaskManager } from "./background-tasks";
+import { createBackgroundToolHandler } from "./background-task-tools";
 import { createBackgroundTaskDeliverer, deliverIfResult } from "./background-task-deliver";
 import { WSServer } from "./ws-server";
 import { SkillManager } from "./skill-manager";
@@ -544,6 +545,9 @@ export async function startKernel(opts?: {
 			task: updated,
 		});
 	});
+	// 工具面生产绑定：background_run/status/cancel 三工具经 AgentManager.handleTool
+	// 分发到统一处理器（计划缺漏补齐：不绑定则 handleTool 对三工具永远回「未就绪」）。
+	agentManager.setBackgroundTasksHandler(createBackgroundToolHandler(backgroundTasks));
 
 	// 知识库登记库：启动即打开（建表幂等），并把同一实例注入 server（routes/WS 复用——
 	// 删库回调 setOnKbDeleted 已在该实例上注册，另建实例会导致悬挂绑定清理不触发）。

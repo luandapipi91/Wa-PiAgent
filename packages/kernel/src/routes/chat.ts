@@ -31,6 +31,16 @@ export const registerChatRoutes: RouteRegistrar = (
 
   r.add("POST", "/api/agents/:projectId/:sessionId/abort", async (req, p) => {
     const b = await readJsonBody(req);
+    // 停止即级联取消该会话运行中的后台任务（by "stop"）：同步发起不阻塞，
+    // 失败只告警——abort 本身不得因级联失败而中断。
+    void ctx.backgroundTasks
+      ?.cancelSession(p.sessionId, "stop")
+      .catch((e) =>
+        console.warn(
+          `[chat] /abort 级联取消后台任务失败 session=${p.sessionId}:`,
+          e,
+        ),
+      );
     return callApi({
       type: "agent:abort",
       projectId: p.projectId,

@@ -118,6 +118,7 @@ import { ChannelConflictError } from "./channel-manager";
 import { registerFileRoutes } from "./routes/files";
 import { createSchedulerRoutes } from "./routes/scheduler";
 import { createGitRoutes } from "./routes/git";
+import { registerBackgroundTaskRoutes } from "./routes/background-tasks";
 import type { FolderTaskStore } from "./scheduler-task-store";
 import type { TaskScheduler } from "./scheduler";
 import { readSessionHistory, computeSessionUsage } from "./session-history";
@@ -809,6 +810,7 @@ export class WSServer {
 		const ctx = {
 			projectStore: this.opts.projectStore,
 			markAllDirty: () => this.opts.agentManager.markAllDirty(),
+			backgroundTasks: this.opts.backgroundTasks,
 		};
 		registerProjectSessionRoutes(this.router, callApi, ctx);
 		registerChatRoutes(this.router, callApi, ctx);
@@ -864,6 +866,15 @@ export class WSServer {
 		registerFileRoutes(this.router, callApi, ctx);
 		// Git 分支管理路由：状态改变端点成功后经 broadcast 推送 git:changed
 		createGitRoutes((e) => this.broadcast(e))(this.router, callApi, ctx);
+		// 后台任务路由：数据源是 BackgroundTaskManager（任务 3 起透传）；
+		// 未注入时不注册（相关端点 404，由前端按能力降级）
+		if (this.opts.backgroundTasks) {
+			registerBackgroundTaskRoutes({ tasks: this.opts.backgroundTasks })(
+				this.router,
+				callApi,
+				ctx,
+			);
+		}
 
 		// 产物分享路由：工作区目录为本地事实源；token 与 channel 均由 handler 内
 		// 每次读取最新分享设置（保存后无需重启），注册处不传死值。
@@ -1431,6 +1442,12 @@ export class WSServer {
 					break;
 				}
 				await this.opts.projectStore.deleteProject(event.projectId);
+				// 删除项目即级联取消其全部运行中后台任务（记录置 cancelled 保留）。
+				// deleteProject 是软删（只标 deletedAt，不物理删会话），故无需 purgeSession。
+				await this.opts.backgroundTasks?.cancelProject(
+					event.projectId,
+					"session-delete",
+				);
 				await this.broadcastProjectsList();
 				break;
 			}
@@ -1530,6 +1547,16 @@ export class WSServer {
 							e,
 						);
 					});
+				// 软删即级联取消该会话运行中的后台任务（记录置 cancelled 保留；
+				// 软删不 purge——回收站恢复后记录仍可查看）
+				void this.opts.backgroundTasks
+					?.cancelSession(event.sessionId, "session-delete")
+					.catch((e) => {
+						console.warn(
+							`[ws] session:delete 取消后台任务失败 session=${event.sessionId}:`,
+							e,
+						);
+					});
 				// 再删 ProjectStore 里的会话记录（软删进回收站）
 				await this.opts.projectStore.deleteSession(event.sessionId);
 				await this.broadcastProjectsList();
@@ -1565,12 +1592,27 @@ export class WSServer {
 				break;
 			}
 			case "trash:delete": {
+				// 永久删除：先逐个取消运行中后台任务（置 cancelled），再清掉其任务记录目录
+				//（cancel 后内存条目已非 running，purgeSession 不会拒删）
+				for (const id of event.sessionIds) {
+					await this.opts.backgroundTasks?.cancelSession(id, "session-delete");
+					await this.opts.backgroundTasks?.purgeSession(id);
+				}
 				await this.opts.projectStore.permanentlyDeleteSessions(event.sessionIds);
 				reply({ type: "trash:op", success: true });
 				break;
 			}
 			case "trash:empty": {
+				// 清空回收站：emptyTrash 之前读出将被物理删除的会话 id，
+				// 清后逐个取消其后台任务并清记录目录
+				const toClear = (await this.opts.projectStore.load())
+					.sessions.filter((s) => s.deletedAt !== undefined)
+					.map((s) => s.id);
 				const deleted = await this.opts.projectStore.emptyTrash();
+				for (const id of toClear) {
+					await this.opts.backgroundTasks?.cancelSession(id, "session-delete");
+					await this.opts.backgroundTasks?.purgeSession(id);
+				}
 				reply({ type: "trash:op", success: true, deleted });
 				break;
 			}

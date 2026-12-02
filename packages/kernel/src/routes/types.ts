@@ -7,6 +7,7 @@
 import type { WSClientEvent } from "@wa-pi/shared";
 import type { HttpRouter } from "../http-router";
 import type { ProjectStore } from "../project-store";
+import type { BackgroundTaskManager } from "../background-tasks";
 
 /** HTTP 400 参数校验错误的统一出口：error 保留旧文案兑底，failure 供新前端按 code 渲染 */
 export function paramErrorResponse(error: string, name: string): Response {
@@ -33,6 +34,8 @@ export interface RouteContext {
  settingsFile?: string;
  /** 可选：全局 mcp.json 路径（codemode 档位联动 autoEnableCodemode；测试注入 tmpdir 用） */
  mcpFile?: string;
+ /** 可选：后台任务管理器（background 路由数据源与 /abort 级联；未注入则两者降级跳过） */
+ backgroundTasks?: BackgroundTaskManager;
 }
 
 export type RouteRegistrar = (

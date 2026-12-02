@@ -22,7 +22,7 @@ function json(data: unknown): Response {
 }
 
 /** 400 JSON 错误响应；failure 可选（KernelError 时结构化透传，供前端按 code 渲染） */
-function jsonError(
+export function jsonError(
 	error: string,
 	status: number,
 	failure?: {
