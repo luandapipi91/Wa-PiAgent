@@ -14,7 +14,7 @@
 //   tailOf 只保留"从末尾往前直到预算耗尽"的行，结果与全量计算等价，
 //   且整份输出从不常驻内存。
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, openSync, statSync } from "node:fs";
+import { existsSync, closeSync, openSync, statSync } from "node:fs";
 import { open, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -189,6 +189,15 @@ export class BackgroundTaskManager {
 		const shell = this.resolveShell();
 		if (!shell)
 			throw new KernelError(BACKGROUND_ERROR_CODES.spawnFailed, undefined, "未找到 bash");
+
+		// cwd 存在性预检：无效 cwd 时 spawn 不同步抛（Node/平台差异下走 error 事件），
+		// 会在写完 running 记录后触发失败回写链路；提前拦截保证「零子进程、零产物」。
+		if (!existsSync(input.cwd))
+			throw new KernelError(
+				BACKGROUND_ERROR_CODES.spawnFailed,
+				undefined,
+				"工作目录不存在",
+			);
 
 		const id = newTaskId();
 		const dir = join(tasksRoot(), input.sessionId);
@@ -411,7 +420,10 @@ export class BackgroundTaskManager {
 		const entry = this.running.get(taskId);
 		if (entry) {
 			entry.record.writeBack = writeBack;
-			await atomicWrite(taskJsonPath(entry.record), JSON.stringify(entry.record)).catch(() => {});
+			await atomicWrite(taskJsonPath(entry.record), JSON.stringify(entry.record)).catch(
+				(e) =>
+					console.warn(`[background-tasks] 回写状态落盘失败（内存已更新）${taskId}:`, e),
+			);
 			this.broadcast(changedEvent(entry.record));
 			return;
 		}

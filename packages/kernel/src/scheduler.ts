@@ -3,6 +3,7 @@ import type {
 	ScheduledTask,
 	ExecutionRecord,
 	ModelProvider,
+	BackgroundTaskCancelBy,
 } from "@wa-pi/shared";
 import { KernelError } from "@wa-pi/shared";
 
@@ -94,6 +95,10 @@ export interface SchedulerDeps {
 	) => Promise<ExecutionRecord[]>;
 	/** 中止执行中的 agent 会话（取消执行时调用） */
 	abortSession: (sessionId: string) => Promise<void>;
+	/** 级联取消该会话的运行中后台任务（取消执行时调用；可选，未注入则跳过） */
+	backgroundTasks?: {
+		cancelSession(sessionId: string, by: BackgroundTaskCancelBy): Promise<number>;
+	};
 	broadcast: (event: { type: string; [key: string]: unknown }) => void;
 }
 
@@ -212,6 +217,10 @@ export class TaskScheduler {
 		}
 		run.cancelled = true;
 		if (run.sessionId) {
+			// 级联取消该会话的运行中后台任务（fire-and-forget，失败不影响取消主流程）
+			void this.deps.backgroundTasks
+				?.cancelSession(run.sessionId, "stop")
+				.catch(() => {});
 			await Promise.race([
 				this.deps.abortSession(run.sessionId).catch((err) => {
 					console.error(`[scheduler] 中止任务 ${taskId} 的会话失败:`, err);

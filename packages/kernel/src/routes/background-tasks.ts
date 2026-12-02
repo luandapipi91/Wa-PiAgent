@@ -66,6 +66,12 @@ export function registerBackgroundTaskRoutes(deps: {
 			"/api/sessions/:sessionId/background-tasks/:taskId/cancel",
 			async (req, p) => {
 				try {
+					// 跨会话隔离：URL 的 sessionId 与记录不符 → 与未知 id 同样按 404 处理
+					const rec = await tasks.get(p.taskId);
+					if (!rec || rec.sessionId !== p.sessionId)
+						return jsonError("任务不存在", 404, {
+							code: BACKGROUND_ERROR_CODES.taskNotFound,
+						});
 					const body = await readJsonBody(req);
 					const by: BackgroundTaskCancelBy =
 						body.by === "agent" || body.by === "stop" || body.by === "session-delete"
@@ -86,6 +92,12 @@ export function registerBackgroundTaskRoutes(deps: {
 			"/api/sessions/:sessionId/background-tasks/:taskId",
 			async (_req, p) => {
 				try {
+					// 跨会话隔离：URL 的 sessionId 与记录不符 → 404，不动别的会话的记录
+					const rec = await tasks.get(p.taskId);
+					if (!rec || rec.sessionId !== p.sessionId)
+						return jsonError("任务不存在", 404, {
+							code: BACKGROUND_ERROR_CODES.taskNotFound,
+						});
 					const removed = await tasks.removeTask(p.taskId);
 					if (!removed) {
 						return jsonError("任务仍在运行中", 409, {

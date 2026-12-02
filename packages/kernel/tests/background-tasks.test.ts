@@ -312,6 +312,20 @@ describe("BackgroundTaskManager", () => {
 		expect(existsSync(join(bgRoot(), "s17"))).toBe(false);
 	});
 
+	test("start 预检：cwd 不存在 → 抳 spawnFailed，无记录无目录（零产物）", async () => {
+		const { m, events } = newManager({ resolveShell: () => "/bin/sh" });
+		const badCwd = join(tmpdir(), "bg-tasks-no-such-cwd-" + Date.now());
+		expect(existsSync(badCwd)).toBe(false);
+		expect(
+			await errorCodeOf(
+				m.start({ sessionId: "s-cwd", projectId: "p1", cwd: badCwd, command: "echo x" }),
+			),
+		).toBe("background.spawnFailed");
+		// 零产物：无目录、无广播
+		expect(existsSync(join(bgRoot(), "s-cwd"))).toBe(false);
+		expect(events.length).toBe(0);
+	});
+
 	test("tail is capped at 3KB for a single huge line", async () => {
 		const { m } = newManager();
 		const t = await m.start({

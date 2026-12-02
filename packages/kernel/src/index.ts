@@ -710,6 +710,10 @@ export async function startKernel(opts?: {
 			return interrupted;
 		},
 		abortSession: (sessionId) => agentManager.abort(sessionId),
+		// 取消执行时级联取消该会话的运行中后台任务（同一会话不再继续拉起回写）
+		backgroundTasks: {
+			cancelSession: (sessionId, by) => backgroundTasks.cancelSession(sessionId, by),
+		},
 		// 阶段一：落盘 running 记录 + 广播（快返回；「立即执行」接口据此在响应前拿到该记录）
 		prepareRun: async (task): Promise<ExecutionRecord> => {
 			const record: ExecutionRecord = {

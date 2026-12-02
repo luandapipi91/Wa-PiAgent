@@ -15,6 +15,7 @@ import type {
 	ExecutionRecord,
 	TaskSchedule,
 	ModelProvider,
+	BackgroundTaskCancelBy,
 } from "@wa-pi/shared";
 import { errorCodeOf } from "./helpers/kernel-error-code";
 
@@ -636,6 +637,37 @@ describe("TaskScheduler 执行闸门与取消", () => {
 			expect(abortSession).toHaveBeenCalledWith("sess-1");
 			expect(seenCancel).toBe(true);
 			expect(scheduler.isRunning("t1")).toBe(false);
+		} finally {
+			restore();
+		}
+	});
+
+	test("cancelRun: 级联取消该会话后台任务（cancelSession(sessionId, 'stop')）", async () => {
+		const { restore } = stubCron();
+		const abortSession = mock(async () => {});
+		const cancelSession = mock(async (_sid: string, _by: BackgroundTaskCancelBy) => 0);
+		const executeRun = mock(
+			async (_t: ScheduledTask, rec: ExecutionRecord, ctx: RunContext) => {
+				await waitUntil(() => ctx.isCancelled());
+				return { ...rec, status: "failed" as const };
+			},
+		);
+		try {
+			const scheduler = new TaskScheduler(
+				makeDeps({
+					loadTasks: async () => [makeTask()],
+					executeRun,
+					abortSession,
+					backgroundTasks: { cancelSession },
+				}),
+			);
+			await scheduler.runTaskNow("t1");
+			await waitUntil(() => scheduler.isRunning("t1"));
+			const ctx = (executeRun.mock.calls[0] as unknown[])[2] as RunContext;
+			ctx.setSessionId("sess-1");
+
+			await scheduler.cancelRun("t1");
+			expect(cancelSession).toHaveBeenCalledWith("sess-1", "stop");
 		} finally {
 			restore();
 		}

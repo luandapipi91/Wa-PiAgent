@@ -176,6 +176,49 @@ describe("后台任务 REST 路由", () => {
 		expect(body.failure.code).toBe("background.taskNotFound");
 	});
 
+	test("POST cancel 跨会话（URL 的 sessionId 与记录不符）→ 404 且不取消", async () => {
+		const m = newManager();
+		const t = await m.start({
+			sessionId: "rt-xcancel-a",
+			projectId: "p1",
+			cwd: tmpDir,
+			command: "sleep 30",
+		});
+		// 用会话 B 的 URL 取消会话 A 的任务
+		const res = await call(
+			makeRouter(m),
+			"POST",
+			`/api/sessions/rt-xcancel-b/background-tasks/${t.id}/cancel`,
+		);
+		expect(res?.status).toBe(404);
+		const body = await res!.json();
+		expect(body.failure.code).toBe("background.taskNotFound");
+		// 未被取消：仍是 running
+		const rec = await m.get(t.id);
+		expect(rec?.status).toBe("running");
+	});
+
+	test("DELETE 跨会话（URL 的 sessionId 与记录不符）→ 404 且文件仍在", async () => {
+		const m = newManager();
+		const t = await m.start({
+			sessionId: "rt-xdel-a",
+			projectId: "p1",
+			cwd: tmpDir,
+			command: "echo done",
+		});
+		await waitForSettled(m, t.id);
+		// 用会话 B 的 URL 删除会话 A 的任务
+		const res = await call(
+			makeRouter(m),
+			"DELETE",
+			`/api/sessions/rt-xdel-b/background-tasks/${t.id}`,
+		);
+		expect(res?.status).toBe(404);
+		const body = await res!.json();
+		expect(body.failure.code).toBe("background.taskNotFound");
+		expect(existsSync(taskJson("rt-xdel-a", t.id))).toBe(true);
+	});
+
 	test("DELETE returns 409 while running", async () => {
 		const m = newManager();
 		const t = await m.start({
