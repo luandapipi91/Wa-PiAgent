@@ -12,12 +12,12 @@ import { OUTPUT_TAIL_MAX_LINES } from "@wa-pi/shared";
 
 type WriteBack = NonNullable<BackgroundTaskRecord["writeBack"]>;
 
-/** 会话查找所需的最小投影（deletedAt 存在即视为已软删，值类型不参与判断） */
+/** 会话查找所需的最小投影（deletedAt 存在即视为已软删，与 project-store 的 truthy 判定一致） */
 interface SessionLite {
 	id: string;
 	projectId: string;
 	primaryAgent: string;
-	deletedAt?: string;
+	deletedAt?: number;
 }
 
 /** 结果行的四种取值：成功（退出码 0）/ 失败（退出码 N）/ 超时 / 启动失败（<error>） */

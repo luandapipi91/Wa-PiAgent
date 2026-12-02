@@ -72,6 +72,9 @@ const liveSessions = async () => [
 	{ id: "s1", projectId: "p1", primaryAgent: "dev" },
 ];
 
+/** 2026-01-01T00:00:00.000Z 的 epoch ms（SessionEntity.deletedAt 同款数值） */
+const DELETED_AT_MS = Date.parse("2026-01-01T00:00:00.000Z");
+
 // ---- formatWriteBackText ----
 
 describe("formatWriteBackText", () => {
@@ -165,7 +168,7 @@ describe("createBackgroundTaskDeliverer", () => {
 		const deliver = createBackgroundTaskDeliverer({
 			agentManager: am,
 			loadSessions: async () => [
-				{ id: "s1", projectId: "p1", primaryAgent: "dev", deletedAt: "2026-01-01T00:00:00.000Z" },
+				{ id: "s1", projectId: "p1", primaryAgent: "dev", deletedAt: DELETED_AT_MS },
 			],
 			onWriteBack: r.onWriteBack,
 		});

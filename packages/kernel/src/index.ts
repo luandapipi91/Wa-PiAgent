@@ -531,17 +531,8 @@ export async function startKernel(opts?: {
 	const deliverBackgroundTask = deliverIfResult(
 		createBackgroundTaskDeliverer({
 			agentManager,
-			// SessionEntity.deletedAt 是 epoch ms（number），投递器接口钉的是 string：只作存在性判断，
-			// 这里做一次投影映射，两套类型互不污染
-			loadSessions: async () =>
-				(await projectStore.load()).sessions.map((s) => ({
-					id: s.id,
-					projectId: s.projectId,
-					primaryAgent: s.primaryAgent,
-					...(s.deletedAt !== undefined
-						? { deletedAt: new Date(s.deletedAt).toISOString() }
-						: {}),
-				})),
+			// SessionEntity 直接传入（deletedAt 是 epoch ms，投递器同类型，无映射）
+			loadSessions: async () => (await projectStore.load()).sessions,
 			onWriteBack: (id, wb) => backgroundTasks.updateWriteBack(id, wb),
 		}),
 	);
