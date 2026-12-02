@@ -44,6 +44,12 @@ import {
 	DelegateParamsSchema,
 	PREVIEW_OPEN_DESCRIPTION,
 	PreviewOpenParamsSchema,
+	BACKGROUND_RUN_DESCRIPTION,
+	BACKGROUND_STATUS_DESCRIPTION,
+	BACKGROUND_CANCEL_DESCRIPTION,
+	BackgroundRunParamsSchema,
+	BackgroundStatusParamsSchema,
+	BackgroundCancelParamsSchema,
 } from "./tool-schemas.ts";
 import {
 	applySizeLimit,
@@ -580,6 +586,56 @@ export default function (pi: ExtensionAPI) {
 		async execute(toolCallId, params, signal) {
 			return callBridge(
 				"preview_open",
+				toolCallId,
+				params,
+				signal,
+				DEFAULT_TIMEOUT_MS,
+			);
+		},
+	});
+
+	// background_run/status/cancel：后台运行 shell 命令（kernel 管理注册表、
+	// 回写与并发闸；执行期间不阻塞当前轮）。
+	pi.registerTool({
+		name: "background_run",
+		label: "Background Run",
+		description: BACKGROUND_RUN_DESCRIPTION,
+		parameters: BackgroundRunParamsSchema,
+		async execute(toolCallId, params, signal) {
+			return callBridge(
+				"background_run",
+				toolCallId,
+				params,
+				signal,
+				DEFAULT_TIMEOUT_MS,
+			);
+		},
+	});
+
+	pi.registerTool({
+		name: "background_status",
+		label: "Background Status",
+		description: BACKGROUND_STATUS_DESCRIPTION,
+		parameters: BackgroundStatusParamsSchema,
+		async execute(toolCallId, params, signal) {
+			return callBridge(
+				"background_status",
+				toolCallId,
+				params,
+				signal,
+				DEFAULT_TIMEOUT_MS,
+			);
+		},
+	});
+
+	pi.registerTool({
+		name: "background_cancel",
+		label: "Background Cancel",
+		description: BACKGROUND_CANCEL_DESCRIPTION,
+		parameters: BackgroundCancelParamsSchema,
+		async execute(toolCallId, params, signal) {
+			return callBridge(
+				"background_cancel",
 				toolCallId,
 				params,
 				signal,

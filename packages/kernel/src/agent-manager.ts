@@ -114,6 +114,7 @@ import {
 	type BridgeSessionContext,
 	type BridgeToolResult,
 } from "./bridge-registry";
+import type { BackgroundToolHandler } from "./background-task-tools";
 import { makeKnowledgeToolContext } from "./knowledge/tool";
 import { buildKnowledgeBasesPrompt } from "./knowledge/prompt";
 import { KnowledgeStore } from "./knowledge/store";
@@ -224,6 +225,9 @@ export interface AgentManagerOpts {
 		sessionId: string,
 		params: { url?: string; path?: string },
 	) => Promise<BridgeToolResult>;
+	/** background_run/status/cancel 处理器：BackgroundTaskManager 晚于 AgentManager 就绪，
+	 *  由 index.ts 经 setBackgroundTasksHandler 后绑定；未绑定时 handleTool 返回「未就绪」文本。 */
+	backgroundToolsHandler?: BackgroundToolHandler;
 	// 测试注入 mock；生产留空 → 真实 RpcClient
 	createClientFn?: CreateClientFn;
 	// abort RPC 无响应的兜底超时（ms）：超时强杀 pi 进程，保证「停止」一定生效。
@@ -614,6 +618,11 @@ export class AgentManager {
 		) => Promise<BridgeToolResult>,
 	): void {
 		this.opts.previewOpenExecutor = executor;
+	}
+
+	/** 后绑定 background_* 处理器（BackgroundTaskManager 晚置，index.ts 构造后调用）。 */
+	setBackgroundTasksHandler(handler: BackgroundToolHandler): void {
+		this.opts.backgroundToolsHandler = handler;
 	}
 
 	/**
@@ -1407,6 +1416,35 @@ export class AgentManager {
 					} finally {
 						currentSubagentOnProgress = undefined;
 						currentCallSignal = undefined;
+					}
+				}
+				// background_run/status/cancel：后台任务工具面。处理器由 index.ts 在
+				// BackgroundTaskManager 构造后绑定（后绑定，学 preview_open）；未绑定返回未就绪文本。
+				if (
+					tool === "background_run" ||
+					tool === "background_status" ||
+					tool === "background_cancel"
+				) {
+					const execute = am.opts.backgroundToolsHandler;
+					if (!execute) {
+						return {
+							content: [
+								{
+									type: "text",
+									text: "后台任务功能未就绪（kernel 未接线）",
+								},
+							],
+							details: { error: "background unavailable" },
+						};
+					}
+					try {
+						return await execute(sessionId, projectId, cwd, tool, params);
+					} catch (err) {
+						const error = err instanceof Error ? err.message : String(err);
+						return {
+							content: [{ type: "text", text: `后台任务失败：${error}` }],
+							details: { error },
+						};
 					}
 				}
 				// im_push_to：定时任务会话注入优先；主聊天走全局 executor（channelManager
