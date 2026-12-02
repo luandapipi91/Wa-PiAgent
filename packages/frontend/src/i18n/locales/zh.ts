@@ -1397,6 +1397,7 @@ const zh = {
 		timeout: "超时",
 		cancelled: "已取消",
 		interrupted: "已中断",
+		unknown: "状态未知",
 		stop: "停止",
 		viewOutput: "查看输出",
 		delete: "删除记录",

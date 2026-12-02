@@ -137,6 +137,18 @@ test("result 尚未返回（isStreaming）→ 显示运行中且不崩", () => {
 	expect(card.textContent).toContain("运行中");
 });
 
+test("result 有 taskId 但 store 无记录 → 显示状态未知、无 bg-task-stop", () => {
+	// 不注入任何任务：taskId 存在但 store 无记录 → 中性态，不得显示运行中
+	render(
+		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
+	);
+	expect(screen.getByTestId("bg-task-card-header").textContent).toContain(
+		"状态未知",
+	);
+	expect(screen.queryByTestId("bg-task-stop")).toBeNull();
+	expect(screen.queryByTestId("bg-task-open-output")).toBeNull();
+});
+
 test("点击停止调用 store.cancel", async () => {
 	inject(task({ id: "bt1", status: "running" }));
 	render(

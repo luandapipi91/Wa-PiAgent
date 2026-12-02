@@ -1442,6 +1442,7 @@ const en = {
 		timeout: "Timed out",
 		cancelled: "Cancelled",
 		interrupted: "Interrupted",
+		unknown: "Status unknown",
 		stop: "Stop",
 		viewOutput: "View output",
 		delete: "Delete record",

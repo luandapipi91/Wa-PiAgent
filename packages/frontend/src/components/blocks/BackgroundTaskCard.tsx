@@ -24,14 +24,14 @@ interface Props {
 }
 
 /** 状态 → 视觉映射（tone/标签）。标签用 i18n（key 与 status 同名后缀），
- *  任务 7 的详情弹窗复用。muted = 中性灰语义（cancelled/interrupted），超出
- *  ProcessCard 的 ProcessTone 枚举，卡片内映射后传入。 */
-export function backgroundTaskVisual(status: BackgroundTaskStatus): {
+ *  任务 7 的详情弹窗复用。muted = 中性灰语义（cancelled/interrupted/unknown），
+ *  超出 ProcessCard 的 ProcessTone 枚举，卡片内映射后传入。 */
+export function backgroundTaskVisual(status: BackgroundTaskStatus | "unknown"): {
 	tone: "accent" | "success" | "danger" | "muted";
 	label: string;
 } {
 	const tone: Record<
-		BackgroundTaskStatus,
+		BackgroundTaskStatus | "unknown",
 		"accent" | "success" | "danger" | "muted"
 	> = {
 		running: "accent",
@@ -40,6 +40,8 @@ export function backgroundTaskVisual(status: BackgroundTaskStatus): {
 		timeout: "danger",
 		cancelled: "muted",
 		interrupted: "muted",
+		// result 已返回但 store 无记录（刷新后未拉取/旧数据）：中性不可知态
+		unknown: "muted",
 	};
 	return { tone: tone[status], label: i18n.t(`background.${status}`) };
 }
@@ -64,8 +66,11 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 		taskId ? s.tasksBySession[sessionId]?.[taskId] : undefined,
 	);
 	const cancel = useBackgroundTasksStore((s) => s.cancel);
-	// 无实时状态（流式中 / 旧数据 / store 未命中）→ 按运行中视觉降级
-	const status: BackgroundTaskStatus = task?.status ?? "running";
+	// 状态派生：只有工具调用还在执行（result 未返回）才显示运行中；
+	// result 已返回但 store 无记录（taskId 有而记录缺失，或旧数据无 taskId）→
+	// 中性不可知态，不得误报运行中。
+	const status: BackgroundTaskStatus | "unknown" =
+		!result ? "running" : task ? task.status : "unknown";
 	const visual = backgroundTaskVisual(status);
 	// muted tone（用户取消/中断的中性语义）回落 accent 底色：终态卡整体经 muted
 	// prop 弱化，状态语义由 meta 标签文本承载。
