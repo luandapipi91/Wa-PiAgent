@@ -158,6 +158,8 @@ describe("后台任务 REST 路由", () => {
 		);
 		expect(res?.status).toBe(409);
 		const body = await res!.json();
+		// error 是中文文案（前端 toast 直接展示），failure.code 是机器码（字典渲染）
+		expect(body.error).toBe("任务不在运行中");
 		expect(body.failure.code).toBe("background.notRunning");
 	});
 
@@ -170,6 +172,7 @@ describe("后台任务 REST 路由", () => {
 		);
 		expect(res?.status).toBe(404);
 		const body = await res!.json();
+		expect(body.error).toBe("任务不存在");
 		expect(body.failure.code).toBe("background.taskNotFound");
 	});
 

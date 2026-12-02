@@ -25,11 +25,18 @@ const STATUS_BY_CODE: Record<string, number> = {
 	"background.running": 409,
 };
 
-/** KernelError → 结构化 JSON 错误响应；其余按 500 兜底 */
+/** KernelError code → 中文文案（响应 error 字段直接给前端 toast 展示） */
+const MESSAGE_BY_CODE: Record<string, string> = {
+	"background.taskNotFound": "任务不存在",
+	"background.notRunning": "任务不在运行中",
+	"background.running": "任务仍在运行中",
+};
+
+/** KernelError → 结构化 JSON 错误响应（error 中文文案 + failure.code 机器码）；其余按 500 兜底 */
 function errorResponse(e: unknown): Response {
 	if (e instanceof KernelError) {
 		return jsonError(
-			e.code,
+			MESSAGE_BY_CODE[e.code] ?? e.code,
 			STATUS_BY_CODE[e.code] ?? 500,
 			toKernelPayload(e) ?? undefined,
 		);

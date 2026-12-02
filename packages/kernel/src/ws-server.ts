@@ -1603,16 +1603,16 @@ export class WSServer {
 				break;
 			}
 			case "trash:empty": {
-				// 清空回收站：emptyTrash 之前读出将被物理删除的会话 id，
-				// 清后逐个取消其后台任务并清记录目录
+				// 清空回收站：先读出将被物理删除的会话 id，逐个取消其后台任务并清记录目录，
+				// 最后清存储（与 trash:delete 同序：先 cancel 置终态，purge 不会拒删）
 				const toClear = (await this.opts.projectStore.load())
 					.sessions.filter((s) => s.deletedAt !== undefined)
 					.map((s) => s.id);
-				const deleted = await this.opts.projectStore.emptyTrash();
 				for (const id of toClear) {
 					await this.opts.backgroundTasks?.cancelSession(id, "session-delete");
 					await this.opts.backgroundTasks?.purgeSession(id);
 				}
+				const deleted = await this.opts.projectStore.emptyTrash();
 				reply({ type: "trash:op", success: true, deleted });
 				break;
 			}

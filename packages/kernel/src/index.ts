@@ -1004,8 +1004,9 @@ export async function startKernel(opts?: {
 			// 可选：自动清理过期回收站会话（物理删除）
 			if (settings.autoPurgeEnabled) {
 				const purgeBefore = Date.now() - settings.autoPurgeDays * DAY_MS;
-				// purge 前先读出将被物理删除的回收站会话，purge 后逐一清掉其后台任务记录目录
-				//（deletedAt 是 epoch ms，直接数值比较；purgeSession 遇运行中任务会拒删返回 false）
+				// purge 前先读出将被物理删除的回收站会话，逐一取消后台任务并清掉记录目录
+				//（deletedAt 是 epoch ms，直接数值比较；与 trash:delete 同序：先 cancel 置终态，
+				// purgeSession 便不会因运行中拒删）
 				const toPurge = (await projectStore.load())
 					.sessions.filter(
 						(s) => s.deletedAt !== undefined && s.deletedAt < purgeBefore,
@@ -1013,6 +1014,7 @@ export async function startKernel(opts?: {
 					.map((s) => s.id);
 				const purged = await projectStore.purgeOldTrashSessions(purgeBefore);
 				for (const id of toPurge) {
+					await backgroundTasks.cancelSession(id, "session-delete");
 					await backgroundTasks.purgeSession(id);
 				}
 				if (purged > 0) {
