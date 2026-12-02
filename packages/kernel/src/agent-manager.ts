@@ -1430,12 +1430,11 @@ export class AgentManager {
 						};
 					}),
 				);
-				// 填充调用级槽位：执行期间子代理经 getCallSignal 拿到中止信号；
-				// spawnFn onProgress 三路分发（槽位 → onSubagentProgress、直发 onSubagentProgress、
-				// toolProgressTap → 中止快照采集），与 bridgeCtx.handleTool 的 delegate 分支同构。
+				// 填充调用级信号：执行期间子代理经 getCallSignal 拿到中止信号。
+				// 进度不设 currentSubagentOnProgress（保持 undefined）：spawnFn onProgress 三路分发里
+				// 已有 this.opts.onSubagentProgress 直发（toolCallId=delegationId），若槽位再指向同一
+				// 出口每条进度会从 SSE 发两次；toolProgressTap（中止快照采集）不在槽位上，不受影响。
 				currentCallSignal = controller.signal;
-				currentSubagentOnProgress = (e) =>
-					this.opts.onSubagentProgress?.(sessionId, delegationId, e);
 				try {
 					// 经 delegate 通道并发执行：单任务失败/异常由 execute 结构化返回（不连坐、不抛）；
 					// 本函数自身异常向上抛（_sendPromptNow 的 catch 复位 busy 并 rethrow）
@@ -1458,8 +1457,7 @@ export class AgentManager {
 						},
 					};
 				} finally {
-					// 槽位清空，避免泄漏到下次工具调用（与 handleTool delegate 分支同约定）
-					currentSubagentOnProgress = undefined;
+					// 调用级信号清空，避免泄漏到下次工具调用（宿主路径未设进度槽位，不重复清）
 					currentCallSignal = undefined;
 				}
 			} finally {
@@ -2273,6 +2271,20 @@ export class AgentManager {
 				text,
 				images && images.length > 0 ? { images } : undefined,
 			);
+			// @ 委派批次执行期间用户点了停止（批次 interrupted）：主消息仍发出（落盘 +
+			// pi 扩展 before_agent_start 投递结果，任务 6 机制），但主回合立即中止——
+			// 用户已喊停，LLM 不继续跑。不用 handle.userAborted 判定：abort() 的结算清位
+			// 发生在其自身 await 链内（pi 空闲时 RPC 立即返回），委派返回前已被清位；
+			// 批次 interrupted 由 execute 的中止快照链路保证，与「预执行窗口点过停止」等价。
+			// 复用既有 abort()：置 userAborted（被中止轮 agent_end 标 synthetic 不播音效）
+			// → abort RPC（含 5s 超时强杀兑底）→ 暂停队列 → 结算复位 + 合成 agent_end。
+			// 之后的 WAL ack 等逻辑不变（消息已投递，应 ack）。
+			if (host && handle.pendingHostDelegation?.details.interrupted) {
+				console.log(
+					`[agent-manager] 委派执行期间被停止，中止本轮主回合 session=${sessionId}`,
+				);
+				await this.abort(sessionId);
+			}
 		} catch (err) {
 			handle.busy = false;
 			handle.thinkingSince = null;

@@ -180,22 +180,17 @@ test("runHostDelegations：两任务并行执行，发 subagent:progress（taskI
 
 	// 两任务都 spawn
 	expect(runnerCalls).toHaveLength(2);
-	// 初始进度：每个任务一条 running（taskIndex 0/1，elapsedMs 0，toolCallId=delegationId）。
-	// 注：spawnFn onProgress 三路分发中槽位与直发都指向 onSubagentProgress，runner 发出的
-	// 进度会广播两次（简报规定的接线），故用「elapsedMs=0 且 output 空」的特征识别初始事件。
+	// 初始进度：每任务一条 running（toolCallId=delegationId，taskIndex 0/1，elapsedMs=0）——
+	// 修复 1 后单路发射：初始事件显式单发、runner 转发事件不再经槽位重复广播
 	const initial = progress.filter(
-		(p) =>
-			p.toolCallId === "host_par" &&
-			p.event.elapsedMs === 0 &&
-			p.event.output === "",
+		(p) => p.toolCallId === "host_par" && p.event.elapsedMs === 0,
 	);
 	expect(initial.map((p) => p.event.taskIndex).sort()).toEqual([0, 1]);
-	// runner 转发的进度也到达（taskIndex 由 spawnFn 注入）
-	expect(
-		progress.some(
-			(p) => p.toolCallId === "host_par" && p.event.output === "进行中",
-		),
-	).toBe(true);
+	// runner 转发的进度只到达一次（此前槽位+直发双发到 4 条）；taskIndex 由 spawnFn 注入
+	const forwarded = progress.filter(
+		(p) => p.toolCallId === "host_par" && p.event.output === "进行中",
+	);
+	expect(forwarded.map((p) => p.event.taskIndex).sort()).toEqual([0, 1]);
 
 	// 结果消息形状：role=custom + 固定 customType + display + 时间戳
 	const m = handle.pendingHostDelegation;
@@ -328,6 +323,35 @@ test("执行后 handle.pendingHostDelegation 等于返回的消息；takeHostDel
 	expect(handle.pendingHostDelegation).toBeTruthy();
 	expect(ctx.takeHostDelegation!("别的id")).toBeNull();
 	expect(handle.pendingHostDelegation?.details.toolCallId).toBe("host_take2");
+});
+
+test("委派预执行期间用户点停止：子代理 interrupted、主 prompt 仍发出、随后主回合被 abort", async () => {
+	const { session, am, fake, handle } = await setup();
+	// runner 挂起等中止信号（模拟长委派）
+	let wake!: () => void;
+	const hang = new Promise<void>((r) => (wake = r));
+	behaviorFor = async (_i, call) => {
+		await hang;
+		return { text: "已中止", isError: false, interrupted: true };
+	};
+	const promptPromise = am
+		.prompt(session.id, "已委派：慢任务", {
+			model: MODEL,
+			delegationId: "host_stop",
+			delegations: [spec("Explore", "长任务")],
+		})
+		.catch((err) => err);
+	// 等 runner 到位 → 用户点停止（走真实 abort()：全表 abort + 主 abort RPC + 结算清位）
+	await until(() => runnerCalls.length === 1);
+	await am.abort(session.id);
+	wake();
+	await promptPromise;
+	// 子代理 interrupted、结果消息已挂（卡片可见）
+	expect(handle.pendingHostDelegation?.details.interrupted).toBe(true);
+	// 主 prompt 仍被调用（用户消息与结果落盘 + pi 扩展 before_agent_start 投递，任务 6 机制）
+	expect(fake.prompted).toContain("已委派：慢任务");
+	// 随后主回合被中止：委派窗口的 abort()（1 次）+ prompt 后的主回合 abort（第 2 次）
+	expect(fake.aborts).toBeGreaterThanOrEqual(2);
 });
 
 test("中止：注册到 subagentAborts 的 AbortController 触发后，message.details.interrupted === true", async () => {
