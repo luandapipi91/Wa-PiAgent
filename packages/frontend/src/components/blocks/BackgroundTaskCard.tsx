@@ -123,7 +123,9 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 			open={open}
 			onToggle={toggle}
 			muted={settled}
-			testId="bg-task-card"
+			// 根 testid 按调用 id 区分（ProcessCard 惯例 testId-<id>）：同屏多卡不重名；
+			// ProcessCard 自动派生 -header/-body 后缀
+			testId={`bg-task-card-${toolCall.id}`}
 		>
 			{task ? (
 				<>

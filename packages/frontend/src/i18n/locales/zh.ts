@@ -1404,6 +1404,7 @@ const zh = {
 		clearFinished: "清除已结束",
 		cancelFailed: "终止失败",
 		deleteFailed: "删除失败",
+		clearFailed: "清除失败",
 		// 简报 14 key 之外的必要文案：运行中卡片的展开区提示（路径动态插入）
 		outputLiveWriting: "输出实时写入 {{path}}",
 	},

@@ -1,7 +1,7 @@
 // BackgroundTaskCard 单元测试：五态视觉 + 停止/查看输出交互 + 流式降级
 // mock api-client 与 open-file-preview，store 状态直接注入（照 DelegateCard.test.tsx 写法）。
 import { test, expect, beforeEach, mock } from "bun:test";
-import { render, screen, fireEvent, act } from "@testing-library/react";
+import { render, screen, fireEvent, act, within } from "@testing-library/react";
 import type { BackgroundTaskRecord } from "@wa-pi/shared";
 
 const apiCalls: { method: string; path: string; body?: any }[] = [];
@@ -72,6 +72,9 @@ function inject(taskRecord: BackgroundTaskRecord) {
 	});
 }
 
+// 根 testid 按调用 id 区分（ProcessCard 惯例）：本文件 toolCall.id 恒为 "t1"
+const CARD = "bg-task-card-t1";
+
 beforeEach(() => {
 	apiCalls.length = 0;
 	openOutputCalls.length = 0;
@@ -84,10 +87,10 @@ test("result.details.taskId 对应运行中任务 → 显示命令、运行中�
 	render(
 		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
 	);
-	const card = screen.getByTestId("bg-task-card");
+	const card = screen.getByTestId(CARD);
 	expect(card.textContent).toContain("npm run build");
 	expect(card.textContent).toContain("运行中");
-	expect(screen.getByTestId("bg-task-stop")).toBeTruthy();
+	expect(within(card).getByTestId("bg-task-stop")).toBeTruthy();
 });
 
 test("success → 绿色 tone、尾部输出可见、查看输出按钮、无停止按钮", () => {
@@ -103,17 +106,20 @@ test("success → 绿色 tone、尾部输出可见、查看输出按钮、无停
 		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
 	);
 	// 终态默认折叠：先展开
-	fireEvent.click(screen.getByTestId("bg-task-card-header"));
+	fireEvent.click(screen.getByTestId(`${CARD}-header`));
 	// 绿色 tone：icon 方块着色走 --success
-	const icon = screen.getByTestId("bg-task-card-header").querySelector("span");
+	const icon = screen
+		.getByTestId(`${CARD}-header`)
+		.querySelector("span");
 	expect(icon?.getAttribute("style")).toContain("var(--success)");
 	// 尾部输出 <pre> 可见
-	const body = screen.getByTestId("bg-task-card-body");
+	const card = screen.getByTestId(CARD);
+	const body = screen.getByTestId(`${CARD}-body`);
 	expect(body.textContent).toContain("line-1");
 	expect(body.querySelector("pre")).toBeTruthy();
 	// 查看输出按钮 + 无停止按钮
-	expect(screen.getByTestId("bg-task-open-output")).toBeTruthy();
-	expect(screen.queryByTestId("bg-task-stop")).toBeNull();
+	expect(within(card).getByTestId("bg-task-open-output")).toBeTruthy();
+	expect(within(card).queryByTestId("bg-task-stop")).toBeNull();
 });
 
 test.each([
@@ -126,14 +132,14 @@ test.each([
 	render(
 		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
 	);
-	expect(screen.getByTestId("bg-task-card-header").textContent).toContain(
+	expect(screen.getByTestId(`${CARD}-header`).textContent).toContain(
 		label,
 	);
 });
 
 test("result 尚未返回（isStreaming）→ 显示运行中且不崩", () => {
 	render(<BackgroundTaskCard sessionId="s1" toolCall={call} isStreaming />);
-	const card = screen.getByTestId("bg-task-card");
+	const card = screen.getByTestId(CARD);
 	expect(card.textContent).toContain("运行中");
 });
 
@@ -142,11 +148,12 @@ test("result 有 taskId 但 store 无记录 → 显示状态未知、无 bg-task
 	render(
 		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
 	);
-	expect(screen.getByTestId("bg-task-card-header").textContent).toContain(
+	expect(screen.getByTestId(`${CARD}-header`).textContent).toContain(
 		"状态未知",
 	);
-	expect(screen.queryByTestId("bg-task-stop")).toBeNull();
-	expect(screen.queryByTestId("bg-task-open-output")).toBeNull();
+	const card = screen.getByTestId(CARD);
+	expect(within(card).queryByTestId("bg-task-stop")).toBeNull();
+	expect(within(card).queryByTestId("bg-task-open-output")).toBeNull();
 });
 
 test("点击停止调用 store.cancel", async () => {
@@ -155,7 +162,7 @@ test("点击停止调用 store.cancel", async () => {
 		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
 	);
 	await act(async () => {
-		fireEvent.click(screen.getByTestId("bg-task-stop"));
+		fireEvent.click(within(screen.getByTestId(CARD)).getByTestId("bg-task-stop"));
 	});
 	expect(apiCalls[0].path).toBe("/api/sessions/s1/background-tasks/bt1/cancel");
 });
@@ -173,7 +180,9 @@ test("点击查看输出调用 openFileOrPreview(outputFilePath, sessionId)", ()
 		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
 	);
 	// 终态默认折叠：先展开，再点查看输出
-	fireEvent.click(screen.getByTestId("bg-task-card-header"));
-	fireEvent.click(screen.getByTestId("bg-task-open-output"));
+	fireEvent.click(screen.getByTestId(`${CARD}-header`));
+	fireEvent.click(
+		within(screen.getByTestId(CARD)).getByTestId("bg-task-open-output"),
+	);
 	expect(openOutputCalls).toEqual([["/tmp/out.log", "s1"]]);
 });

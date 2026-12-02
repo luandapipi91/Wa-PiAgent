@@ -94,11 +94,18 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
 		},
 
 		clearFinished: async (sessionId) => {
-			await api.post(
-				`/api/sessions/${enc(sessionId)}/background-tasks/clear-finished`,
-				{},
-			);
-			// 清理后列表已变，拉一次列表对账
+			try {
+				await api.post(
+					`/api/sessions/${enc(sessionId)}/background-tasks/clear-finished`,
+					{},
+				);
+			} catch (e) {
+				useToastStore
+					.getState()
+					.add(i18n.t("background.clearFailed"), "error");
+				throw e;
+			}
+			// 清理后列表已变，拉一次列表对账（失败时不触发）
 			await get().fetchTasks(sessionId);
 		},
 

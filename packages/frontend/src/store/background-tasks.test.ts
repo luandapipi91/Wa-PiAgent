@@ -4,11 +4,12 @@ import { test, expect, beforeEach, mock } from "bun:test";
 import type { BackgroundTaskRecord } from "@wa-pi/shared";
 
 const apiCalls: { method: string; path: string; body?: any }[] = [];
-// 可变桩：各测试按需覆盖 GET 返回与 cancel/del 是否失败
+// 可变桩：各测试按需覆盖 GET 返回与 cancel/del/clear 是否失败
 let getResult: any = { tasks: [] };
 let cancelResult: any = {};
 let cancelShouldFail = false;
 let delShouldFail = false;
+let clearShouldFail = false;
 
 mock.module("../api-client", () => ({
 	api: {
@@ -20,6 +21,9 @@ mock.module("../api-client", () => ({
 			apiCalls.push({ method: "post", path, body });
 			if (path.endsWith("/cancel") && cancelShouldFail) {
 				return Promise.reject(new Error("409 任务仍在运行中"));
+			}
+			if (path.endsWith("/clear-finished") && clearShouldFail) {
+				return Promise.reject(new Error("500 清理失败"));
 			}
 			return Promise.resolve(cancelResult);
 		},
@@ -57,6 +61,7 @@ beforeEach(() => {
 	cancelResult = {};
 	cancelShouldFail = false;
 	delShouldFail = false;
+	clearShouldFail = false;
 	useBackgroundTasksStore.setState({ tasksBySession: {} });
 	useToastStore.setState({ toasts: [] });
 });
@@ -132,12 +137,32 @@ test("remove 成功本地删除；失败 toast error 并抛", async () => {
 	expect(useToastStore.getState().toasts[0].message).toBe("删除失败");
 });
 
-test("clearFinished 成功后 fetchTasks 整体刷新", async () => {
+test("clearFinished 成功后 fetchTasks 整体刷新；失败 toast error 并抛", async () => {
 	getResult = { tasks: [] };
 	await useBackgroundTasksStore.getState().clearFinished("s1");
 	const paths = apiCalls.map((c) => c.path);
 	expect(paths[0]).toBe("/api/sessions/s1/background-tasks/clear-finished");
 	expect(paths[1]).toBe("/api/sessions/s1/background-tasks");
+
+	// 失败：POST 抛错 → toast「清除失败」且异常向上抛，不触发后续 fetchTasks
+	useToastStore.setState({ toasts: [] });
+	apiCalls.length = 0;
+	clearShouldFail = true;
+	let thrown: unknown = null;
+	try {
+		await useBackgroundTasksStore.getState().clearFinished("s1");
+	} catch (e) {
+		thrown = e;
+	}
+	expect(thrown).not.toBeNull();
+	const toasts = useToastStore.getState().toasts;
+	expect(toasts.length).toBe(1);
+	expect(toasts[0].type).toBe("error");
+	expect(toasts[0].message).toBe("清除失败");
+	// 失败后不拉列表（整体刷新只在成功后发生）
+	expect(apiCalls.map((c) => c.path)).toEqual([
+		"/api/sessions/s1/background-tasks/clear-finished",
+	]);
 });
 
 test("runningCount 只数 running", () => {

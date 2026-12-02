@@ -1449,6 +1449,7 @@ const en = {
 		clearFinished: "Clear finished",
 		cancelFailed: "Failed to stop",
 		deleteFailed: "Failed to delete",
+		clearFailed: "Clear failed",
 		// Beyond the 14 briefed keys: hint shown in the expanded body of a running card
 		outputLiveWriting: "Output streaming to {{path}}",
 	},
