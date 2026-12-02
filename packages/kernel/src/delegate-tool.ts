@@ -198,6 +198,29 @@ export interface DelegateExecuteArgs {
 	}>;
 }
 
+/**
+ * 统一构造 spawn 闭包调用参数（新建与 resume 两路径共用，防止形状静默分叉）：
+ * - task 文本用 promptText（父会话摘录 + 原文），缺省仍为 task 原文；
+ * - 第 7 参 extra（model/images）任一存在时连同第 6 参一起传：thinking 缺省用
+ *   undefined 占位，保证 extra 恒在第 7 位；
+ * - 全缺省时不传第 6/7 参：调用形状与旧契约一致（spawn mock 精确参数断言不破）。
+ */
+function buildSpawnCallArgs(
+	agent: string,
+	t: DelegateExecuteArgs["tasks"][number],
+	toolCallId: string,
+	index: number,
+	jsonl: string,
+): Parameters<DelegateSpawnFn> {
+	const spawnTask = t.promptText ?? t.task;
+	const hasExtras = t.model != null || (t.images?.length ?? 0) > 0;
+	return hasExtras
+		? [agent, spawnTask, toolCallId, index, jsonl, t.thinking, { model: t.model ?? undefined, images: t.images }]
+		: t.thinking
+			? [agent, spawnTask, toolCallId, index, jsonl, t.thinking]
+			: [agent, spawnTask, toolCallId, index, jsonl];
+}
+
 /** 构造 delegate 工具（闭包绑 askTo + spawn）。每个 session 一份实例，始终注册（内置类型不依赖 askTo）。 */
 
 /**
@@ -686,18 +709,11 @@ export function makeDelegateTool(opts: {
 									updatedAt: Date.now(),
 									resumeCount,
 								});
-								// 宿主直传（@ 智能体卡片）：task 用 promptText（摘录+原文，缺省仍原文）；
-								// 第 7 参 extra（model/images）任一存在时连同第 6 参一起传（thinking 缺省用
-								// undefined 占位，保证 extra 恒在第 7 位）；全缺省时不传第 6/7 参：调用形状
-								// 与旧契约一致（spawn mock 精确参数断言不破）。
-								const spawnTask = t.promptText ?? t.task;
-								const hasExtras = t.model != null || (t.images?.length ?? 0) > 0;
-								const spawnArgs: Parameters<DelegateSpawnFn> = hasExtras
-									? [spawnAgent, spawnTask, toolCallId, index, jsonl, t.thinking, { model: t.model ?? undefined, images: t.images }]
-									: t.thinking
-										? [spawnAgent, spawnTask, toolCallId, index, jsonl, t.thinking]
-									: [spawnAgent, spawnTask, toolCallId, index, jsonl];
-								const out = await opts.spawn(...spawnArgs);
+								// 宿主直传（@ 智能体卡片）参数构造统一走 buildSpawnCallArgs
+								// （新建与 resume 共用，防止两路径调用形状静默分叉）
+								const out = await opts.spawn(
+									...buildSpawnCallArgs(spawnAgent, t, toolCallId, index, jsonl),
+								);
 								await safeWriteMeta({
 									...meta,
 									toolCallId,
@@ -845,19 +861,12 @@ export function makeDelegateTool(opts: {
 						// 所有子任务共享同一个 delegate 工具调用的 toolCallId：前端卡片靠它定位，
 						// 内部按 progress.taskIndex 区分各子任务
 						try {
-							// 宿主直传（@ 智能体卡片）：task 用 promptText（摘录+原文，缺省仍原文）；
-							// 第 7 参 extra（model/images）任一存在时连同第 6 参一起传（thinking 缺省用
-							// undefined 占位，保证 extra 恒在第 7 位）；全缺省时不传第 6/7 参：调用形状
-							// 与旧契约一致（spawn mock 精确参数断言不破）。
-							const spawnTask = t.promptText ?? t.task;
-							const hasExtras = t.model != null || (t.images?.length ?? 0) > 0;
-							const spawnArgs: Parameters<DelegateSpawnFn> = hasExtras
-								? [spawnAgent, spawnTask, toolCallId, index, jsonl, t.thinking, { model: t.model ?? undefined, images: t.images }]
-								: t.thinking
-									? [spawnAgent, spawnTask, toolCallId, index, jsonl, t.thinking]
-								: [spawnAgent, spawnTask, toolCallId, index, jsonl];
+							// 宿主直传（@ 智能体卡片）参数构造统一走 buildSpawnCallArgs
+							// （新建与 resume 共用，防止两路径调用形状静默分叉）
 							const { text, isError, toolStats, usage, interrupted, elapsedMs } =
-								await opts.spawn(...spawnArgs);
+								await opts.spawn(
+									...buildSpawnCallArgs(spawnAgent, t, toolCallId, index, jsonl),
+								);
 							// 终态落盘：usage 用扁平形状（SubagentUsageShape），拆包后审计/列表直接读
 							await safeWriteMeta({
 								...metaBase,

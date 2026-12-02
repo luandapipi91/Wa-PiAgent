@@ -1,3 +1,6 @@
+## 2026-12-03
+- refactor(kernel): 提取 buildSpawnCallArgs 统一新建/resume 两路径的 spawn 参数构造——消除宿主直传通道（promptText/extra 占位规则）六行逐字重复（改一处漏一处致 resume 静默分叉的隐患），调用形状不变（无 extra 仍 5 参、有 extra 时第 6 参 undefined 占位、extra 恒第 7 位）；补 resume 路径透传用例（先新建再 resume 带 extras：第 2 次调用第 2/6/7 参 + meta.task 原文 + resumeCount=1），指定覆盖 4 文件 + 邻接 resume/snapshot/partial 5 文件全绿、tsc 干净
+
 ## 2026-12-02
 - feat(kernel): 子智能体取值链支持卡片级 model/thinking，任务可带摘录文本与图片——resolveSpawnTargets 新增最高优先的 taskModel/taskThinking（卡片 > 会话 > 配置 > 主；命名 thinking 仍不回退主），resolveSpawnConfig 加 task 参数两处调用透传；DelegateSpawnFn 加第 7 参 extra（model/images），DelegateExecuteArgs 新增 model/promptText/images 仅内部透传（spawn task 用 promptText ?? task，meta.task 仍原文）；makeSpawnFn 删 thinking 后置赋值统一走链，runSubagentAgent 新增 images 透传 client.prompt 第二参（新增 prompt-dump-pi fixture 验证）；新增 3 个测试文件 8 例 + 既有测试适配新契约（断言值不变），新增/回归 195 pass、tsc 干净
 - feat(shared): 会话摘录 excerpt 纯函数（按轮数、截断与总量上限）——新建 context-excerpt.ts（listExcerptRounds / buildContextExcerpt / estimateExcerptTokens / EXCERPT_CAPS），并桶导出；总量裁剪按截断前原始轮文本从最早丢轮，bun:test 8 例全绿（全包 221 pass）、tsc 干净
