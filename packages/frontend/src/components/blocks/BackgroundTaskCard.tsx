@@ -2,7 +2,7 @@
 // 工具调用立即返回（result.details.taskId），任务在后台运行：
 // 卡片从 background-tasks store 取实时状态（SSE background-task:changed 驱动 upsert）。
 // 流式中（result 未返回）与旧数据（details 无 taskId）不读 store，按运行中视觉降级。
-import { memo } from "react";
+import { memo, useState } from "react";
 import type {
 	BackgroundTaskStatus,
 	ToolResultMessage,
@@ -15,6 +15,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { Icon } from "../ui/Icon";
 import { useBackgroundTasksStore } from "../../store/background-tasks";
 import { openFileOrPreview } from "../../open-file-preview";
+import { BackgroundTaskDetailModal } from "../BackgroundTaskDetailModal";
 
 interface Props {
 	sessionId: string;
@@ -101,6 +102,9 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 	const tailLines = task?.outputTail?.slice(-TAIL_MAX_LINES) ?? [];
 	const hasStop = isRunning && !!taskId;
 	const hasOpenOutput = settled && !!task?.outputFilePath;
+	// 「详情」只在 taskId 已知时显示（裁决：result.details.taskId 存在才渲染）
+	const hasDetail = !!taskId;
+	const [detailOpen, setDetailOpen] = useState(false);
 
 	const handleStop = () => {
 		if (!taskId) return;
@@ -109,6 +113,7 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 	};
 
 	return (
+		<>
 		<ProcessCard
 			tone={tone}
 			icon={<Icon name="terminal" />}
@@ -148,7 +153,7 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 							</pre>
 						)
 					)}
-					{(hasStop || hasOpenOutput) && (
+					{(hasStop || hasOpenOutput || hasDetail) && (
 						<div className="mt-2 flex items-center gap-2">
 							{hasStop && (
 								<button
@@ -172,6 +177,16 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 									{t("background.viewOutput")}
 								</button>
 							)}
+							{hasDetail && (
+								<button
+									type="button"
+									data-testid="bg-task-detail"
+									onClick={() => setDetailOpen(true)}
+									className="px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
+								>
+									{t("background.detailButton")}
+								</button>
+							)}
 						</div>
 					)}
 				</>
@@ -183,5 +198,14 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 				)
 			)}
 		</ProcessCard>
+		// 详情弹窗挂在卡片外层（ProcessCard 折叠不影响弹窗）；记录被删时弹窗自行 onClose
+		{detailOpen && taskId && (
+			<BackgroundTaskDetailModal
+				sessionId={sessionId}
+				taskId={taskId}
+				onClose={() => setDetailOpen(false)}
+			/>
+		)}
+		</>
 	);
 });

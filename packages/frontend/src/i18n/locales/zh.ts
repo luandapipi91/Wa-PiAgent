@@ -1407,6 +1407,45 @@ const zh = {
 		clearFailed: "清除失败",
 		// 简报 14 key 之外的必要文案：运行中卡片的展开区提示（路径动态插入）
 		outputLiveWriting: "输出实时写入 {{path}}",
+		// 「详情」按钮文案。简报 key `background.detail`「详情」与下方 detail 子树冲突
+		// （i18next 节点不能既是文案又是子键父对象），故独立成 detailButton。
+		detailButton: "详情",
+		// 详情弹窗子树（key 逐字照简报）。其中 writeBack 同理：六种状态文案在其下，
+		// 「回写」label 另存 writeBackLabel。
+		detail: {
+			startedBy: "由工具调用 {{id}} 发起",
+			cwd: "工作目录",
+			startedAt: "开始",
+			finishedAt: "结束",
+			timeout: "超时",
+			noTimeout: "无",
+			exitCode: "退出码",
+			cancelledBy: "取消方",
+			outputFile: "输出文件",
+			open: "打开",
+			openFullOutput: "打开完整输出",
+			writeBackLabel: "回写",
+			writeBack: {
+				none: "未到结束",
+				pending: "投递中",
+				sent: "已送达 {{time}}",
+				skipped: "已跳过（会话已删除）",
+				failed: "失败（{{reason}}）",
+				notApplicable: "不回写（已取消或中断）",
+			},
+			cancelBy: {
+				user: "用户",
+				agent: "agent",
+				stop: "停止按钮",
+				"session-delete": "会话删除",
+			},
+			copyCommand: "复制命令",
+			copied: "已复制",
+			// 简报 key 之外的必要文案：元信息网格的状态/耗时行 label（running 显示「已运行」）
+			status: "状态",
+			duration: "耗时",
+			runningLabel: "已运行",
+		},
 	},
 	// kernel 结构化错误文案（code 与 kernel 侧 sdk-errors 映射表 / provider-test 一一对应）。
 	// key 为带点号的完整 code，由 util/kernel-error.ts 的 formatKernelError 查表渲染。

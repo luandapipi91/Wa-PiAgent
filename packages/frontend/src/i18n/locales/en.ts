@@ -1452,6 +1452,48 @@ const en = {
 		clearFailed: "Clear failed",
 		// Beyond the 14 briefed keys: hint shown in the expanded body of a running card
 		outputLiveWriting: "Output streaming to {{path}}",
+		// "Details" button label. The briefed key `background.detail` clashes with the
+		// detail subtree below (an i18next node cannot be both text and a parent
+		// object), so it lives on its own as detailButton.
+		detailButton: "Details",
+		// Detail modal subtree (keys verbatim from the brief). Same reason for
+		// writeBack: the six status texts live under it, the "Write-back" label is
+		// stored separately as writeBackLabel.
+		detail: {
+			startedBy: "Started by tool call {{id}}",
+			cwd: "Working directory",
+			startedAt: "Started",
+			finishedAt: "Finished",
+			timeout: "Timeout",
+			noTimeout: "None",
+			exitCode: "Exit code",
+			cancelledBy: "Cancelled by",
+			outputFile: "Output file",
+			open: "Open",
+			openFullOutput: "Open full output",
+			writeBackLabel: "Write-back",
+			writeBack: {
+				none: "Not yet finished",
+				pending: "Pending",
+				sent: "Delivered {{time}}",
+				skipped: "Skipped (session deleted)",
+				failed: "Failed ({{reason}})",
+				notApplicable: "No write-back (cancelled or interrupted)",
+			},
+			cancelBy: {
+				user: "User",
+				agent: "agent",
+				stop: "Stop button",
+				"session-delete": "Session delete",
+			},
+			copyCommand: "Copy command",
+			copied: "Copied",
+			// Beyond the briefed keys: status/duration labels for the meta grid
+			// (running shows the live label instead)
+			status: "Status",
+			duration: "Duration",
+			runningLabel: "Running",
+		},
 	},
 	// Kernel structured error messages (codes mirror the sdk-errors mapping table
 	// and provider-test on the kernel side). Keys are dotted full codes, resolved
