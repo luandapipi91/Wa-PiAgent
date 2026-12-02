@@ -41,6 +41,9 @@ const INTEGRATION_TESTS = [
 	"tests/knowledge-rerank-startup-wiring.test.ts",
 	// tui-host 端点集成（真实 WSServer + 流式 NDJSON），并行负载下 30s 超时，串行 2s 即过
 	"tests/tui-host-routes.integration.test.ts",
+	// 后台任务 REST 接口（真实 HTTP）：startKernel 进程内起内核 + spawn 真实 shell 子进程，
+	// 同属启动完整 kernel 的 WA_PI_DIR 快照类
+	"tests/background-tasks-routes.integration.test.ts",
 	// 打包形态冒烟：真编译内核二进制 + 真启动等端口就绪。源码/dev 形态不复现的
 	// 「编译产物启动即静默退出」只能靠它拦住（本轮 P0 就是这么漏出去的）
 ];
