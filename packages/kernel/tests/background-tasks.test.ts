@@ -1,0 +1,368 @@
+// background-tasks.test.ts —— BackgroundTaskManager 行为测试（真实进程）。
+//
+// 布局：<WA_PI_DIR>/background-tasks/<sessionId>/<taskId>.json|.log
+// WA_PI_DIR 已由 tests/setup.ts 隔离到临时目录；每例新建 manager，
+// afterAll 统一 cancelAll（杀掉残留的 sleep 30 进程组）再清理临时 cwd。
+import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, readdir, rm, mkdtemp } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { atomicWrite } from "../src/scheduler-assets";
+import { KernelError } from "../src/kernel-error";
+import {
+	BackgroundTaskManager,
+	tailOf,
+	type BackgroundTaskManagerDeps,
+} from "../src/background-tasks";
+import type { BackgroundTaskRecord, WSServerEvent } from "@wa-pi/shared";
+import { errorCodeOf } from "./helpers/kernel-error-code";
+
+const bgRoot = () => join(process.env.WA_PI_DIR!, "background-tasks");
+const taskJson = (sessionId: string, taskId: string) =>
+	join(bgRoot(), sessionId, `${taskId}.json`);
+
+let tmpDir = "";
+
+const managers: BackgroundTaskManager[] = [];
+
+function newManager(over: Partial<BackgroundTaskManagerDeps> = {}) {
+	const events: WSServerEvent[] = [];
+	const m = new BackgroundTaskManager({
+		broadcast: (e) => events.push(e),
+		...over,
+	});
+	managers.push(m);
+	return { m, events };
+}
+
+/** 轮询 m.get 直到任务非 running（上限 5s），返回终态记录 */
+async function waitForSettled(
+	m: BackgroundTaskManager,
+	taskId: string,
+	timeoutMs = 5000,
+): Promise<BackgroundTaskRecord> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		const r = await m.get(taskId);
+		if (r && r.status !== "running") return r;
+		await new Promise((res) => setTimeout(res, 50));
+	}
+	throw new Error(`任务 ${taskId} 未在 ${timeoutMs}ms 内 settle`);
+}
+
+/** 造一条满足 BackgroundTaskRecord 必填字段的记录（预置盘上用） */
+function presetRecord(
+	over: Partial<BackgroundTaskRecord> & { id: string; sessionId: string },
+): BackgroundTaskRecord {
+	return {
+		projectId: "p1",
+		kind: "shell",
+		command: "echo hi",
+		cwd: tmpDir,
+		status: "success",
+		startedAt: new Date().toISOString(),
+		outputFilePath: join(bgRoot(), over.sessionId, `${over.id}.log`),
+		...over,
+	};
+}
+
+async function presetOnDisk(rec: BackgroundTaskRecord): Promise<void> {
+	const dir = join(bgRoot(), rec.sessionId);
+	await mkdir(dir, { recursive: true });
+	await atomicWrite(join(dir, `${rec.id}.json`), JSON.stringify(rec));
+}
+
+beforeAll(async () => {
+	tmpDir = await mkdtemp(join(tmpdir(), "bg-tasks-test-"));
+});
+
+afterAll(async () => {
+	// 杀掉所有残留的运行中进程（detached 子进程不会随测试进程退出）
+	for (const m of managers) await m.cancelAll().catch(() => {});
+	// 等进程组真正退出，再删临时 cwd（避免 Windows EBUSY；POSIX 无害）
+	await new Promise((res) => setTimeout(res, 500));
+	await rm(tmpDir, { recursive: true, force: true, maxRetries: 3 }).catch(
+		() => {},
+	);
+});
+
+describe("BackgroundTaskManager", () => {
+	test("start 写 running 记录并在进程结束后 settle 为 success", async () => {
+		const { m, events } = newManager();
+		const t = await m.start({
+			sessionId: "s1",
+			projectId: "p1",
+			cwd: tmpDir,
+			command: "sleep 0.2 && echo done",
+			toolCallId: "tc1",
+		});
+		expect(t.status).toBe("running");
+		expect(t.id.startsWith("bg-")).toBe(true);
+		const onDisk = JSON.parse(
+			await readFile(taskJson("s1", t.id), "utf8"),
+		) as BackgroundTaskRecord;
+		expect(onDisk.status).toBe("running");
+
+		const final = await waitForSettled(m, t.id);
+		expect(final.status).toBe("success");
+		expect(final.exitCode).toBe(0);
+		expect(final.outputTail).toEqual(["done"]);
+		expect(final.toolCallId).toBe("tc1");
+		expect(await readFile(final.outputFilePath, "utf8")).toBe("done\n");
+		expect(
+			events.filter((e) => e.type === "background-task:changed").length,
+		).toBeGreaterThanOrEqual(2);
+	});
+
+	test("非零退出码 → failed 且带 exitCode", async () => {
+		const { m } = newManager();
+		const t = await m.start({
+			sessionId: "s2",
+			projectId: "p1",
+			cwd: tmpDir,
+			command: "exit 3",
+		});
+		const final = await waitForSettled(m, t.id);
+		expect(final.status).toBe("failed");
+		expect(final.exitCode).toBe(3);
+	});
+
+	test("timeout 到点杀进程 → timeout 且进程已退出", async () => {
+		const { m } = newManager();
+		const t = await m.start({
+			sessionId: "s3",
+			projectId: "p1",
+			cwd: tmpDir,
+			command: "sleep 30",
+			timeoutSec: 1,
+		});
+		expect(t.pid).toBeDefined();
+		const final = await waitForSettled(m, t.id);
+		expect(final.status).toBe("timeout");
+		expect(final.timedOut).toBe(true);
+		expect(
+			Date.parse(final.finishedAt!) - Date.parse(final.startedAt),
+		).toBeLessThan(5000);
+		expect(() => process.kill(t.pid!, 0)).toThrow();
+	});
+
+	test("cancel 杀进程树 → cancelled，子进程一并退出", async () => {
+		const { m } = newManager();
+		const t = await m.start({
+			sessionId: "s4",
+			projectId: "p1",
+			cwd: tmpDir,
+			command: "sleep 30 & sleep 30 & wait",
+		});
+		const cancelled = await m.cancel(t.id, "user");
+		expect(cancelled.status).toBe("cancelled");
+		expect(cancelled.cancelledBy).toBe("user");
+		if (process.platform !== "win32") {
+			// 进程组被杀：1s 后 pgrep 找不到 sleep 30（-fx 精确匹配整条命令行，
+			// 避免误伤机器上无关的 sleep 300 等进程）
+			await new Promise((res) => setTimeout(res, 1000));
+			const pg = spawnSync("pgrep", ["-fx", "sleep 30"]);
+			expect(pg.status).not.toBe(0);
+		}
+	});
+
+	test("第 maxConcurrent+1 个被拒 concurrencyLimit 且不落记录", async () => {
+		const { m } = newManager({ maxConcurrent: 2 });
+		await m.start({ sessionId: "s5", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		await m.start({ sessionId: "s5", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		const code = await errorCodeOf(
+			m.start({ sessionId: "s5", projectId: "p1", cwd: tmpDir, command: "echo x" }),
+		);
+		expect(code).toBe("background.concurrencyLimit");
+		const files = await readdir(join(bgRoot(), "s5"));
+		expect(files.filter((f) => f.endsWith(".json")).length).toBe(2);
+	});
+
+	test("cancelSession / cancelProject / cancelAll 只动匹配的", async () => {
+		const { m } = newManager();
+		const t1 = await m.start({ sessionId: "s6a", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		const t2 = await m.start({ sessionId: "s6b", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		const t3 = await m.start({ sessionId: "s6c", projectId: "p2", cwd: tmpDir, command: "sleep 30" });
+
+		expect(await m.cancelSession("s6a", "stop")).toBe(1);
+		expect((await m.get(t1.id))!.status).toBe("cancelled");
+		expect((await m.get(t2.id))!.status).toBe("running");
+
+		expect(await m.cancelProject("p1", "agent")).toBe(1);
+		expect((await m.get(t2.id))!.status).toBe("cancelled");
+		expect((await m.get(t3.id))!.status).toBe("running");
+
+		expect(await m.cancelAll()).toBe(1);
+		expect((await m.get(t3.id))!.status).toBe("interrupted");
+		expect((await m.get(t3.id))!.error).toBe("kernel_exit");
+	});
+
+	test("cancel 对未知 id 抛 taskNotFound，对已终态抛 notRunning", async () => {
+		const { m } = newManager();
+		const t = await m.start({ sessionId: "s7", projectId: "p1", cwd: tmpDir, command: "echo ok" });
+		await waitForSettled(m, t.id);
+		expect(await errorCodeOf(m.cancel("bg-nonexistent", "user"))).toBe(
+			"background.taskNotFound",
+		);
+		expect(await errorCodeOf(m.cancel(t.id, "user"))).toBe(
+			"background.notRunning",
+		);
+	});
+
+	test("list 合并盘上终态与内存运行中，新→旧", async () => {
+		const { m } = newManager();
+		await presetOnDisk(
+			presetRecord({
+				id: "bg-old-disk",
+				sessionId: "s8",
+				startedAt: "2026-01-01T00:00:00.000Z",
+			}),
+		);
+		const running = await m.start({ sessionId: "s8", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		const list = await m.list("s8");
+		expect(list.length).toBe(2);
+		expect(list[0].id).toBe(running.id);
+		expect(list[0].status).toBe("running");
+		expect(list[1].id).toBe("bg-old-disk");
+		await m.cancel(running.id, "user");
+	});
+
+	test("reconcile：盘上 running → interrupted，writeBack pending → failed(kernel_exit)，孤儿目录删除", async () => {
+		const { m, events } = newManager();
+		await presetOnDisk(presetRecord({ id: "bg-rc-run", sessionId: "s9", status: "running" }));
+		await presetOnDisk(
+			presetRecord({
+				id: "bg-rc-wb",
+				sessionId: "s9",
+				writeBack: { status: "pending", at: "2026-01-01T00:00:00.000Z" },
+			}),
+		);
+		// 不在 knownSessionIds 里的孤儿会话目录
+		const orphanDir = join(bgRoot(), "s-orphan");
+		await mkdir(orphanDir, { recursive: true });
+		await atomicWrite(
+			join(orphanDir, "bg-orphan.json"),
+			JSON.stringify(presetRecord({ id: "bg-orphan", sessionId: "s-orphan" })),
+		);
+
+		await m.reconcile({ knownSessionIds: ["s9"] });
+
+		const runRec = JSON.parse(await readFile(taskJson("s9", "bg-rc-run"), "utf8"));
+		expect(runRec.status).toBe("interrupted");
+		expect(runRec.error).toBe("kernel_exit");
+		const wbRec = JSON.parse(await readFile(taskJson("s9", "bg-rc-wb"), "utf8"));
+		expect(wbRec.writeBack!.status).toBe("failed");
+		expect(wbRec.writeBack!.reason).toBe("kernel_exit");
+		expect(existsSync(orphanDir)).toBe(false);
+		// 两条被对账的记录各广播一次
+		expect(events.filter((e) => e.type === "background-task:changed").length).toBe(2);
+	});
+
+	test("purgeSession 有运行中任务时返回 false 且不删；终态后返回 true 并删目录与 .log", async () => {
+		const { m } = newManager();
+		const t = await m.start({ sessionId: "s10", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		expect(await m.purgeSession("s10")).toBe(false);
+		expect(existsSync(join(bgRoot(), "s10"))).toBe(true);
+		await m.cancel(t.id, "user");
+		expect(await m.purgeSession("s10")).toBe(true);
+		expect(existsSync(join(bgRoot(), "s10"))).toBe(false);
+	});
+
+	test("start throws spawnFailed and leaves no record when shell unavailable", async () => {
+		const { m } = newManager({ resolveShell: () => null });
+		expect(
+			await errorCodeOf(
+				m.start({ sessionId: "s11", projectId: "p1", cwd: tmpDir, command: "echo x" }),
+			),
+		).toBe("background.spawnFailed");
+		expect(existsSync(join(bgRoot(), "s11"))).toBe(false);
+	});
+
+	test("tail is capped at 3KB for a single huge line", async () => {
+		const { m } = newManager();
+		const t = await m.start({
+			sessionId: "s12",
+			projectId: "p1",
+			cwd: tmpDir,
+			command: "head -c 5000000 /dev/zero | tr '\\0' 'x'",
+		});
+		const final = await waitForSettled(m, t.id, 15000);
+		const bytes = (final.outputTail ?? []).reduce(
+			(n, l) => n + Buffer.byteLength(l, "utf8"),
+			0,
+		);
+		expect(bytes).toBeLessThanOrEqual(3072 + 64);
+		const logStat = await stat(final.outputFilePath);
+		expect(logStat.size).toBeGreaterThan(1000000);
+	});
+
+	test("settle 只发生一次：对已 settle 的任务再次触发 exit 回调不改状态", async () => {
+		const { m } = newManager();
+		const t = await m.start({ sessionId: "s13", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		await m.cancel(t.id, "agent");
+		// 等 close（settle 的清理路径）真正触发
+		await new Promise((res) => setTimeout(res, 1200));
+		const r = await m.get(t.id);
+		expect(r!.status).toBe("cancelled");
+		expect(r!.cancelledBy).toBe("agent");
+	});
+});
+
+describe("BackgroundTaskManager 写回与记录管理", () => {
+	test("updateWriteBack 更新记录落盘并广播；未知 id 抛 taskNotFound", async () => {
+		const { m, events } = newManager();
+		const t = await m.start({ sessionId: "s14", projectId: "p1", cwd: tmpDir, command: "echo ok" });
+		await waitForSettled(m, t.id);
+		await m.updateWriteBack(t.id, { status: "sent", at: new Date().toISOString() });
+		expect((await m.get(t.id))!.writeBack!.status).toBe("sent");
+		const disk = JSON.parse(await readFile(taskJson("s14", t.id), "utf8"));
+		expect(disk.writeBack!.status).toBe("sent");
+		// running 起始 + settle + writeBack ≥ 3 次
+		expect(events.filter((e) => e.type === "background-task:changed").length).toBeGreaterThanOrEqual(3);
+		expect(
+			await errorCodeOf(m.updateWriteBack("bg-nope", { status: "sent", at: "x" })),
+		).toBe("background.taskNotFound");
+	});
+
+	test("removeTask：运行中 false 不删；终态 true 删 .json 与 .log；未知抛 taskNotFound", async () => {
+		const { m } = newManager();
+		const run = await m.start({ sessionId: "s15", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		expect(await m.removeTask(run.id)).toBe(false);
+		expect(existsSync(taskJson("s15", run.id))).toBe(true);
+
+		const done = await m.start({ sessionId: "s15", projectId: "p1", cwd: tmpDir, command: "echo hi" });
+		const fin = await waitForSettled(m, done.id);
+		expect(await m.removeTask(fin.id)).toBe(true);
+		expect(existsSync(taskJson("s15", fin.id))).toBe(false);
+		expect(existsSync(fin.outputFilePath)).toBe(false);
+
+		expect(await errorCodeOf(m.removeTask("bg-nope"))).toBe("background.taskNotFound");
+	});
+
+	test("clearFinished 只删终态并返回数量，运行中保留", async () => {
+		const { m } = newManager();
+		const done = await m.start({ sessionId: "s16", projectId: "p1", cwd: tmpDir, command: "echo hi" });
+		await waitForSettled(m, done.id);
+		const run = await m.start({ sessionId: "s16", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		expect(await m.clearFinished("s16")).toBe(1);
+		expect(existsSync(taskJson("s16", done.id))).toBe(false);
+		expect(existsSync(done.outputFilePath)).toBe(false);
+		expect(existsSync(taskJson("s16", run.id))).toBe(true);
+	});
+});
+
+describe("tailOf", () => {
+	test("超 20 行取尾部；单行超 3KB 截尾；空串返回空数组", () => {
+		const many = Array.from({ length: 30 }, (_, i) => `line-${i}`).join("\n");
+		expect(tailOf(many)).toEqual(
+			Array.from({ length: 20 }, (_, i) => `line-${i + 10}`),
+		);
+		const tail = tailOf("y".repeat(10000));
+		expect(tail.length).toBe(1);
+		expect(Buffer.byteLength(tail[0], "utf8")).toBeLessThanOrEqual(3072);
+		expect(tailOf("")).toEqual([]);
+	});
+});
