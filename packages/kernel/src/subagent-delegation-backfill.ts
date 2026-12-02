@@ -7,7 +7,7 @@
 // 只补缺字段的 meta，补一次即落盘（此后列表接口不再读会话日志）。
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { WA_PI_DIR as WA_PI_DIR_CONST } from "@wa-pi/shared";
+import { WA_PI_DIR as WA_PI_DIR_CONST, HOST_DELEGATION_CUSTOM_TYPE } from "@wa-pi/shared";
 import { ProjectStore } from "./project-store";
 import {
 	writeMeta,
@@ -20,13 +20,29 @@ const DELEGATE_TOOLS = new Set(["delegate", "fleet"]);
 
 /**
  * 从会话 jsonl 原文解析 agentId → 参与过的委派（按出现顺序，同一 toolCallId + taskIndex 去重）。
- * 只读工具结果：`details.subagents[]` 是 kernel 自己写的结构化记录（含 resumed 项）。
- * 坏行 / 非 delegate 结果 / 空 agentId 一律跳过，不抛错。
+ * 识别两种记录形态（details.subagents 均为 kernel 自己写的结构化记录，含 resumed 项）：
+ *   - 旧：delegate/fleet 工具结果（type:"message" + role:"toolResult"，toolCallId 在 message 上）
+ *   - 新：宿主委派结果 custom_message（customType:"wa-pi-delegation"，toolCallId 在 details 上）
+ * 两条来源共用同一入库逻辑（按 agentId 聚合、toolCallId + taskIndex 去重）。
+ * 其他 customType 的 custom_message、坏行 / 空 agentId 一律跳过，不抛错。
  */
 export function parseDelegationsFromSessionLog(
 	raw: string,
 ): Map<string, SubagentDelegation[]> {
 	const out = new Map<string, SubagentDelegation[]>();
+	// 共用入库：同一 agentId 下按 toolCallId + taskIndex 去重（两种记录形态都走这里）
+	const ingest = (toolCallId: string, subs: unknown[]) => {
+		for (const s of subs as Array<{ agentId?: unknown; taskIndex?: unknown }>) {
+			const agentId = typeof s?.agentId === "string" ? s.agentId : "";
+			if (!agentId) continue;
+			const taskIndex = typeof s.taskIndex === "number" ? s.taskIndex : null;
+			const list = out.get(agentId) ?? [];
+			if (!list.some((d) => d.toolCallId === toolCallId && d.taskIndex === taskIndex)) {
+				list.push({ toolCallId, taskIndex });
+			}
+			out.set(agentId, list);
+		}
+	};
 	for (const line of raw.split(/\r?\n/)) {
 		const text = line.trim();
 		if (!text) continue;
@@ -38,28 +54,33 @@ export function parseDelegationsFromSessionLog(
 				toolName?: unknown;
 				details?: { subagents?: unknown };
 			};
+			/** custom_message 条目（宿主委派结果，toolCallId 在 details 上） */
+			customType?: string;
+			details?: { toolCallId?: unknown; subagents?: unknown };
 		};
 		try {
 			entry = JSON.parse(text);
 		} catch {
 			continue;
 		}
+		// 新形态：宿主委派结果 custom_message（仅认 wa-pi-delegation，其他 customType 跳过）
+		if (entry?.type === "custom_message") {
+			if (entry.customType !== HOST_DELEGATION_CUSTOM_TYPE) continue;
+			const toolCallId =
+				typeof entry.details?.toolCallId === "string" ? entry.details.toolCallId : "";
+			const subs = entry.details?.subagents;
+			if (!toolCallId || !Array.isArray(subs)) continue;
+			ingest(toolCallId, subs);
+			continue;
+		}
+		// 旧形态：delegate/fleet 工具结果
 		const m = entry?.message;
 		if (entry?.type !== "message" || m?.role !== "toolResult") continue;
 		if (typeof m.toolName !== "string" || !DELEGATE_TOOLS.has(m.toolName)) continue;
 		const toolCallId = typeof m.toolCallId === "string" ? m.toolCallId : "";
 		const subs = m.details?.subagents;
 		if (!toolCallId || !Array.isArray(subs)) continue;
-		for (const s of subs as Array<{ agentId?: unknown; taskIndex?: unknown }>) {
-			const agentId = typeof s?.agentId === "string" ? s.agentId : "";
-			if (!agentId) continue;
-			const taskIndex = typeof s.taskIndex === "number" ? s.taskIndex : null;
-			const list = out.get(agentId) ?? [];
-			if (!list.some((d) => d.toolCallId === toolCallId && d.taskIndex === taskIndex)) {
-				list.push({ toolCallId, taskIndex });
-			}
-			out.set(agentId, list);
-		}
+		ingest(toolCallId, subs);
 	}
 	return out;
 }

@@ -14,7 +14,10 @@
 import { readFile } from "node:fs/promises";
 import { reconcileDanglingAsks } from "./ask-tool";
 import { isTransientErrorMessage } from "./sdk-errors";
-import type { AgentMessage } from "@wa-pi/shared";
+import {
+	type AgentMessage,
+	HOST_DELEGATION_CUSTOM_TYPE,
+} from "@wa-pi/shared";
 import { KernelError } from "./kernel-error";
 
 interface SessionLogEntry {
@@ -221,24 +224,21 @@ export async function readSessionHistory(
 		}
 
 		const msgs = visible
-			// custom_message（扩展注入的 custom 消息）与 message 条目同样入历史：
-			// 转 SDK 内存形状（role:"custom"，顶层无 type）。display:false 的条目
-			// （如 wa-pi-date-context）按 pi TUI 语义是隐藏项，不进历史列表
-			// （wa-pi 前端无 display 过滤，kernel 侧过滤保持改动前的前端可见面）；
-			// 委派结果（wa-pi-delegation，display:true）照常入历史。
+			// custom_message 仅放行宿主委派结果（wa-pi-delegation）；agent_switch /
+			// intercom_message 等其他 custom_message 与顶层 type:"custom" 条目此前不进
+			// 历史，收窄后也不进（保持改动前的前端可见面）。message 条目照旧，仅剔除
+			// pi 0.86+ 持久化的 role:"system" 系统提示条目（不是对话内容，不进聊天历史、
+			// 不下发前端，前端另有兜底防御）。
 			.filter(
 				(e): e is SessionLogEntry & { timestamp?: string } => {
 					if (
 						e.type === "custom_message" &&
-						typeof e.customType === "string" &&
-						e.display !== false
+						e.customType === HOST_DELEGATION_CUSTOM_TYPE
 					)
 						return true;
 					return (
 						e.type === "message" &&
 						e.message != null &&
-						// pi 0.86+ 会把系统提示（sections+toolsAdded/Removed）持久化为 role:"system" 条目，
-						// 它不是对话内容：不进聊天历史、不下发前端（前端另有兜底防御）
 						(e.message as { role?: unknown }).role !== "system"
 					);
 				},
@@ -247,6 +247,8 @@ export async function readSessionHistory(
 			// message.timestamp 不可靠 ≈ user 时刻；真实耗时在 jsonl 每行的落盘 timestamp）
 			.map((e) => {
 				if (e.type === "custom_message") {
+					// Date.parse 无效/缺失时兜底为当前时刻（简报 timestamp: Date.parse(??) 的
+					// 意图实现——NaN 不是 nullish，?? 不会兜底，需显式 isFinite 判断）
 					const ts = e.timestamp ? Date.parse(e.timestamp) : NaN;
 					return {
 						role: "custom" as const,
@@ -254,7 +256,7 @@ export async function readSessionHistory(
 						content: e.content,
 						display: e.display,
 						details: e.details,
-						timestamp: Number.isFinite(ts) ? ts : 0,
+						timestamp: Number.isFinite(ts) ? ts : Date.now(),
 						_lineTs: Number.isFinite(ts) ? ts : undefined,
 					};
 				}
