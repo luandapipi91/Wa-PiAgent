@@ -170,3 +170,31 @@ test("外部容器滚动（回复期间消息列表自动贴底）→ 面板保�
 	});
 	expect(screen.getByTestId("delegate-selector-menu")).toBeDefined();
 });
+
+// ===== 模型 label 可辨识性：面板项两头中间截断 + hover title 完整名 =====
+
+const LONG_MODEL = { id: "prov/deepseek-v3.2-exp-reasoner-20260101", label: "prov/deepseek-v3.2-exp-reasoner-20260101" };
+
+function renderLongModelSelector(
+	props: Partial<Parameters<typeof DelegateSelector>[0]> = {},
+) {
+	return renderSelector({ models: [...MODELS, LONG_MODEL], ...props });
+}
+
+test("超长模型名：面板项两头保留中间省略，title 显示完整名", () => {
+	renderLongModelSelector({ model: LONG_MODEL.id, thinking: "high" });
+	fireEvent.click(screen.getByTestId("delegate-selector"));
+	const item = screen.getByTestId(`delegate-item-model-${LONG_MODEL.id}`);
+	const text = item.querySelector("span")?.textContent ?? ""; // 只取 label 文本，不含选中标记 ✓
+	expect(text).toContain("…"); // 中间省略号
+	expect(text.startsWith("prov/deepseek-v3")).toBe(true); // 头部：厂商 + 型号开头
+	expect(text.endsWith("soner-20260101")).toBe(true); // 尾部：版本日期可辨识
+	expect(item.querySelector("span")?.getAttribute("title")).toBe(LONG_MODEL.label);
+});
+
+test("按钮 hover：title 与回显文字一致（完整「厂商/模型 | 思考」）", () => {
+	renderLongModelSelector({ model: LONG_MODEL.id, thinking: "high" });
+	const btn = screen.getByTestId("delegate-selector");
+	const span = btn.querySelector("span");
+	expect(span?.getAttribute("title")).toBe(span?.textContent); // title 与完整回显一致
+});

@@ -19,7 +19,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { createProject, saveProvider, setUiPrefs, selectModel } from "./helpers";
+import { createProject, saveProvider, setUiPrefs, selectModel, selectThinking } from "./helpers";
 
 const MODEL_A = "e2e-delegate/model-a";
 const MODEL_B = "e2e-delegate/model-b";
@@ -459,5 +459,114 @@ test.describe.serial("会话级委派设置：流式回复期间面板不自动�
     // 流式结束 + 回合收尾（停止按钮消失）：期间消息列表持续自动滚动，面板不得自行关闭
     await expect(page.getByTestId("btn-stop")).toBeHidden({ timeout: 20_000 });
     await expect(page.getByTestId("delegate-selector-menu")).toBeVisible();
+  });
+});
+
+// ===== 模型 label 可辨识性：面板项两头中间截断 + hover title 完整「厂商/模型」 =====
+// 此前两栏 flex-1 等分宽度，窄内容的思考强度栏挤占一半宽度，超宽模型名被 CSS 尾部截断
+// （「DeepSeek/deepse…」），用户无法辨识具体型号。修复后：两栏 flex-auto 按内容分配、
+// 超长 label 中间截断（头厂商标识 + 尾型号标识）、title 给完整名。
+test.describe.serial("模型 label 可辨识性（中间截断 + title）", () => {
+  const LONG_MODEL_ID = "deepseek-v3.2-exp-reasoner-20260101"; // 36 字符，label 45 字符 > 32 上限
+  const LONG_LABEL = `E2E Long/${LONG_MODEL_ID}`;
+
+  test.beforeEach(async ({ page }) => {
+    await saveProvider({
+      id: "e2e-long-model-provider",
+      name: "E2E Long",
+      slug: "e2e-long",
+      baseUrl: "http://localhost:9999/v1",
+      apiKey: "sk-e2e",
+      api: "openai-completions",
+      models: [{ id: LONG_MODEL_ID, contextWindow: 128000, maxTokens: 4096 }],
+    });
+    await setUiPrefs(page, "zh");
+    const projectName = `e2e-long-model-${randomUUID().slice(0, 8)}`;
+    await page.goto("/");
+    await createProject(projectName, `/tmp/${projectName}`);
+  });
+
+  test("委派面板：超长模型名两头截断显示、title 完整名、模型栏宽于思考栏", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("new-session-pane")).toBeVisible({
+      timeout: 5000,
+    });
+
+    // 主代理先选超长模型（testId 分支：中间截断后 getByText 不再匹配完整 label）
+    await selectModel(page, `e2e-long/${LONG_MODEL_ID}`);
+
+    // 委派面板展开
+    await page.getByTestId("delegate-selector").click();
+    await expect(page.getByTestId("delegate-selector-menu")).toBeVisible();
+    const item = page.getByTestId(
+      `delegate-item-model-e2e-long/${LONG_MODEL_ID}`,
+    );
+    await expect(item).toBeVisible();
+
+    // 显示文本：两头保留、中间省略号，不再是完整名
+    const labelSpan = item.locator("span").first();
+    const text = (await labelSpan.textContent()) ?? "";
+    expect(text).toContain("…");
+    expect(text.startsWith("E2E Long/deepsee")).toBe(true); // 头部：厂商 + 型号开头
+    expect(text.endsWith("soner-20260101")).toBe(true); // 尾部：版本日期可辨识
+    expect(text).not.toBe(LONG_LABEL);
+
+    // hover title：完整「厂商/模型」
+    await expect(labelSpan).toHaveAttribute("title", LONG_LABEL);
+
+    // 布局根因修复证据：flex-auto 下模型栏（内容宽）宽于思考栏（窄内容），不再等分挤压
+    const modelCol = page.getByTestId("delegate-col-model");
+    const thinkingCol = page.getByTestId("delegate-col-thinking");
+    const modelBox = await modelCol.boundingBox();
+    const thinkingBox = await thinkingCol.boundingBox();
+    expect(modelBox!.width).toBeGreaterThan(thinkingBox!.width);
+
+    // 面板不超出视口（超长模型名不得把面板撑出钳制宽度）
+    const menuBox = await page
+      .getByTestId("delegate-selector-menu")
+      .boundingBox();
+    expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(
+      (await page.evaluate(() => window.innerWidth)) + 1,
+    );
+  });
+
+  test("主选择器：按钮 hover title 含完整「厂商/模型 | 思考」，面板项 title 完整名", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("new-session-pane")).toBeVisible({
+      timeout: 5000,
+    });
+    await selectModel(page, `e2e-long/${LONG_MODEL_ID}`);
+    await selectThinking(page, "max");
+
+    // 按钮（CSS 尾部截断兜底窄宽度）hover title = 完整回显
+    const btnSpan = page
+      .getByTestId("main-selector")
+      .locator("span")
+      .first();
+    await expect(btnSpan).toHaveAttribute(
+      "title",
+      `${LONG_LABEL} | max`,
+    );
+
+    // 面板模型项 hover title = 完整「厂商/模型」
+    await page.getByTestId("main-selector").click();
+    const item = page.getByTestId(
+      `main-item-model-e2e-long/${LONG_MODEL_ID}`,
+    );
+    await expect(item).toBeVisible();
+    await expect(item.locator("span").first()).toHaveAttribute(
+      "title",
+      LONG_LABEL,
+    );
+    // 面板项显示文本同样中间截断（非完整名、含省略号）
+    const text = (await item.locator("span").first().textContent()) ?? "";
+    expect(text).toContain("…");
+    expect(text.endsWith("soner-20260101")).toBe(true);
+    await page.getByTestId("main-selector").click(); // 收起
   });
 });

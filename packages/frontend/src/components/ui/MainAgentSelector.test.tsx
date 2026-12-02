@@ -225,3 +225,52 @@ test("providers 从空到加载完成（models 0 → n）不触发 hooks 顺序�
 		);
 		expect(screen.getByTestId("main-selector").textContent).toBe("prov/m1 | max");
 	});
+
+// ===== 模型 label 可辨识性：面板项两头中间截断 + hover title 完整名 =====
+
+const LONG_MODEL_ID = "deepseek-v3.2-exp-reasoner-20260101"; // 36 字符，label 40 字符 > 32 上限
+const LONG_LABEL = `prov/${LONG_MODEL_ID}`;
+
+function renderLongModelSelector() {
+	useProvidersStore.setState({
+		providers: [
+			{
+				id: "p1",
+				name: "prov",
+				slug: "prov",
+				baseUrl: "https://api.prov.com/v1",
+				apiKey: "k",
+				api: "openai-completions",
+				models: [
+					{ id: "m1", contextWindow: 128000, maxTokens: 4096 },
+					{ id: LONG_MODEL_ID, contextWindow: 128000, maxTokens: 4096 },
+				],
+			},
+		] as any,
+	} as any);
+	return renderSelector({ value: `prov/${LONG_MODEL_ID}` });
+}
+
+test("超长模型名：面板项两头保留中间省略，不显示完整名", () => {
+	renderLongModelSelector();
+	fireEvent.click(screen.getByTestId("main-selector"));
+	const item = screen.getByTestId(`main-item-model-prov/${LONG_MODEL_ID}`);
+	const text = item.querySelector("span")?.textContent ?? ""; // 只取 label 文本，不含选中标记 ✓
+	expect(text).toContain("…"); // 中间省略号
+	expect(text.startsWith("prov/deepseek-v3")).toBe(true); // 头部：厂商 + 型号开头
+	expect(text.endsWith("soner-20260101")).toBe(true); // 尾部：版本日期可辨识
+	expect(text).not.toContain(LONG_LABEL); // 不直接显示完整名
+});
+
+test("面板模型项 hover：title 显示完整「厂商/模型」", () => {
+	renderLongModelSelector();
+	fireEvent.click(screen.getByTestId("main-selector"));
+	const item = screen.getByTestId(`main-item-model-prov/${LONG_MODEL_ID}`);
+	expect(item.querySelector("span")?.getAttribute("title")).toBe(LONG_LABEL);
+});
+
+test("按钮 hover：title 显示完整「厂商/模型 | 思考」（含被 CSS 截断的部分）", () => {
+	renderSelector();
+	const btn = screen.getByTestId("main-selector");
+	expect(btn.querySelector("span")?.getAttribute("title")).toBe("prov/m1 | max");
+});

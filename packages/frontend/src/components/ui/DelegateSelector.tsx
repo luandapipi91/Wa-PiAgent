@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { ThinkingLevel } from "@wa-pi/shared";
 import { useTranslation } from "../../i18n/useTranslation";
 import { delegateEcho } from "../../store/composer-prefs";
+import { truncateMiddle, MODEL_LABEL_MAX } from "../../lib/truncate-middle";
 import { Icon } from "./Icon";
 
 export interface DelegateSelectorProps {
@@ -136,7 +137,7 @@ export function DelegateSelector({
 				className={`inline-flex items-center gap-1 rounded-sm px-1 -mx-1 text-xs whitespace-nowrap cursor-pointer transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${buttonTone}`}
 				aria-label={t("ui.delegateSelector.ariaLabel")}
 			>
-				<span className="truncate">{label}</span>
+				<span className="truncate" title={label}>{label}</span>
 				{/* chevron 观感与 MainAgentSelector 一致（1.5em 盒子 ≈9px 可见箭头） */}
 				<Icon
 					name="chevron-down"
@@ -155,7 +156,7 @@ export function DelegateSelector({
 						className="fixed z-50 flex gap-[18px] bg-surface border border-hairline rounded-md shadow-lg p-3 max-w-[calc(100vw-16px)]"
 					>
 						{/* 模型栏 */}
-						<div data-testid="delegate-col-model" className="flex-1 min-w-0">
+						<div data-testid="delegate-col-model" className="flex-auto min-w-0">
 							<h4 className="mb-1.5 text-[11px] font-medium tracking-wide text-tertiary">
 								{t("ui.delegateSelector.columnModel")}
 							</h4>
@@ -180,7 +181,7 @@ export function DelegateSelector({
 						{/* 思考强度栏 */}
 						<div
 							data-testid="delegate-col-thinking"
-							className="flex-1 min-w-0"
+							className="flex-auto min-w-0"
 						>
 							<h4 className="mb-1.5 text-[11px] font-medium tracking-wide text-tertiary">
 								{t("ui.delegateSelector.columnThinking")}
@@ -210,7 +211,14 @@ export function DelegateSelector({
 	);
 }
 
-/** 双栏面板菜单项：右侧品牌绿 ✓ 标识选中（原型 .menu-item .check） */
+/**
+ * 双栏面板菜单项：右侧品牌绿 ✓ 标识选中（原型 .menu-item .check；与 MainAgentSelector.PanelItem 一致）。
+ *
+ * label 显示用中间截断（两头保留、中间省略）：面板模型名超长时仍能认出厂商与型号
+ * 尾部；hover 的 title 始终给完整「厂商/模型」，被截断的信息不丢失。容器极窄时
+ * CSS truncate 兜底。两栏 flex-auto 按内容分配宽度，窄内容栏（思考强度）不再
+ * 挤占模型栏一半宽度——那是此前面板里模型名被截断的根因。
+ */
 function PanelItem({
 	label,
 	selected,
@@ -233,7 +241,9 @@ function PanelItem({
 					: "text-secondary hover:bg-surface-hover"
 			}`}
 		>
-			<span className="truncate">{label}</span>
+			<span className="truncate" title={label}>
+				{truncateMiddle(label, MODEL_LABEL_MAX)}
+			</span>
 			<span
 				className={`flex-none font-bold text-brand ${selected ? "visible" : "invisible"}`}
 			>
