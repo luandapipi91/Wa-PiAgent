@@ -137,7 +137,12 @@ export function BackgroundTasksPanel({ sessionId, onClose }: Props) {
 	// 点行打开的详情任务 id（本地 state；面板与详情可同屏叠放）
 	const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
 
-	const list: BackgroundTaskRecord[] = byId ? Object.values(byId) : [];
+	// Object.values 的键序不保证 startedAt 顺序（SSE upsert 局部覆盖），展示层统一按 startedAt 新→旧排
+	const list: BackgroundTaskRecord[] = byId
+		? Object.values(byId).sort(
+				(a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt),
+		  )
+		: [];
 	// 「清除已结束」只在存在终态记录时可用
 	const hasFinished = list.some((x) => x.status !== "running");
 

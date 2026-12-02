@@ -133,6 +133,21 @@ test("列出任务：运行中有停止，终态有查看输出与删除；清�
 	expect(clear.disabled).toBe(false);
 });
 
+test("列表按 startedAt 新→旧排序（store 注入顺序为乱序时也按时间倒序展示）", () => {
+	inject(
+		task("old-1", { command: "echo oldest", startedAt: "2026-12-01T10:00:00.000Z" }),
+		task("new-1", { command: "echo newest", startedAt: "2026-12-02T10:00:00.000Z" }),
+		task("mid-1", { command: "echo middle", startedAt: "2026-12-01T18:00:00.000Z" }),
+	);
+	renderPanel();
+	const rows = screen
+		.getAllByTestId("bg-panel-row")
+		.map((row) => row.textContent ?? "");
+	expect(rows[0]).toContain("echo newest");
+	expect(rows[1]).toContain("echo middle");
+	expect(rows[2]).toContain("echo oldest");
+});
+
 test("点停止调用 cancel；点删除调用 remove；点清除调用 clearFinished", async () => {
 	// d1/d2 两条终态：删除 d1 后仍有终态，清除按钮保持可用（删除唯一终态会禁用清除，是预期行为）
 	inject(

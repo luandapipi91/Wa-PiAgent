@@ -23,8 +23,9 @@ interface Props {
 const TAIL_MAX_LINES = 20;
 const DASH = "—";
 
-/** 时间显示照 automation/ExecutionRecords.tsx 的格式 */
-const fmtTime = (iso: string) => new Date(iso).toLocaleString("zh-CN");
+/** 时间显示照 automation/ExecutionRecords.tsx 的格式；locale 由调用方按当前语言传入 */
+const fmtTime = (iso: string, locale?: string) =>
+	new Date(iso).toLocaleString(locale);
 
 /** 取消方 → i18n key（超出四种已知值的兜底由调用方显示原文） */
 const CANCEL_BY_KEYS: Record<string, string> = {
@@ -49,7 +50,9 @@ export function BackgroundTaskDetailModal({
 	taskId,
 	onClose,
 }: Props) {
-	const { t } = useTranslation();
+	const { t, i18n } = useTranslation();
+	// 时间 locale 按当前语言：zh 开头 → zh-CN，否则交给运行时按环境决定
+	const timeLocale = i18n.language?.startsWith("zh") ? "zh-CN" : undefined;
 	const task = useBackgroundTasksStore(
 		(s) => s.tasksBySession[sessionId]?.[taskId],
 	);
@@ -95,7 +98,7 @@ export function BackgroundTaskDetailModal({
 		if (wb.status === "pending") writeBackText = t("background.detail.writeBack.pending");
 		else if (wb.status === "sent")
 			writeBackText = t("background.detail.writeBack.sent", {
-				time: fmtTime(wb.at),
+				time: fmtTime(wb.at, timeLocale),
 			});
 		else if (wb.status === "skipped")
 			writeBackText = t("background.detail.writeBack.skipped");
@@ -192,10 +195,10 @@ export function BackgroundTaskDetailModal({
 						</MetaRow>
 						<MetaRow label={t("background.detail.cwd")}>{task.cwd}</MetaRow>
 						<MetaRow label={t("background.detail.startedAt")}>
-							{fmtTime(task.startedAt)}
+							{fmtTime(task.startedAt, timeLocale)}
 						</MetaRow>
 						<MetaRow label={t("background.detail.finishedAt")}>
-							{task.finishedAt ? fmtTime(task.finishedAt) : DASH}
+							{task.finishedAt ? fmtTime(task.finishedAt, timeLocale) : DASH}
 						</MetaRow>
 						<MetaRow label={t("background.detail.timeout")}>
 							{task.timeoutSec != null
