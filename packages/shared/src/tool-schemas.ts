@@ -487,9 +487,6 @@ export const BackgroundStatusParamsSchema = Type.Object({
 
 export const BackgroundCancelParamsSchema = Type.Object({
   taskId: Type.String({ description: "要终止的任务 ID" }),
-  reason: Type.Optional(
-    Type.String({ description: "终止原因（记录用）" }),
-  ),
 });
 
 // =========================================================================

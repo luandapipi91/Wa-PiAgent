@@ -27,9 +27,13 @@ test("background_run 参数：command 必填、timeout 可选且 ≥1", async ()
   expect(Value.Check(BackgroundRunParamsSchema, {})).toBe(false);
 });
 
-test("status 的 taskId 可选；cancel 的 taskId 必填", async () => {
+test("status 的 taskId 可选；cancel 的 taskId 必填且无 reason 字段（描述承诺未兑现，已删）", async () => {
   const { Value } = await import("typebox/value");
   expect(Value.Check(BackgroundStatusParamsSchema, {})).toBe(true);
   expect(Value.Check(BackgroundCancelParamsSchema, { taskId: "bg-1" })).toBe(true);
   expect(Value.Check(BackgroundCancelParamsSchema, {})).toBe(false);
+  // cancel 只声明 taskId：reason 从未实现记录，已从契约中移除
+  expect(Object.keys((BackgroundCancelParamsSchema as any).properties).sort()).toEqual([
+    "taskId",
+  ]);
 });
