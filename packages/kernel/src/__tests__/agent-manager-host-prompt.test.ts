@@ -1,17 +1,18 @@
-// agent-manager-host-prompt.test.ts — prompt 链路透传 @ 委派批次 + 请求校验（任务 4）
+// agent-manager-host-prompt.test.ts — prompt 链路透传 @ 委派批次 + 请求校验（任务 4 透传 + 任务 5 接入执行）
 //
-// 验证 delegationId/delegations 在三条路径上不丢（透传层，本任务不执行委派）：
+// 验证 delegationId/delegations 在三条路径上不丢：
 // 1. 空闲直发：prompt → _sendPromptNow 收到 host 参数（第 6 参），WAL ack 时机不变；
 // 2. busy 排队：进 followUpList 的条目保留 delegationId/delegations，WAL 同步保留；
-// 3. handle 缺失（冷启动）：只做结构校验后入 WAL，进程 ready 后 drain 读回委派批次重投
-//    （名单校验留到任务 5 执行时由 delegate 内层拒绝——此刻无 handle.canInvokeAgent）。
+// 3. handle 缺失（冷启动）：只做结构校验后入 WAL，进程 ready 后 drain 读回委派批次重投。
 // 以及名单校验 validateHostDelegations（与 delegate 工具 makeCanInvoke 同一谓词）：
 // 不在名单的 agent 以中文文案拒绝（带「第 N 项」），结构错误/合法请求各归其位。
+// 任务 5 起 _sendPromptNow 会真正执行委派批次：subagent-runner 用 mock.module 假 spawn
+// （不真正 spawn 子进程；delegate-tool.test.ts 已用 cache-bust 防御此进程级 mock）。
 //
 // 构造方式与 tests/agent-manager-pending.test.ts 相同：ProjectStore 临时文件 +
 // FakeSessionClient 注入 createClientFn。configStore=null → askTo 名单为空，
 // 仅内置 subagent 类型（general-purpose/Explore/Plan）可调起，正好隔离名单校验。
-import { test, expect, afterEach } from "bun:test";
+import { test, expect, afterEach, mock } from "bun:test";
 import { AgentManager } from "../agent-manager";
 import { ProjectStore } from "../project-store";
 import {
@@ -23,8 +24,14 @@ import type { DelegationSpec } from "@wa-pi/shared";
 import type { RpcClient, RpcClientOpts } from "../rpc-client";
 import { listAll, pendingFile } from "../pending-messages";
 import { KernelError } from "../kernel-error";
+import { makeFakeMcpAdmin } from "../../tests/helpers/fake-mcp-admin";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+
+// 假 spawn：任务 5 起委派批次在 prompt 前预执行，不真正 spawn 子代理进程
+mock.module("../subagent-runner", () => ({
+	runSubagentAgent: async () => ({ text: "ok", isError: false }),
+}));
 
 const MODEL = "anthropic/test-model";
 
@@ -118,6 +125,9 @@ async function setup(opts: SetupOpts = {}) {
 		projectStore,
 		configStore: null,
 		onEvent: () => {},
+		// 假 McpAdmin：任务 5 起委派批次会预执行，内置只读类型 spawn 前枚举 MCP 工具
+		//（真实实现会起 `pi mcp list` 子进程，不关心 MCP 的测试照 helper 注释注入假实现）
+		mcpAdmin: makeFakeMcpAdmin(),
 		createClientFn: opts.startDelayMs
 			? slowStartFactory(fakes, opts.startDelayMs)
 			: fakeClientFactory(fakes),

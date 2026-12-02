@@ -13,6 +13,7 @@ import {
   KB_SEARCH_WINDOW_MAX,
   type BridgeStreamFrame,
   type SubagentProgressEvent,
+  type HostDelegationCustomMessage,
 } from "@wa-pi/shared";
 import { runAskTool } from "./ask-runner";
 import { createMemoryTools, type MemoryToolContext } from "./memory/tools";
@@ -38,6 +39,12 @@ export interface BridgeSessionContext {
     /** 子代理进度回调（流式 bridge 用于向 NDJSON 流写 progress 帧） */
     onProgress?: (event: SubagentProgressEvent) => void,
   ): Promise<BridgeToolResult>;
+  /** @ 宿主委派结果取走（一次性消费）：pi 扩展在 before_agent_start 时调用，
+   *  拿到 runHostDelegations 预执行的结果消息并注入本轮上下文。
+   *  id 缺省 = 无条件取走当前 pending；传 id 则必须与 details.toolCallId 相等才返回
+   *  （before_agent_start 时扩展并不知道 toolCallId，缺省取走是任务 6 的主路径）。
+   *  取走后置 null；无挂起或不匹配返回 null。可选：测试注册的轻量 ctx 可不实现。 */
+  takeHostDelegation?(id?: string): HostDelegationCustomMessage | null;
 }
 
 const sessions = new Map<string, BridgeSessionContext>();

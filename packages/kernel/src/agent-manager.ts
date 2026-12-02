@@ -18,6 +18,7 @@
 
 import type {
 	AgentName,
+	AgentMessage,
 	AttachmentRef,
 	ThinkingLevel,
 	MemoryConfig,
@@ -26,6 +27,7 @@ import type {
 	SubagentProgressEvent,
 	CodemodeLevel,
 	DelegationSpec,
+	HostDelegationCustomMessage,
 } from "@wa-pi/shared";
 import {
 	WA_PI_DIR,
@@ -43,6 +45,9 @@ import {
 	matchKernelCommand,
 	BUILTIN_TOOL_DESCRIPTIONS,
 	validateDelegationRequest,
+	HOST_DELEGATION_CUSTOM_TYPE,
+	buildContextExcerpt,
+	buildHostDelegationResultText,
 } from "@wa-pi/shared";
 import type { ProjectStore } from "./project-store";
 import type { ConfigStore } from "./config-store";
@@ -344,6 +349,17 @@ interface SessionHandle {
 	/** 最近一次活跃时间戳（ms）：prompt / message_end / steer / 打开会话时刷新。
 	 *  供 reapIdleSessions 判断是否回收该会话子进程，避免每轮读盘。 */
 	lastActiveAt: number;
+	/** @ 宿主委派执行结果（任务 5）：本轮 prompt 发出前由 runHostDelegations 预执行挂入，
+	 *  pi 侧扩展在 before_agent_start 经 bridgeCtx.takeHostDelegation 一次性取走；
+	 *  取走（或下次执行覆盖）后为 null。 */
+	pendingHostDelegation: HostDelegationCustomMessage | null;
+	/** @ 宿主委派执行器（_createSession 闭包，绑定本会话的 delegateTool/subagentAborts/进度槽位）：
+	 *  每任务构造摘录与附件后经 delegate 通道并发执行，返回结果消息（不挂 UI，由扩展取走投递）。 */
+	runHostDelegations: (
+		delegationId: string,
+		delegations: DelegationSpec[],
+		history: AgentMessage[],
+	) => Promise<HostDelegationCustomMessage>;
 }
 
 /** abort RPC 无响应的默认兜底超时（ms）：pi agent loop 卡死时强杀进程，保证停止生效 */
@@ -1366,6 +1382,92 @@ export class AgentManager {
 			delegateTool.notifyProgress(toolCallId, event);
 		};
 
+		// @ 宿主委派执行器（任务 5）：闭包绑定本会话的 delegateTool/subagentAborts/进度槽位。
+		// 在 _sendPromptNow 发 prompt 前调用：并发跑完委派批次，结果消息由调用方挂
+		// handle.pendingHostDelegation，pi 侧扩展经 bridgeCtx.takeHostDelegation 取走。
+		const runHostDelegations = async (
+			delegationId: string,
+			delegations: DelegationSpec[],
+			history: AgentMessage[],
+		): Promise<HostDelegationCustomMessage> => {
+			// 中止登记：与 delegate 派发同一张表——用户点停止时 abort()/_teardownSession 对全表 abort；
+			// 下面的 currentCallSignal 让 delegateTool.execute 经 getCallSignal 拿到本信号，
+			// 既有中止级联（中止占位快照 + 子代理优雅中止）原样生效。
+			const controller = new AbortController();
+			subagentAborts.add(controller);
+			try {
+				// 开始前每个任务先发一条 running 进度：卡片立即出现，不必等子进程首帧
+				delegations.forEach((d, taskIndex) => {
+					this.opts.onSubagentProgress?.(sessionId, delegationId, {
+						agent: d.agent,
+						status: "running",
+						output: "",
+						tools: [],
+						elapsedMs: 0,
+						taskIndex,
+					});
+				});
+				// 每任务构造 execute 入参：attachRounds>0 时附父会话摘录（history 为空 → 摘录空串，
+				// 不报错）；附件经 buildPromptContent（snippet 内联 / 图片读为 ImageContent / 文件路径引用）。
+				// promptText 随子代理 prompt 发送，meta.task 仍为原文（delegate 内层保证）。
+				const tasks = await Promise.all(
+					delegations.map(async (d) => {
+						const excerpt =
+							d.attachRounds > 0
+								? buildContextExcerpt(history, d.attachRounds)
+								: "";
+						const { text, images } = await buildPromptContent(
+							excerpt ? `${excerpt}\n\n${d.task}` : d.task,
+							d.attachments,
+						);
+						return {
+							agent: d.agent,
+							task: d.task,
+							thinking: d.thinking ?? undefined,
+							model: d.model,
+							promptText: text,
+							images,
+						};
+					}),
+				);
+				// 填充调用级槽位：执行期间子代理经 getCallSignal 拿到中止信号；
+				// spawnFn onProgress 三路分发（槽位 → onSubagentProgress、直发 onSubagentProgress、
+				// toolProgressTap → 中止快照采集），与 bridgeCtx.handleTool 的 delegate 分支同构。
+				currentCallSignal = controller.signal;
+				currentSubagentOnProgress = (e) =>
+					this.opts.onSubagentProgress?.(sessionId, delegationId, e);
+				try {
+					// 经 delegate 通道并发执行：单任务失败/异常由 execute 结构化返回（不连坐、不抛）；
+					// 本函数自身异常向上抛（_sendPromptNow 的 catch 复位 busy 并 rethrow）
+					const r = await delegateTool.execute(delegationId, { tasks });
+					// 组装结果消息（shared 定稿形状）：content 按 delegations 对齐各结果块
+					return {
+						role: "custom",
+						customType: HOST_DELEGATION_CUSTOM_TYPE,
+						display: true,
+						timestamp: Date.now(),
+						content: buildHostDelegationResultText(
+							delegations,
+							r.content.map((c) => c.text),
+						),
+						details: {
+							toolCallId: delegationId,
+							delegations,
+							subagents: r.details?.subagents ?? [],
+							interrupted: r.details?.interrupted ?? false,
+						},
+					};
+				} finally {
+					// 槽位清空，避免泄漏到下次工具调用（与 handleTool delegate 分支同约定）
+					currentSubagentOnProgress = undefined;
+					currentCallSignal = undefined;
+				}
+			} finally {
+				// 无论成败都移除登记，防泄漏（abort() clear 前已触发的 abort 不受影响）
+				subagentAborts.delete(controller);
+			}
+		};
+
 		// bridge 会话上下文：ask/memory 走默认工厂，delegate 接宿主实现；
 		// reviewEnabled=false 时记忆工具返回关闭提示（对齐迁移前「不注册记忆工具」的行为）
 		const memoryEnabled = memConfig?.reviewEnabled !== false;
@@ -1522,6 +1624,16 @@ export class AgentManager {
 					};
 				}
 				return defaultCtx.handleTool(tool, toolCallId, params, signal);
+			},
+			// @ 宿主委派结果取走（任务 5，任务 6 的 pi 扩展在 before_agent_start 调用）：
+			// 缺省 id 无条件取走当前 pending；传 id 则必须与 details.toolCallId 相等才返回
+			//（扩展此刻并不知道 toolCallId，参数可选是给后续调用方的余地）。一次性消费。
+			takeHostDelegation: (id?: string) => {
+				const m = handle.pendingHostDelegation;
+				if (!m) return null;
+				if (id !== undefined && m.details.toolCallId !== id) return null;
+				handle.pendingHostDelegation = null;
+				return m;
 			},
 		};
 
@@ -1696,6 +1808,9 @@ export class AgentManager {
 			// @ 委派名单谓词：与 delegate 工具同一份 askToTargets，口径一致
 			canInvokeAgent: makeCanInvoke(askToTargets),
 			lastActiveAt: Date.now(),
+			// @ 宿主委派：结果消息挂点（pi 扩展经 bridgeCtx.takeHostDelegation 一次性取走）
+			pendingHostDelegation: null,
+			runHostDelegations,
 		};
 		const client = createClient({
 			cliPath: resolvePiCliPath(),
@@ -2143,6 +2258,17 @@ export class AgentManager {
 		// 用户重发触发直接 prompt：网络已恢复，清除 transient degraded 标记，恢复 drain。
 		if (handle.netDegraded) handle.netDegraded = false;
 		try {
+			// @ 宿主委派预执行（任务 5）：本轮 prompt 发出前并发跑完委派批次，
+			// 结果消息挂 handle 待 pi 扩展在 before_agent_start 取走注入本轮上下文。
+			// 异常向上抛：下方 catch 复位 busy 并 rethrow（与 prompt 失败同路径，
+			// WAL 条目保留待重投）。
+			if (host) {
+				handle.pendingHostDelegation = await handle.runHostDelegations(
+					host.delegationId,
+					host.delegations,
+					handle.messages,
+				);
+			}
 			await handle.client.prompt(
 				text,
 				images && images.length > 0 ? { images } : undefined,
