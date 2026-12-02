@@ -12,6 +12,7 @@ import { useToastStore } from "../store/toast";
 import { useBrowserStore } from "../store/browser";
 import { useIsBlocked } from "../store/ask";
 import { useExplorerStore } from "../store/explorer";
+import { useBackgroundTasksStore } from "../store/background-tasks";
 import { SidebarResizer } from "./SidebarResizer";
 import { MessageList } from "./MessageList";
 import { Composer } from "./Composer";
@@ -20,6 +21,7 @@ import { ExtensionDialog } from "./ExtensionDialog";
 import { AgentSwitcher } from "./AgentSwitcher";
 import ImSessionTitle from "./ImSessionTitle";
 import { ExplorerPanel } from "./ExplorerPanel";
+import { BackgroundTasksPanel } from "./BackgroundTasksPanel";
 import { STATUS_COLORS } from "../theme/colors";
 import { AnsiText } from "./ui/AnsiText";
 import { expandedTextToHtml, ensureChipStyles } from "../quick-invoke/tokens";
@@ -125,6 +127,11 @@ export const SessionView = memo(function SessionView({
 	useEffect(() => {
 		// 进入该会话即视为「已读」，清掉会话列表的 new 角标
 		useSessionStore.getState().markRead(sessionId);
+		// 后台任务列表：进入会话即拉取（顶栏角标与面板的数据源）；失败静默（fetch 路径不 toast）
+		void useBackgroundTasksStore
+			.getState()
+			.fetchTasks(sessionId)
+			.catch(() => {});
 		// 标记历史加载中：响应到达前置 true，MessageList 在无消息时显示 loading
 		useSessionStore.getState().setHistoryLoading(sessionId, true);
 		// stats 走旁路：冷会话上它要等 pi 进程就绪（实测 2.7~5s，会转为官方 RPC），
@@ -201,6 +208,10 @@ export const SessionView = memo(function SessionView({
 	// 的 hooks 数量不一致，触发 "Rendered fewer hooks than expected"（#300）。
 	const explorerOpen = useExplorerStore((s) => s.open);
 	const explorerWidth = useExplorerStore((s) => s.width);
+	// 后台任务运行中数量（顶栏角标）：fetchTasks/upsert 改 tasksBySession → selector 重算
+	const bgRunningCount = useBackgroundTasksStore((s) => s.runningCount(sessionId));
+	// 后台任务面板开关（同上：必须在 early return 之前）
+	const [bgPanelOpen, setBgPanelOpen] = useState(false);
 	// 队列面板 chip 渲染（同上：必须在 early return 之前）：/skill:x、#path 展开形态
 	// 还原 + textToHtml（同 MessageList 模式：稳定数组 selector + useMemo 成 Set，
 	// 避免每次渲染新 Set 触发无限重渲染）
@@ -477,6 +488,35 @@ export const SessionView = memo(function SessionView({
 							className="text-[calc(18px*var(--font-scale))]"
 						/>
 					</button>
+					{/* 后台任务面板开关：始终可见；角标显示运行中数量（0 个时不渲染）。
+						照文件树开关按钮（fv-btn--icon + data-active）同款模板 */}
+					<button
+						type="button"
+						className="fv-btn fv-btn--icon relative"
+						data-testid="btn-background-tasks"
+						data-active={bgPanelOpen ? "true" : "false"}
+						onClick={() => setBgPanelOpen((v) => !v)}
+						title={t("background.title")}
+						style={
+							bgPanelOpen
+								? { color: "var(--accent)" }
+								: { color: "var(--text-tertiary)" }
+						}
+					>
+						<Icon
+							name="terminal"
+							size="1em"
+							className="text-[calc(18px*var(--font-scale))]"
+						/>
+						{bgRunningCount > 0 && (
+							<span
+								data-testid="bg-badge"
+								className="absolute -top-1 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-danger text-white text-[calc(10px*var(--font-scale))] font-bold flex items-center justify-center leading-none"
+							>
+								{bgRunningCount}
+							</span>
+						)}
+					</button>
 					{/* 连接状态点：Provider 通道正常=成功色，transient 网络错误=危险色（设计稿 .led）。
 						与左侧 session-status-dot（agent 运行态）是两件事，别合并。
 						仅两套新主题渲染：既有主题的用户本来没这个元素，平白多一个绿点就是外溢。 */}
@@ -692,6 +732,13 @@ export const SessionView = memo(function SessionView({
 				    挂载位置只决定条件渲染作用域——放在 SessionView 内 ⇒ 只在当前会话有
 				    pending 请求时渲染，与 ask 同款会话锁定 */}
 				<ExtensionDialog sessionId={sessionId} />
+				{/* 后台任务面板：顶栏入口开关（Modal portal 到 body，挂载位置只决定生命周期） */}
+				{bgPanelOpen && (
+					<BackgroundTasksPanel
+						sessionId={sessionId}
+						onClose={() => setBgPanelOpen(false)}
+					/>
+				)}
 			</div>
 			{/* 右侧文件树面板：开关由 explorer store 控制；双击文件弹窗预览 */}
 			{explorerOpen && (

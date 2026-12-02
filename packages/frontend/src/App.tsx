@@ -42,6 +42,9 @@ import { useSubagentsStore } from "./store/subagents";
 import { initUpdater } from "./store/updater";
 import { handleNoticeAction, initUpdateNotice } from "./store/notice";
 import { useUiPrefsStore } from "./store/ui-prefs";
+// 后台任务 store：模块加载即订阅 SSE background-task:changed——应用启动即订阅，
+// 不依赖会话视图挂载（否则启动时后台任务完成事件会丢）
+import "./store/background-tasks";
 import { onDesktopPetEvent } from "./util/desktop-pet";
 import {
 	onMessage,
