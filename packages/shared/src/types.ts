@@ -2072,7 +2072,8 @@ export type WSServerEvent =
 	| KnowledgeFailedResult
 	| KnowledgeHealthResult
 	| KnowledgeDoctorResult
-	| KnowledgeRerankResult;
+	| KnowledgeRerankResult
+	| BackgroundTaskChangedEvent;
 
 /**
  * agent 请求在内置 HTML 预览中打开内容（preview_open 工具触发，kernel → 前端广播）。
@@ -2112,6 +2113,69 @@ export interface GitChangedEvent {
 	type: "git:changed";
 	projectId: string;
 }
+
+// ============ 后台任务 ============
+
+/** 后台任务生命周期状态 */
+export type BackgroundTaskStatus =
+	| "running"
+	| "success"
+	| "failed"
+	| "timeout"
+	| "cancelled"
+	| "interrupted";
+
+/** 任务被终止的来源：user=用户操作 agent=agent 调 background_cancel stop=会话停止 session-delete=会话删除 */
+export type BackgroundTaskCancelBy = "user" | "agent" | "stop" | "session-delete";
+
+/** 单条后台任务记录（background_status 详情与 background-task:changed 事件共用） */
+export interface BackgroundTaskRecord {
+	id: string;
+	sessionId: string;
+	projectId: string;
+	kind: "shell";
+	command: string;
+	cwd: string;
+	timeoutSec?: number;
+	status: BackgroundTaskStatus;
+	startedAt: string;
+	finishedAt?: string;
+	exitCode?: number;
+	timedOut?: boolean;
+	cancelledBy?: BackgroundTaskCancelBy;
+	pid?: number;
+	outputFilePath: string;
+	outputBytes?: number;
+	outputTail?: string[];
+	error?: string;
+	toolCallId?: string;
+	writeBack?: { status: "pending" | "sent" | "skipped" | "failed"; at: string; reason?: string };
+}
+
+/** 后台任务状态变更（kernel → 前端广播，前端刷新会话的任务卡片） */
+export interface BackgroundTaskChangedEvent {
+	type: "background-task:changed";
+	sessionId: string;
+	task: BackgroundTaskRecord;
+}
+
+/** 后台任务结构化错误码（前端字典渲染用） */
+export const BACKGROUND_ERROR_CODES = {
+	taskNotFound: "background.taskNotFound",
+	notRunning: "background.notRunning",
+	concurrencyLimit: "background.concurrencyLimit",
+	spawnFailed: "background.spawnFailed",
+	running: "background.running",
+} as const;
+
+/** 本会话并发运行的后台任务上限 */
+export const BACKGROUND_MAX_CONCURRENT = 8;
+
+/** 任务记录里保留的输出末尾行数上限 */
+export const OUTPUT_TAIL_MAX_LINES = 20;
+
+/** 任务记录里保留的输出末尾字节上限 */
+export const OUTPUT_TAIL_MAX_BYTES = 3072;
 
 // ============ 定时任务 SSE 事件 ============
 

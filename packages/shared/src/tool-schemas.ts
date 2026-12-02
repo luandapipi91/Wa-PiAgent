@@ -1,6 +1,6 @@
 // tool-schemas.ts —— 宿主工具的共享文案与 TypeBox Schema
 //
-// 本文件是 WaPi 7 个宿主工具描述和参数 schema 的唯一真源。
+// 本文件是 WaPi 10 个宿主工具描述和参数 schema 的唯一真源。
 // Kernel 侧（delegate-tool / ask-tool / amaster-memory）和
 // Pi bridge 扩展（wa-pi-bridge.ts）均从此处引用，消除文案重复。
 //
@@ -457,6 +457,42 @@ export const PreviewOpenParamsSchema = Type.Object({
 });
 
 // =========================================================================
+// background_run / background_status / background_cancel
+// =========================================================================
+
+export const BACKGROUND_RUN_DESCRIPTION =
+  "在后台运行 shell 命令并立即返回。输出实时写入文件，结束后结果自动回写本会话；长任务用它避免阻塞当前轮。";
+export const BACKGROUND_STATUS_DESCRIPTION =
+  "查询本会话后台任务的状态：传 taskId 看单个任务详情（含输出末尾），不传列出全部。";
+export const BACKGROUND_CANCEL_DESCRIPTION =
+  "终止本会话运行中的后台任务。被终止的任务不会再回写结果。";
+
+export const BackgroundRunParamsSchema = Type.Object({
+  command: Type.String({
+    description: "要执行的 shell 命令（经 bash -c 运行，工作目录为会话目录）",
+  }),
+  timeout: Type.Optional(
+    Type.Number({
+      minimum: 1,
+      description: "超时秒数，到点强制终止；不填不限时",
+    }),
+  ),
+});
+
+export const BackgroundStatusParamsSchema = Type.Object({
+  taskId: Type.Optional(
+    Type.String({ description: "任务 ID；不传则列出本会话全部任务" }),
+  ),
+});
+
+export const BackgroundCancelParamsSchema = Type.Object({
+  taskId: Type.String({ description: "要终止的任务 ID" }),
+  reason: Type.Optional(
+    Type.String({ description: "终止原因（记录用）" }),
+  ),
+});
+
+// =========================================================================
 // 所有宿主工具名列表
 // =========================================================================
 
@@ -469,6 +505,9 @@ export const BRIDGE_TOOL_NAMES = [
   "memory_search",
   "delegate",
   "preview_open",
+  "background_run",
+  "background_status",
+  "background_cancel",
 ] as const;
 
 export type BridgeToolName = (typeof BRIDGE_TOOL_NAMES)[number];

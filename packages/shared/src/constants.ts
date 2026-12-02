@@ -185,6 +185,10 @@ export const DEFAULT_AGENT_TOOLS = [
 	"delegate",
 	// preview_open：把网址/项目内 html 送到用户的内置预览面板（自定义工具，须显式放行）
 	"preview_open",
+	// background_*：后台运行/查询/终止 shell 任务（customTools 注入，须显式放行）
+	"background_run",
+	"background_status",
+	"background_cancel",
 ];
 
 /**
@@ -215,6 +219,9 @@ export const BUILTIN_TOOL_DESCRIPTIONS: Record<string, string> = {
 	ask_user_question: "向用户提问并等待回答",
 	delegate: "委派子智能体执行任务",
 	preview_open: "把网址或本地 html 送到用户的内置预览面板",
+	background_run: "在后台运行 shell 命令并立即返回，输出与结果结束后自动回写本会话",
+	background_status: "查询后台任务状态：传 taskId 看单个详情，不传列出全部",
+	background_cancel: "终止后台任务，被终止的任务不再回写结果",
 	// 以下不在 DEFAULT_AGENT_TOOLS 里（按场景显式放行），一并给简介便于清单展示
 	knowledge_search: "在智能体绑定的知识库中检索文档片段（命中返回 markdown 副本路径与源路径）",
 	im_push_to: "把任务结果推送给指定 IM 联系人",
