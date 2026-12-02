@@ -13,6 +13,8 @@ describe("validateDelegationRequest", () => {
 	it("无 delegations → ok 且字段 undefined", () => { const r = validateDelegationRequest({}); expect(r).toEqual({ ok: true, delegationId: undefined, delegations: undefined }); });
 	it("合法请求 → ok", () => { const r = validateDelegationRequest({ delegationId: "host_1", delegations: [spec(), spec({ agent: "Plan" })] }); expect(r.ok).toBe(true); if (r.ok) expect(r.delegations?.length).toBe(2); });
 	it("有 delegations 但缺 delegationId → 不 ok", () => { expect(validateDelegationRequest({ delegations: [spec()] }).ok).toBe(false); });
+	it("缺省字段宽松归一化：仅 agent/task → model/thinking/attachRounds/attachments 归一为 null/null/0/[]", () => { const r = validateDelegationRequest({ delegationId: "h", delegations: [{ agent: "A", task: "t" }] }); expect(r.ok).toBe(true); if (r.ok) expect(r.delegations?.[0]).toEqual({ agent: "A", task: "t", model: null, thinking: null, attachRounds: 0, attachments: [] }); });
+	it("delegations 为空数组 → 不 ok", () => { expect(validateDelegationRequest({ delegationId: "h", delegations: [] }).ok).toBe(false); });
 	it("超过 HOST_DELEGATION_MAX → 不 ok", () => { expect(validateDelegationRequest({ delegationId: "h", delegations: Array.from({ length: HOST_DELEGATION_MAX + 1 }, () => spec()) })).toMatchObject({ ok: false }); });
 	it.each([["空 agent", spec({ agent: "" })], ["空 task", spec({ task: "  " })], ["attachRounds 为 11", spec({ attachRounds: 11 })], ["attachRounds 为 -1", spec({ attachRounds: -1 })], ["thinking 非法值", spec({ thinking: "ultra" as any })], ["attachments 非数组", spec({ attachments: "x" as any })]])("%s → 不 ok", (_n, s) => { expect(validateDelegationRequest({ delegationId: "h", delegations: [s] }).ok).toBe(false); });
 });

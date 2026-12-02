@@ -1,4 +1,5 @@
 ## 2026-12-02
+- test(shared): 修审查第 1 轮两处——补宽松归一化用例（仅 agent/task → 归一 null/null/0/[]、空数组不 ok）与 index.ts 桶导出 delegations，单文件 14 pass、全包 213 pass、typecheck 干净
 - feat(shared): @ 智能体直达委派第一步——新增 DelegationSpec/HostDelegationDetails/HostDelegationCustomMessage 类型与 HOST_DELEGATION_* 常量（types.ts），新建 delegations.ts 提供 validateDelegationRequest（缺省字段宽松：model/thinking→null、attachRounds→0、attachments→[]）、truncateLine 与委派用户/结果消息文本构造，bun:test 12 例全绿（全包 211 pass）
 - test(kernel): knowledge-watcher 两个取消类用例补「等挂载基线就绪」——真根因不是窗口不够而是竞态：watchKb 挂载时异步拍首轮快照当基线，高负载下基线扫描晚于 writeMd，变更被吞进基线后轮询再也看不到差异、fs.watch 同时错过即再无触发源（实测打包 gate 下 20s 窗口也等不到、单跑 227ms 过）；按同文件基线类用例的既有做法在写入前 sleep(300)，两个用例均恢复绿灯（15 pass）
 - chore(release): 0.10.21 发版——随包收入模型选择面板 label 可辨识性修复（08aa2c1b）；发布说明按实际改动写（修复 1）；mac zip 208847743 / win exe 188163808

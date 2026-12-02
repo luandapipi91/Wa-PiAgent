@@ -15,3 +15,4 @@ export * from "./runtime-check";
 export * from "./bun-download";
 export * from "./task-file";
 export * from "./kernel-errors";
+export * from "./delegations";
