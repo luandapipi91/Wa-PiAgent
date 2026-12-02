@@ -162,6 +162,13 @@ test("prompt 携带 delegations：空闲时 _sendPromptNow 收到 host 参数，
 test("prompt 携带 delegations 且 busy：进 followUpList 的条目保留 delegationId/delegations", async () => {
 	const { session, am, fake } = await setup();
 	expect(fake).toBeTruthy();
+	// 窥探 _sendPromptNow 第 6 参（host）：覆盖 busy → settle 触发 drain 的透传链路
+	const calls: unknown[][] = [];
+	const original = (am as any)._sendPromptNow.bind(am);
+	(am as any)._sendPromptNow = async (...args: unknown[]) => {
+		calls.push(args);
+		return original(...args);
+	};
 	fake!.autoSettle = false; // 不 settle → 保持 busy，第二条消息走排队
 	await am.prompt(session.id, "占用中的第一条", { model: MODEL });
 	await am.prompt(session.id, "已委派：Explore", {
@@ -180,10 +187,27 @@ test("prompt 携带 delegations 且 busy：进 followUpList 的条目保留 dele
 	);
 	expect(entry?.delegationId).toBe("host_2");
 	expect(entry?.delegations?.[0].agent).toBe("Explore");
+
+	// settle 触发 drain：排队条目读回，第 6 参收到 host（委派批次随 drain 透传）
+	fake!.emit({ type: "agent_settled" });
+	await until(() => fake!.prompted.includes("已委派：Explore"));
+	const drainCall = calls.find((c) => c[2] === "已委派：Explore")!;
+	expect(drainCall[5]).toEqual({ delegationId: "host_2", delegations: EXPLORE });
+	// 投递成功（RPC resolve 后 ack），WAL 清空
+	await until(async () => (await listAll(session.id)).length === 0);
 });
 
 test("handle 缺失走 WAL：入队条目含 delegations（冷启动排队不丢卡片）", async () => {
 	const { project, session, am, fakes } = await setup({ startDelayMs: 80 });
+	// 窥探 _sendPromptNow 第 6 参（host）：覆盖进程 ready 后 pending 重投的透传链路。
+	// handle 缺失分支本身不调 _sendPromptNow，先装不产生多余记录；
+	// 冷启动仍在 startDelayMs 窗口内，spy 能捕获到后续 drain。
+	const calls: unknown[][] = [];
+	const original = (am as any)._sendPromptNow.bind(am);
+	(am as any)._sendPromptNow = async (...args: unknown[]) => {
+		calls.push(args);
+		return original(...args);
+	};
 	await am.prompt(session.id, "已委派：Explore", {
 		model: MODEL,
 		delegationId: "host_3",
@@ -194,10 +218,16 @@ test("handle 缺失走 WAL：入队条目含 delegations（冷启动排队不丢
 	expect(all[0].delegationId).toBe("host_3");
 	expect(all[0].delegations?.[0].agent).toBe("Explore");
 
-	// 进程 ready 后 drain 重投：委派批次随条目读回，消息正常送达（任务 4 只透传）
+	// 进程 ready 后 drain 重投：委派批次随条目读回，第 6 参收到 host（任务 4 只透传）
 	await am.ensureStarted(project.id, "dev", session.id);
 	const fake = fakes[0]!;
 	await until(() => fake.prompted.includes("已委派：Explore"));
+	const redelivery = calls.find((c) => c[2] === "已委派：Explore")!;
+	expect(redelivery[5]).toEqual({
+		delegationId: "host_3",
+		delegations: EXPLORE,
+	});
+	// 投递成功（RPC resolve 后 ack），WAL 清空
 	await until(async () => (await listAll(session.id)).length === 0);
 });
 
