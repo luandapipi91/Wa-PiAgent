@@ -472,6 +472,11 @@ export interface WSServerOpts {
 	kbScanFolder?: typeof scanFolder;
 	/** IM 渠道机器人管理器（Task 8 注入真实实例；测试/未启用时为 null，相关 case 走降级路径） */
 	channelManager: import("./channel-manager").ChannelManager | null;
+	/**
+	 * 后台任务管理器（任务 3 起透传，任务 5 在 WS 命令层消费：background_start/status/cancel）。
+	 * 本任务只在 opts 上声明，WSServer 实现不读它。
+	 */
+	backgroundTasks?: import("./background-tasks").BackgroundTaskManager;
 	dataDir?: string;
 	/** provider-extension.ts 输出目录（测试注入临时目录，避免覆盖真实 GENERATED_DIR） */
 	generatedDir?: string;

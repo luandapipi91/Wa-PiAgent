@@ -4,6 +4,8 @@ import { createCascadingProjectStore } from "./subagent-cascade-store";
 import { ProviderStore } from "./provider-store";
 import { syncCompactionOverrides } from "./compaction-overrides";
 import { AgentManager, IDLE_REAP_THRESHOLD_MS } from "./agent-manager";
+import { BackgroundTaskManager } from "./background-tasks";
+import { createBackgroundTaskDeliverer, deliverIfResult } from "./background-task-deliver";
 import { WSServer } from "./ws-server";
 import { SkillManager } from "./skill-manager";
 import { ExtensionManager } from "./extension-manager";
@@ -106,7 +108,12 @@ async function ensureWebSearchConfig(waPiDir: string): Promise<void> {
 export async function startKernel(opts?: {
 	staticDir?: string;
 	port?: number;
-}): Promise<{ port: number; stop: () => Promise<void> }> {
+}): Promise<{
+	port: number;
+	stop: () => Promise<void>;
+	/** 后台任务管理器（集成测试与后续 WS 命令接线用） */
+	backgroundTasks: BackgroundTaskManager;
+}> {
 	// 强制校验 Bun ≥ 1.4.0：版本不满足立即退出，避免定时任务按 UTC 静默错 8 小时。
 	// 三条启动链（dev:kernel / dev:desktop / 打包 sidecar）都汇聚到 startKernel，
 	// 这里作为最终守卫；dev.ts 另有快速失败提示。打包 sidecar 固定 1.4.0 理论不触发。
@@ -383,6 +390,11 @@ export async function startKernel(opts?: {
 	// 用占位 agentManager 先建 server（解决循环依赖：onEvent 要用 server.broadcast）
 	// broadcast 在 ws-server.ts 已改为 public，AgentManager.onEvent 可直接调
 	let broadcast: (e: WSServerEvent) => void = () => {};
+	// 后台任务管理器：只依赖 broadcast（闭包惰性解析），先建好随 server 注入（类型）；
+	// deliverer/onSettled 依赖 agentManager，在其创建之后接线（见下方）。
+	const backgroundTasks = new BackgroundTaskManager({
+		broadcast: (e) => broadcast(e),
+	});
 	const server = new WSServer({
 		configStore,
 		projectStore,
@@ -393,6 +405,7 @@ export async function startKernel(opts?: {
 		dataDir: WA_PI_DIR,
 		agentManager: null as any, // 占位，下面赋值
 		channelManager: null, // Task 8 注入真实 ChannelManager 实例
+		backgroundTasks, // 任务 5 在 WS 命令层消费；本任务只透传
 		port: opts?.port ?? WS_PORT,
 		...(opts?.staticDir ? { staticDir: opts.staticDir } : {}),
 	});
@@ -509,6 +522,37 @@ export async function startKernel(opts?: {
 	});
 	// 回填真实 agentManager（绕开 TS 的「构造时已确定」语义；opts 为 private 故用 any 桥接）
 	(server as any).opts.agentManager = agentManager;
+
+	// 后台任务终态回写：任务 settle 后把结果投回发起会话（deliverer 三分支：存活 steer /
+	// 进程回收 ensureStarted+steer / 软删或不存在 skip）；onWriteBack 接 updateWriteBack
+	//（落盘+广播），每次 writeBack 状态迁移都持久化——重启对账靠盘上 pending 识别中断。
+	// onSettled 收到的是尚未带 writeBack 的终态记录；cancelled/interrupted 由
+	// deliverIfResult 过滤不投递。广播与 updateWriteBack 的重复无妨（前端 upsert 幂等）。
+	const deliverBackgroundTask = deliverIfResult(
+		createBackgroundTaskDeliverer({
+			agentManager,
+			// SessionEntity.deletedAt 是 epoch ms（number），投递器接口钉的是 string：只作存在性判断，
+			// 这里做一次投影映射，两套类型互不污染
+			loadSessions: async () =>
+				(await projectStore.load()).sessions.map((s) => ({
+					id: s.id,
+					projectId: s.projectId,
+					primaryAgent: s.primaryAgent,
+					...(s.deletedAt !== undefined
+						? { deletedAt: new Date(s.deletedAt).toISOString() }
+						: {}),
+				})),
+			onWriteBack: (id, wb) => backgroundTasks.updateWriteBack(id, wb),
+		}),
+	);
+	backgroundTasks.setOnSettled(async (task) => {
+		const updated = await deliverBackgroundTask(task);
+		broadcast({
+			type: "background-task:changed",
+			sessionId: task.sessionId,
+			task: updated,
+		});
+	});
 
 	// 知识库登记库：启动即打开（建表幂等），并把同一实例注入 server（routes/WS 复用——
 	// 删库回调 setOnKbDeleted 已在该实例上注册，另建实例会导致悬挂绑定清理不触发）。
@@ -900,6 +944,16 @@ export async function startKernel(opts?: {
 	} catch (err) {
 		console.warn("[kernel] 悬空执行状态对账失败（忽略，继续启动）:", err);
 	}
+	// 后台任务启动对账：running → interrupted、writeBack pending → failed；
+	// knownSessionIds 含软删未清的会话（它们的任务目录保留），硬删/不存在的目录被清。
+	// 同样只告警不拖垮启动。
+	try {
+		await backgroundTasks.reconcile({
+			knownSessionIds: (await projectStore.load()).sessions.map((s) => s.id),
+		});
+	} catch (err) {
+		console.warn("[kernel] 后台任务对账失败（忽略，继续启动）:", err);
+	}
 	await scheduler.start();
 	console.log("[kernel] 定时任务调度器已启动");
 
@@ -937,6 +991,10 @@ export async function startKernel(opts?: {
 			const archived = await projectStore.archiveStaleSessions(thresholdMs);
 			if (archived.length > 0) {
 				console.log(`[kernel] 自动归档了 ${archived.length} 个未活动会话到回收站`);
+				// 归档即软删：终止该会话仍在跑的后台任务（记录保留为 cancelled，session-delete）
+				for (const s of archived) {
+					await backgroundTasks.cancelSession(s.id, "session-delete");
+				}
 				await server.broadcastProjectsList();
 				// 归档即回收：同步清理 IM 映射（当前指针 + 历史归档），防止 IM 继续
 				// 往已回收会话里写消息 / IM 窗口继续展示已回收会话；下一条 IM 消息
@@ -951,7 +1009,17 @@ export async function startKernel(opts?: {
 			// 可选：自动清理过期回收站会话（物理删除）
 			if (settings.autoPurgeEnabled) {
 				const purgeBefore = Date.now() - settings.autoPurgeDays * DAY_MS;
+				// purge 前先读出将被物理删除的回收站会话，purge 后逐一清掉其后台任务记录目录
+				//（deletedAt 是 epoch ms，直接数值比较；purgeSession 遇运行中任务会拒删返回 false）
+				const toPurge = (await projectStore.load())
+					.sessions.filter(
+						(s) => s.deletedAt !== undefined && s.deletedAt < purgeBefore,
+					)
+					.map((s) => s.id);
 				const purged = await projectStore.purgeOldTrashSessions(purgeBefore);
+				for (const id of toPurge) {
+					await backgroundTasks.purgeSession(id);
+				}
 				if (purged > 0) {
 					console.log(`[kernel] 自动清理了 ${purged} 个过期回收站会话`);
 				}
@@ -978,8 +1046,10 @@ export async function startKernel(opts?: {
 		eventThrottle.dispose();
 		(server as any).kbWatchStopAll(); // 停止知识库文件监听 + 清运行登记表（fs.watch 句柄 + 轮询 interval）
 		scheduler.stopAll(); // 停止全部 cron 调度（避免退出期再触发新执行）
-		// 先断渠道长连接（避免关闭期收到新进站再触发 agent 调用），再回收 pi 子进程
+		// 先断渠道长连接（避免关闭期收到新进站再触发 agent 调用），再终止后台任务、回收 pi 子进程
 		await channelManager.stop().catch(() => {});
+		// 先终止全部后台任务（杀进程组、置 interrupted）再回收 pi 子进程，避免孤儿 shell
+		await backgroundTasks.cancelAll().catch(() => {});
 		await agentManager.disposeAll().catch(() => {});
 		// 关闭知识库登记库句柄（Windows：句柄挂着会让测试/重启时目录无法删除）
 		agentManager.disposeKnowledgeStore();
@@ -996,6 +1066,7 @@ export async function startKernel(opts?: {
 	// Windows 上句柄挂着会让测试/重启无法删除 WA_PI_DIR 目录（EBUSY）
 	return {
 		port: server.actualPort,
+		backgroundTasks,
 		stop: async () => {
 			stopProxyWatch();
 			(server as any).kbWatchStopAll(); // Windows：fs.watch 句柄挂着会锁目录（与登记库句柄同理）
