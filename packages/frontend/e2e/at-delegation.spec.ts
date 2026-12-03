@@ -90,6 +90,28 @@ function sseReply(res: ServerResponse, text: string): void {
 	res.end("data: [DONE]\n\n");
 }
 
+/** 非流式回复（openai-completions 完整 JSON，同一文本）：裁定 1 要求假服务双形态。
+ *  当前 pi-ai 固定 stream:true 不会走这里，分支避免对上游实现细节的隐性耦合 */
+function jsonReply(res: ServerResponse, text: string): void {
+	res.writeHead(200, { "content-type": "application/json" });
+	res.end(
+		JSON.stringify({
+			id: "chatcmpl-at-del",
+			object: "chat.completion",
+			created: 1,
+			model: "direct-model",
+			choices: [
+				{
+					index: 0,
+					message: { role: "assistant", content: text },
+					finish_reason: "stop",
+				},
+			],
+			usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+		}),
+	);
+}
+
 /** 进入已建会话：点项目 → 点会话，等会话视图出现（reload 后同样适用，幂等） */
 async function openSession(
 	page: import("@playwright/test").Page,
@@ -132,12 +154,17 @@ test.describe.serial("@ 智能体直达委派", () => {
 				llmRequests.push({ raw, body });
 				const main = isMainRequest(body);
 				const replyText = main ? "DIRECT-OK" : "SEED-REPLY";
+			// 按 stream 字段选形态：false → 完整 JSON，缺省/true → SSE
+			const respond = () =>
+				body?.stream === false
+					? jsonReply(res, replyText)
+					: sseReply(res, replyText);
 				// 用例③：任务标记请求挂起（拉大「执行中点停止」窗口）。
 				// 延迟后 socket 可能已被中止的子代理关闭：写失败静默（clientError 兕底）。
 				if (!main && raw.includes(STOP_TASK_MARK) && holdMs > 0) {
 					setTimeout(() => {
 						try {
-							sseReply(res, replyText);
+							respond();
 						} catch {
 							/* 连接已断 */
 						}
@@ -149,14 +176,14 @@ test.describe.serial("@ 智能体直达委派", () => {
 				if (main && holdMainMs > 0) {
 					setTimeout(() => {
 						try {
-							sseReply(res, replyText);
+							respond();
 						} catch {
 							/* 连接已断 */
 						}
 					}, holdMainMs);
 					return;
 				}
-				sseReply(res, replyText);
+				respond();
 			});
 		});
 		// 用户点停止 → 级联中止子代理 → 本服务侧连接被杀：忽略客户端连接错误
