@@ -275,10 +275,11 @@ export function App() {
 						// 委派卡片行（user + custom 两行），并把卡片草稿还回输入框——
 						// 用户可直接修正后重发；错误消息照常 append（红色提示）
 						if (e.code === "session.delegationsInvalid") {
+							// 按错误携带的 delegationId 精确匹配凭据：过期批次/并发覆盖时不误还旧卡片
 							const drafts =
 								useSessionStore
 									.getState()
-									.rollbackHostDelegation(sid);
+									.rollbackHostDelegation(sid, e.delegationId);
 							if (drafts && drafts.length > 0)
 								useComposerPrefsStore
 									.getState()

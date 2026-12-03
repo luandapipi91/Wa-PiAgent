@@ -394,6 +394,12 @@ export function NewSessionPane({
 		// 永久残留（localStorage/IDB 持久化），下次进新建页复用同一 id，消息全落进同一会话。
 		// 这里主动清除；挂载同步 effect 会按需重新生成全新草稿 id。
 		useComposerPrefsStore.getState().clearNewSessionId(newSessionKey);
+		// 新建会话不走 optimisticSend（用户消息由 echo_user 回传）：仅补写回滚凭据，
+		// 校验失败时卡片才能还回输入框（记 finalId——error 事件路由的就是它）
+		if (host)
+			useSessionStore
+				.getState()
+				.recordHostDelegationEcho(finalId, host.delegationId, delegations);
 		void api
 			.post(
 				`/api/agents/${encodeURIComponent(projectId)}/${encodeURIComponent(finalId)}/prompt`,

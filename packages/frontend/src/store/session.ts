@@ -178,8 +178,20 @@ interface SessionState {
 	echoUser: (sessionId: string, text: string, agentName: AgentName) => void;
 	/** 校验失败回滚（session.delegationsInvalid）：删除该会话末尾匹配 delegationId 的
 	 *  乐观委派卡片行与紧邻的乐观 user 行（已被 SDK 回声替换的 user 行保留），
-	 *  返回卡片草稿供还回输入框并清除记录；无记录时返回 null。 */
-	rollbackHostDelegation: (sessionId: string) => DelegationDraft[] | null;
+	 *  返回卡片草稿供还回输入框并清除记录；无记录时返回 null。
+	 *  expectedDelegationId 传入（kernel 广播错误时携带）且与记录凭据不等 → 返回 null
+	 *  不动消息行：凭据每会话单条，防过期批次（排队后校验失败）误还旧卡片。 */
+	rollbackHostDelegation: (
+		sessionId: string,
+		expectedDelegationId?: string,
+	) => DelegationDraft[] | null;
+	/** 仅补写回滚凭据（不追加乐观消息行）：NewSessionPane 不走 optimisticSend、
+	 *  运行中排队分支也不落 optimistic 行，发送前记录凭据供校验失败还卡片。 */
+	recordHostDelegationEcho: (
+		sessionId: string,
+		delegationId: string,
+		drafts: DelegationDraft[],
+	) => void;
 	/** 删除会话：从所有 per-session Record 中清除指定会话的数据（消息历史、
 	 *  流式占位、状态、token 统计、子代理进度等），释放内存。调用点：删除会话时。 */
 	removeSession: (sessionId: string) => void;
@@ -944,10 +956,14 @@ export const useSessionStore = create<SessionState>((set) => {
 			useSessionStore.getState().optimisticSend(sessionId, text, agentName);
 		},
 
-		rollbackHostDelegation: (sessionId): DelegationDraft[] | null => {
+		rollbackHostDelegation: (sessionId, expectedDelegationId): DelegationDraft[] | null => {
 			const rec: { delegationId: string; drafts: DelegationDraft[] } | undefined =
 				useSessionStore.getState().hostEchoBySession[sessionId];
 			if (!rec) return null;
+			// 凭据不匹配 → 本轮校验失败针对的是另一批次（旧凭据残留/并发覆盖）：
+			// 不动消息行也不清记录，返回 null（卡片由其所属批次自行处理）
+			if (expectedDelegationId !== undefined && expectedDelegationId !== rec.delegationId)
+				return null;
 			const s = useSessionStore.getState();
 			const list = s.messagesBySession[sessionId] ?? [];
 			const next = [...list];
@@ -976,6 +992,16 @@ export const useSessionStore = create<SessionState>((set) => {
 				hostEchoBySession,
 			});
 			return rec.drafts;
+		},
+
+		recordHostDelegationEcho: (sessionId, delegationId, drafts) => {
+			// 只记录凭据不追加消息行：NewSessionPane / 运行中排队路径的校验失败回滚依据
+			useSessionStore.setState((s) => ({
+				hostEchoBySession: {
+					...s.hostEchoBySession,
+					[sessionId]: { delegationId, drafts },
+				},
+			}));
 		},
 
 		truncate: (sessionId, fromIndex) =>

@@ -1567,6 +1567,8 @@ export interface ErrorEvent {
 	code?: string;
 	params?: Record<string, string | number>;
 	detail?: string;
+	/** 委派批次校验失败（session.delegationsInvalid）时携带：前端回滚凭据按它精确匹配（过期批次不误还卡片） */
+	delegationId?: string;
 	agentName?: AgentName;
 	sessionId?: string; // 真正出错的会话；前端据此精确路由，缺省回落 currentSessionId
 	status?: number; // REST 适配层（callApi）映射的 HTTP 状态码提示，缺省 400；如 Bot ID 冲突 → 409

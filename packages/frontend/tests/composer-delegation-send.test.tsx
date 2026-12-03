@@ -31,9 +31,40 @@ import { expandTokens } from "../src/quick-invoke/tokens";
 
 const sent: { path: string; body?: any }[] = [];
 
+// App mount 的 projects load 会用响应覆盖本地 projects/sessions：
+// 一体化渲染用例把预置数据放进 holder，mock 的 /api/projects 据此返回
+const projectsFixture: { projects?: unknown[]; sessions?: unknown[] } = {};
+const providersFixture: unknown[] = [];
+
 mock.module("../src/api-client", () => ({
 	api: {
-		get: () => Promise.resolve({}),
+		// App 一体化渲染（SessionView/新建页）时各 store mount load 会把响应字段整块写入：
+		// 按路径返回安全空结构，避免 {} 把 skills/providers 等数组字段覆盖成 undefined 渲染崩溃
+		get: (path: string) =>
+			Promise.resolve(
+				path.includes("/messages")
+					? { messages: [] }
+					: path.includes("/api/providers")
+						? { providers: providersFixture }
+						: path.includes("/api/projects")
+						? {
+								projects: projectsFixture.projects ?? [],
+								sessions: projectsFixture.sessions ?? [],
+							}
+					: {
+							skills: [],
+							allSkills: [],
+							dirs: [],
+							disabledSkills: [],
+							builtinDir: "",
+							providers: [],
+							extensions: [],
+							subagents: [],
+							commands: [],
+							list: [],
+							agents: [],
+						},
+			),
 		post: (path: string, body?: any) => {
 			sent.push({ path, body });
 			return Promise.resolve({});
@@ -130,8 +161,23 @@ const agentCfg = (displayName: string, askTo: string[] = []): AgentConfig => ({
 	partners: { askTo },
 });
 
+function pushProvidersFixture() {
+	providersFixture.push({
+		id: "prov-openai",
+		name: "openai",
+		api: "openai-completions",
+		baseUrl: "",
+		apiKey: "",
+		models: [{ id: "gpt-4o", contextWindow: 128000, maxTokens: 4096 }],
+	});
+}
+
 beforeEach(() => {
 	sent.length = 0;
+	delete projectsFixture.projects;
+	delete projectsFixture.sessions;
+	providersFixture.length = 0;
+	pushProvidersFixture();
 	disconnectEvents();
 	composerDbDefaults.model = null;
 	for (const k of Object.keys(composerDbSessions)) delete composerDbSessions[k];
@@ -526,4 +572,145 @@ test("校验失败回滚：error(session.delegationsInvalid) → 乐观卡片行
 	expect(s.hostEchoBySession["s1"]).toBeUndefined();
 	// 卡片草稿还回输入框（可直接修正后重发）
 	expect(useComposerPrefsStore.getState().bySession["s1"]?.delegations).toEqual([d]);
+});
+
+test("排队分支补写凭据：运行中带卡片发送 → error(带 delegationId) → 卡片回到 prefs 且无乐观卡片行", async () => {
+	const d = makeDraft();
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		delegations: [d],
+	};
+	// App 一体化渲染：projects 带 s1 + currentSessionId=s1 → SessionView 内含真实 Composer，
+	// error 事件监听也随之注册（/messages mock 返回空历史，SessionView 不崩）
+	projectsFixture.projects = [{ id: "p1", name: "p1", cwd: "/proj/p1", createdAt: 0 }];
+	projectsFixture.sessions = [{ id: "s1", projectId: "p1", primaryAgent: "dev", title: "t", createdAt: 0, lastActivity: 0, piSessionFile: "" }];
+	useProjectsStore.setState({
+		projects: [{ id: "p1", name: "p1", cwd: "/proj/p1", createdAt: 0 }],
+		sessions: [{ id: "s1", projectId: "p1", primaryAgent: "dev", title: "t", createdAt: 0, lastActivity: 0, piSessionFile: "" }],
+		currentProjectId: "p1",
+		currentSessionId: "s1",
+	});
+	await act(async () => {
+		render(<App />);
+		await new Promise((r) => setTimeout(r, 0));
+	});
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	// 会话置运行中（SessionView 的 isRunning = status thinking → Composer 走排队路径）
+	act(() => {
+		useSessionStore.setState({ statusBySession: { s1: "thinking" } });
+	});
+	// 排空 mount 期的异步加载（两次 loadSession 链全部完成）：
+	// 否则飞行中的 loadSession 会把 composerDbSessions 预置值合并回 bySession，覆盖发送前的清空
+	await act(async () => {
+		await new Promise((r) => setTimeout(r, 80));
+	});
+	const textbox = screen
+		.getByTestId("composer-input")
+		.querySelector('[role="textbox"]') as HTMLElement;
+	fireEvent.keyDown(textbox, { key: "Enter", ctrlKey: true });
+	await waitFor(() => expect(lastPromptBody()).toBeTruthy());
+	// 排队路径不追加乐观消息行（凭据仅记录）；发送后 prefs 已清空
+	expect(useSessionStore.getState().messagesBySession["s1"] ?? []).toEqual([]);
+	expect(useComposerPrefsStore.getState().bySession["s1"]?.delegations).toEqual([]);
+	const delegationId = lastPromptBody()!.delegationId as string;
+	// kernel 校验失败广播（带 delegationId）
+	act(() => {
+		emitEventForTesting({
+			type: "error",
+			code: "session.delegationsInvalid",
+			message: "delegations invalid",
+			delegationId,
+			sessionId: "s1",
+			agentName: "dev",
+		} as any);
+	});
+	// 卡片还回输入框（凭据记录被消费）
+	expect(useComposerPrefsStore.getState().bySession["s1"]?.delegations).toEqual([d]);
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toBeUndefined();
+});
+
+test("NewSessionPane 补写凭据：仅卡片发送 → error(带 delegationId) → 卡片回到新会话 prefs", async () => {
+	composerDbNewSessionIds["p1"] = "draft-s1";
+	const d = makeDraft();
+	composerDbSessions["draft-s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		delegations: [d],
+	};
+	// App 一体化渲染：无会话 → 新建页（NewSessionPane），error 事件监听随之注册
+	projectsFixture.projects = [{ id: "p1", name: "p1", cwd: "/proj/p1", createdAt: 0 }];
+	useProjectsStore.setState({
+		projects: [{ id: "p1", name: "p1", cwd: "/proj/p1", createdAt: 0 }],
+		sessions: [],
+		currentProjectId: "p1",
+		currentSessionId: null,
+	});
+	useSessionStore.getState().clear();
+	await act(async () => {
+		render(<App />);
+		await new Promise((r) => setTimeout(r, 0));
+	});
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["draft-s1"]?.delegations
+				?.length,
+		).toBe(1),
+	);
+	// 排空 mount 期的异步加载（同排队用例：避免飞行中 loadSession 合并回预置值）
+	await act(async () => {
+		await new Promise((r) => setTimeout(r, 80));
+	});
+	fireEvent.click(screen.getByTestId("composer-send"));
+	await waitFor(() => expect(lastPromptBody()).toBeTruthy());
+	// 实际发送的会话 id（凭据按它记录，error 事件也路由到它）
+	const promptPath = sent.filter((s) => s.path.includes("/prompt")).at(-1)!.path;
+	const sid = decodeURIComponent(promptPath.split("/api/agents/p1/")[1]!.split("/")[0]!);
+	const delegationId = lastPromptBody()!.delegationId as string;
+	// 「发送后草稿清空」的中间态不做时序敏感断言：App 一体化渲染下 mount 期的
+	// loadSession 链可能晚于点击完成并把 composerDbSessions 预置值合并回来
+	//（真实 IDB 无此现象：写入先落盘，后续 load 读到的就是清空后的值）。
+	// 行为契约以回滚后的最终态为准（见下方断言）。
+	act(() => {
+		emitEventForTesting({
+			type: "error",
+			code: "session.delegationsInvalid",
+			message: "delegations invalid",
+			delegationId,
+			sessionId: sid,
+			agentName: "dev",
+		} as any);
+	});
+	// 卡片回到新会话的 prefs（可直接修正后重发）
+	expect(useComposerPrefsStore.getState().bySession[sid]?.delegations).toEqual([d]);
+	expect(useSessionStore.getState().hostEchoBySession[sid]).toBeUndefined();
+});
+
+test("rollbackHostDelegation：expectedDelegationId 与凭据不等 → 返回 null 且不动消息行不清记录", () => {
+	const d = makeDraft();
+	act(() => {
+		useSessionStore.getState().optimisticSend("s1", "已委派：探索子智能体", "dev", undefined, {
+			delegationId: "host_A",
+			delegations: [expectedSpec(d)],
+			drafts: [d],
+		});
+	});
+	// 传入不匹配的 delegationId：不删行、不清记录
+	expect(
+		useSessionStore.getState().rollbackHostDelegation("s1", "host_B"),
+	).toBeNull();
+	expect(useSessionStore.getState().messagesBySession["s1"]!.length).toBe(2);
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toEqual({
+		delegationId: "host_A",
+		drafts: [d],
+	});
+	// 匹配（或未传）→ 正常回滚
+	expect(
+		useSessionStore.getState().rollbackHostDelegation("s1", "host_A"),
+	).toEqual([d]);
+	expect(useSessionStore.getState().messagesBySession["s1"]).toEqual([]);
 });

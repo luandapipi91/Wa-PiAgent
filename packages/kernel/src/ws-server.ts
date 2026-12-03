@@ -1972,13 +1972,15 @@ export class WSServer {
 				// 此时 isStreaming=false 误走直发而非 followUp 入队，与 steer:promote 配合导致
 				// 消息重复发送（session s-e34af47e 日志确证）。错误走 catch 广播。
 				if (promptReady) {
-					// @ 委派批次错误广播（本地辅助：校验与归一两处复用同一广播形状）
-					const broadcastDelegationInvalid = (detail: string) => {
+					// @ 委派批次错误广播（本地辅助：校验与归一两处复用同一广播形状）。
+					// delegationId 随错误下发：前端回滚凭据按它精确匹配，过期批次不误还卡片
+					const broadcastDelegationInvalid = (detail: string, delegationId?: string) => {
 						this.broadcast({
 							type: "error",
 							message: "委派参数无效",
 							code: "session.delegationsInvalid",
 							detail,
+							delegationId,
 							agentName: event.agentName,
 							sessionId: event.sessionId,
 						});
@@ -1993,7 +1995,7 @@ export class WSServer {
 							event.delegations,
 						);
 					if (delegationErr !== null) {
-						broadcastDelegationInvalid(delegationErr);
+						broadcastDelegationInvalid(delegationErr, event.delegationId);
 						return;
 					}
 					// 名单已过：宽松归一（缺省字段补默认值）后透传给 prompt
@@ -2003,7 +2005,7 @@ export class WSServer {
 					});
 					if (!dv.ok) {
 						// 理论不可达（上方 validateHostDelegations 已含同一结构校验）：防御性兜底
-						broadcastDelegationInvalid(dv.error);
+						broadcastDelegationInvalid(dv.error, event.delegationId);
 						return;
 					}
 					this.opts.agentManager

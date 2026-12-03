@@ -205,6 +205,12 @@ export function Composer({
     // 空闲时：乐观 UI 立即显示用户消息 + AI loading，不等 SDK 回声。
     // 运行中：消息发给 kernel 入队（followUp），立即显示在顶部队列面板。
     if (isRunning) {
+      // 排队路径不落 optimistic 行（optimisticSend 不适用）：仅补写回滚凭据，
+      // 校验失败时卡片才能还回输入框（凭据按 delegationId 精确匹配）
+      if (host)
+        useSessionStore
+          .getState()
+          .recordHostDelegationEcho(sessionId, host.delegationId, delegations);
       // 乐观追加到排队列表，同时标记 optimisticEcho 防止 kernel 的 session:echo_user
       // 把 followUp 消息重复注入到会话列表（echo_user 会对每条 prompt 回传）
       useSessionStore.setState((s) => {
