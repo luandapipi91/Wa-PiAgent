@@ -16,6 +16,7 @@ test("渲染技能/路径 chip 与附件 chip（图片用缩略图，文件用�
 	render(
 		<TaskChips
 			task="看 #path:src/a.ts"
+			sessionId="s1"
 			attachments={[
 				{ kind: "image", name: "截图.png", path: "/up/1.png", size: 1 },
 				{ kind: "file", name: "报告.pdf", path: "/up/2.pdf", size: 1 },
@@ -68,6 +69,17 @@ test("无 sessionId 时文件 chip 不可点击（不触发 openFileOrPreview）
 	);
 	fireEvent.click(screen.getByText("报告.pdf"));
 	expect(openMock).not.toHaveBeenCalled();
+	cleanup();
+});
+
+test("无 sessionId 时图片 chip 不渲染 img（回退 image 图标），名称可见", () => {
+	// 无 src 的 img 跨浏览器不一致：Firefox 显示 alt 文本与名称重复、Chrome 渲染空盒；
+	// 与托盘 AttachmentChip 的条件渲染模式保持一致——只在有 sessionId（可出缩略图）时渲染 img
+	render(
+		<TaskChips task="" attachments={[{ kind: "image", name: "截图.png", path: "/up/1.png", size: 1 }]} />,
+	);
+	expect(screen.queryByAltText("截图.png")).toBeNull();
+	expect(screen.getByText("截图.png")).toBeTruthy();
 	cleanup();
 });
 

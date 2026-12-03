@@ -77,16 +77,14 @@ export function TaskChips({ task, attachments, className, sessionId }: Props) {
 						className={`chip chip-attachment${clickable ? " cursor-pointer" : ""}`}
 						onClick={clickable ? () => openAttachment(a) : undefined}
 					>
-						{a.kind === "image" ? (
-							// 缩略图 32px（托盘 56px 太大，chip 行内放不下）；
-							// 无 sessionId 时不设 src（不产生无效请求），alt 保留名称语义
+						{a.kind === "image" && sessionId ? (
+							// 缩略图 32px（托盘 56px 太大，chip 行内放不下）。只在有 sessionId
+							//（可出缩略图）时渲染 img：无 src 的 img 跨浏览器不一致（Firefox 显示
+							// alt 文本与名称重复、Chrome 渲染空盒），且与托盘 AttachmentChip 的
+							// 条件渲染模式不一致；无 sessionId 回退图标，名称文字仍在
 							<img
 								alt={a.name}
-								src={
-									sessionId
-										? pathToUploadUrl(resolveAbsolutePath(a.path, sessionId))
-										: undefined
-								}
+								src={pathToUploadUrl(resolveAbsolutePath(a.path, sessionId))}
 								className="w-8 h-8 object-cover rounded"
 							/>
 						) : (
