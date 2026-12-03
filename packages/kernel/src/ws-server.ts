@@ -1126,7 +1126,7 @@ export class WSServer {
 					if (!r.ok) return Response.json({ error: r.error }, { status: r.status });
 					return Response.json(r.result, { status: 200 });
 				}
-				// 桥接扩展在轮次间隙拉取后台任务暂存回写（定划消息通道的取数端点）
+				// 桥接扩展在轮次间隙拉取后台任务暂存回写（定制消息通道的取数端点）
 				if (url.pathname === "/bridge/background-results") {
 					if (req.method !== "POST")
 						return new Response("Method Not Allowed", { status: 405 });

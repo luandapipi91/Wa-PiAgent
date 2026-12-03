@@ -914,7 +914,7 @@ export default function (pi: ExtensionAPI) {
 			"wa-pi 内部命令：取走后台任务的暂存回写结果并注入模型（空闲会话由此起一轮）",
 		handler: async () => {
 			const message = await takeBackgroundResults();
-			// 空结果什么都不做：kernel 只在 hasHeldDeliveries 时才唤起，此处只是兕底
+			// 空结果什么都不做：kernel 只在 hasHeldDeliveries 时才唤起，此处只是兜底
 			if (!message) return;
 			pi.sendMessage(message, { deliverAs: "steer", triggerTurn: true });
 		},
