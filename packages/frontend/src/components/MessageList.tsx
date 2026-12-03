@@ -17,6 +17,7 @@ import { useCommandsStore } from "../store/commands";
 import {
 	resolveThinking,
 	useComposerPrefsStore,
+	type DelegationDraft,
 } from "../store/composer-prefs";
 import { useUiPrefsStore } from "../store/ui-prefs";
 import { api } from "../api-client";
@@ -294,11 +295,12 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 			if (!isModelAvailable(prefs?.model, useProvidersStore.getState().providers))
 				return;
 			// @ 委派重发（任务 14）：在 truncate 之前取该用户消息之后第一条
-			// wa-pi-delegation custom 行，透传其 delegations / toolCallId —— 内核会重新
+			// wa-pi-delegation custom 行，透传其 delegations 重发委派 —— 内核会重新
 			// 执行委派并落盘新的结果行。行缺 details（压缩/损坏）时保持 undefined，
 			// 退化为纯文本重发，不抛错。
 			let delegationId: string | undefined;
 			let delegations: DelegationSpec[] | undefined;
+			let drafts: DelegationDraft[] | undefined;
 			const msgs =
 				useSessionStore.getState().messagesBySession[sessionId] ?? EMPTY;
 			for (let i = srcIndex + 1; i < msgs.length; i++) {
@@ -307,9 +309,27 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 					dm?.role === "custom" &&
 					dm?.customType === HOST_DELEGATION_CUSTOM_TYPE
 				) {
-					if (dm.details?.toolCallId && Array.isArray(dm.details?.delegations)) {
-						delegationId = dm.details.toolCallId;
-						delegations = dm.details.delegations;
+					if (Array.isArray(dm.details?.delegations)) {
+						// as 断言：dm 是 any，Array.isArray 不产生收窄，局部常量显式定型供下方 map 使用
+						const specs = dm.details.delegations as DelegationSpec[];
+						delegations = specs;
+						// 重发必须生成新批次 delegationId（host_ 前缀，与首发 Composer 同源），
+						// 不复用历史 toolCallId：进度事件按 delegationId 键写入 progressByToolCall，
+						// 复用旧 id 会把新批次进度写到旧卡片上
+						delegationId = `host_${crypto.randomUUID()}`;
+						// 乐观 host 卡片行的回滚凭据需要卡片草稿（校验失败还回输入框）：
+						// 由 specs 还原（历史行只存规格，展示名还原不出 → agentLabel 用标识兑底；
+						// AttachmentDraft 与 AttachmentRef 同构，attachments 原样透传）
+						drafts = specs.map((x) => ({
+							id: crypto.randomUUID(),
+							agent: x.agent,
+							agentLabel: x.agent,
+							task: x.task,
+							model: x.model,
+							thinking: x.thinking,
+							attachRounds: x.attachRounds,
+							attachments: x.attachments,
+						}));
 					}
 					break;
 				}
@@ -343,8 +363,18 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 			if (payload && session) {
 				useSessionStore
 					.getState()
-					// 附件一并随重建的乐观消息保留：重试再失败时仍能带着附件重试
-					.optimisticSend(sessionId, text, session.primaryAgent, attachments);
+					// 附件一并随重建的乐观消息保留：重试再失败时仍能带着附件重试。
+					// 委派重发走乐观 host 卡片（与首发一致）：user 行后追加执行中卡片行，
+					// 并记录回滚凭据（delegationId/drafts），校验失败可整行回滚、卡片还回输入框
+					.optimisticSend(
+						sessionId,
+						text,
+						session.primaryAgent,
+						attachments,
+						delegationId && delegations && drafts
+							? { delegationId, delegations, drafts }
+							: undefined,
+					);
 				// 重发清除 transient degraded 标记（kernel 侧 prompt 也会清除 netDegraded）
 				useSessionStore.getState().clearNetStatus(sessionId);
 				void api.post(
@@ -1443,11 +1473,14 @@ export const MessageRow = memo(function MessageRow({
 		if (m.customType === "subagent-notification") return null;
 		// host 委派结果消息（kernel 落盘的权威行 / 任务 13 的乐观行）：适配为并行委派卡片，
 		// 在 rows 顺序中原位渲染（用户气泡之后、后续 assistant 之前），不走通用居中提示行。
-		// details 缺失（压缩/损坏）时回退通用居中提示行，保留文本可见性。
+		// details 不完整（压缩/损坏：缺 toolCallId/delegations/subagents 任一）时回退
+		// 通用居中提示行，保留文本可见性 —— subagents 缺失若放行会让
+		// HostDelegationCard 读 d.subagents.length 抛 TypeError 崩掉整列消息。
 		if (
 			m.customType === HOST_DELEGATION_CUSTOM_TYPE &&
 			m.details?.toolCallId &&
-			Array.isArray(m.details?.delegations)
+			Array.isArray(m.details?.delegations) &&
+			Array.isArray(m.details?.subagents)
 		) {
 			return <HostDelegationCard sessionId={sessionId} message={m} />;
 		}
