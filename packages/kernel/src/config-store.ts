@@ -11,6 +11,7 @@ import {
   PI_AGENTS_DIR,
   ALL_AGENT_NAMES,
   BUILTIN_MCP_NAME,
+  BACKGROUND_TOOL_NAMES,
 } from "@wa-pi/shared";
 import type { AgentConfig, AgentName } from "@wa-pi/shared";
 import {
@@ -179,6 +180,50 @@ export class ConfigStore {
       const updated: AgentConfig = {
         ...cfg,
         tools: [...cfg.tools, pattern],
+      };
+      await writeFile(p, stringifyAgentMd(updated), "utf8");
+      migrated.push(cfg.displayName);
+    }
+    return migrated;
+  }
+
+  /**
+   * 存量智能体回填后台任务工具（background_run/status/cancel）：只动「显式白名单」且白名单含 bash
+   * 的智能体——background_run 本质是跑 shell，被明确去掉 bash 的智能体不应借迁移拿回 shell 能力；
+   * tools 为空/缺省 = 默认全放行本就可用不动；已含 background_run 视为配过（幂等）。
+   * 解析失败的损坏文件跳过不崩（与 migrateAgentBrowserTools 同口径）。
+   * 返回本轮回填的 displayName 列表（供启动日志）。
+   */
+  async migrateAgentBackgroundTools(): Promise<string[]> {
+    const migrated: string[] = [];
+    let files: string[];
+    try {
+      files = await readdir(this.agentsDir);
+    } catch {
+      return migrated;
+    }
+    for (const f of files) {
+      if (!f.endsWith(".md")) continue;
+      const p = join(this.agentsDir, f);
+      let content: string;
+      try {
+        content = await readFile(p, "utf8");
+      } catch {
+        continue;
+      }
+      let cfg: AgentConfig;
+      try {
+        cfg = parseAgentMd(content);
+      } catch {
+        continue; // 损坏文件跳过
+      }
+      if (!cfg.displayName) continue;
+      if (!cfg.tools.length) continue; // 默认全放行，本就可用
+      if (!cfg.tools.includes("bash")) continue; // 没有 shell 能力的智能体不放开后台 shell
+      if (cfg.tools.includes("background_run")) continue; // 已配过，幂等跳过
+      const updated: AgentConfig = {
+        ...cfg,
+        tools: [...cfg.tools, ...BACKGROUND_TOOL_NAMES],
       };
       await writeFile(p, stringifyAgentMd(updated), "utf8");
       migrated.push(cfg.displayName);

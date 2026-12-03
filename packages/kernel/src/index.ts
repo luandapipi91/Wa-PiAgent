@@ -299,6 +299,13 @@ export async function startKernel(opts?: {
 			`[kernel] 已为 ${agentBrowserMigrated.length} 个存量智能体默认打开 agent-browser MCP`,
 		);
 	}
+	// 存量智能体回填后台任务工具：只给显式白名单里有 bash 的智能体（详见 ConfigStore.migrateAgentBackgroundTools）
+	const backgroundMigrated = await configStore.migrateAgentBackgroundTools();
+	if (backgroundMigrated.length > 0) {
+		console.log(
+			`[kernel] 已为 ${backgroundMigrated.length} 个存量智能体默认打开后台任务工具`,
+		);
+	}
 
 	const migrated = await migrateLegacySessions(projectStore);
 	if (migrated) console.log("[kernel] 已迁移老数据至默认项目");

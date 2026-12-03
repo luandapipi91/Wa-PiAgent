@@ -26,6 +26,7 @@ import type {
 	SubagentProgressEvent,
 	CodemodeLevel,
 } from "@wa-pi/shared";
+import { BACKGROUND_TOOL_NAMES } from "@wa-pi/shared";
 import {
 	WA_PI_DIR,
 	GENERATED_DIR,
@@ -1663,7 +1664,14 @@ export class AgentManager {
 		});
 		// 调用方强制排除（定时任务等无人值守会话排除 ask 类交互工具——无应答会挂起任务）：
 		// 黑名单并入；白名单模式下从白名单剔除（im_push_to 不可被剔除）
-		const forcedExclude = excludeTools ?? [];
+		// 按会话来源持久排除：IM 会话与定时任务会话不允许后台任务工具（IM 模式不开放；定时任务的
+		// 执行记录语义不覆盖后台任务，回写会在无人监控的会话里再起一轮）。按 source 判定而不只靠
+		// 启动参数——桌面端预热/重建进程时也保持排除。
+		const sourceExclude =
+			sessionEntity.source === "im" || sessionEntity.source === "scheduler"
+				? [...BACKGROUND_TOOL_NAMES]
+				: [];
+		const forcedExclude = [...(excludeTools ?? []), ...sourceExclude];
 		if (forcedExclude.length > 0) {
 			if (toolArgs.tools) {
 				toolArgs.tools = toolArgs.tools.filter((t) => !forcedExclude.includes(t));

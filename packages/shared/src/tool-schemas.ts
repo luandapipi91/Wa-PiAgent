@@ -508,3 +508,10 @@ export const BRIDGE_TOOL_NAMES = [
 ] as const;
 
 export type BridgeToolName = (typeof BRIDGE_TOOL_NAMES)[number];
+
+/** 后台任务三工具：按会话来源排除（IM / 定时任务不允许）与存量白名单回填时共用 */
+export const BACKGROUND_TOOL_NAMES = [
+  "background_run",
+  "background_status",
+  "background_cancel",
+] as const;

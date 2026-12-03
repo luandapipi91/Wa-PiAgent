@@ -3681,6 +3681,99 @@ test("ensureStarted 传入 excludeTools 时并入 --exclude-tools（定时任务
 	expect(excluded).toContain("ask_user_question");
 });
 
+// ===== 后台任务工具按会话来源排除（IM 与定时任务不允许） =====
+
+test("IM 会话（source=im）：白名单里的后台任务工具被剔除并进黑名单", async () => {
+	const configStore = {
+		getAgent: mock(async () => ({
+			displayName: "dev",
+			tools: ["read", "bash", "background_run", "background_status", "background_cancel"],
+		})),
+	} as any;
+	const { projectStore, project, am, fakes } = await setup({ configStore });
+	const imSession = await projectStore.createSession({
+		projectId: project.id,
+		primaryAgent: "dev",
+		title: "im",
+		source: "im",
+	});
+	await am.ensureStarted(project.id, "dev", imSession.id);
+	const args = fakes[0].opts.args ?? [];
+	const tools = argValues(args, "--tools").flatMap((v) => v.split(","));
+	expect(tools).toContain("read");
+	expect(tools).toContain("bash");
+	expect(tools).not.toContain("background_run");
+	expect(tools).not.toContain("background_status");
+	expect(tools).not.toContain("background_cancel");
+	const excluded = argValues(args, "--exclude-tools").flatMap((v) =>
+		v.split(","),
+	);
+	expect(excluded).toContain("background_run");
+	expect(excluded).toContain("background_cancel");
+});
+
+test("定时任务会话（source=scheduler）同样排除后台任务工具", async () => {
+	const configStore = {
+		getAgent: mock(async () => ({
+			displayName: "dev",
+			tools: ["read", "background_run"],
+		})),
+	} as any;
+	const { projectStore, project, am, fakes } = await setup({ configStore });
+	const schedSession = await projectStore.createSession({
+		projectId: project.id,
+		primaryAgent: "dev",
+		title: "sched",
+		source: "scheduler",
+	});
+	await am.ensureStarted(project.id, "dev", schedSession.id);
+	const args = fakes[0].opts.args ?? [];
+	const tools = argValues(args, "--tools").flatMap((v) => v.split(","));
+	expect(tools).toContain("read");
+	expect(tools).not.toContain("background_run");
+	const excluded = argValues(args, "--exclude-tools").flatMap((v) =>
+		v.split(","),
+	);
+	expect(excluded).toContain("background_run");
+});
+
+test("普通会话（无 source）：白名单里的后台任务工具保留", async () => {
+	const configStore = {
+		getAgent: mock(async () => ({
+			displayName: "dev",
+			tools: ["read", "bash", "background_run"],
+		})),
+	} as any;
+	const { project, session, am, fakes } = await setup({ configStore });
+	await am.ensureStarted(project.id, "dev", session.id);
+	const args = fakes[0].opts.args ?? [];
+	const tools = argValues(args, "--tools").flatMap((v) => v.split(","));
+	expect(tools).toContain("background_run");
+	const excluded = argValues(args, "--exclude-tools").flatMap((v) =>
+		v.split(","),
+	);
+	expect(excluded).not.toContain("background_run");
+});
+
+test("默认放行模式的 IM 会话：后台任务工具进黑名单", async () => {
+	const { projectStore, project, am, fakes } = await setup();
+	const imSession = await projectStore.createSession({
+		projectId: project.id,
+		primaryAgent: "dev",
+		title: "im2",
+		source: "im",
+	});
+	await am.ensureStarted(project.id, "dev", imSession.id);
+	const args = fakes[0].opts.args ?? [];
+	const tools = argValues(args, "--tools").flatMap((v) => v.split(","));
+	expect(tools).not.toContain("background_run");
+	const excluded = argValues(args, "--exclude-tools").flatMap((v) =>
+		v.split(","),
+	);
+	expect(excluded).toContain("background_run");
+	expect(excluded).toContain("background_cancel");
+});
+
 test("受限白名单 agent + excludeTools：白名单剔除该工具并进黑名单（无人值守强制排除）", async () => {
 	const configStore = {
 		getAgent: mock(async () => ({

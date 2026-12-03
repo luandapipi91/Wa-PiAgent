@@ -16,6 +16,7 @@ import {
 	type ChannelStatusInfo,
 	type ChannelType,
 	type WSServerEvent,
+	BACKGROUND_TOOL_NAMES,
 } from "@wa-pi/shared";
 import {
 	loadChannelMappings,
@@ -817,6 +818,9 @@ export class ChannelManager {
 					imChannelContext: channel.extraSystemPrompt
 						? expandSkillTokens(channel.extraSystemPrompt, skills)
 						: undefined,
+					// IM 模式不允许后台任务工具（旧会话无 source 标记时靠这条启动参数兜底；
+					// 有 source 标记的由 agent-manager 按会话来源持久排除）
+					excludeTools: [...BACKGROUND_TOOL_NAMES],
 				},
 			);
 

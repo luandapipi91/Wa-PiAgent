@@ -367,3 +367,57 @@ test("migrateAgentBrowserTools：损坏文件跳过不崩，其余照常迁移",
   expect(migrated).toEqual(["好的"]);
   rmSync(dir, { recursive: true, force: true });
 });
+
+// ===== 后台任务工具存量回填（只给白名单里有 bash 的智能体）=====
+
+test("migrateAgentBackgroundTools：白名单含 bash 且未配过 → 追加三个后台工具", async () => {
+  const dir = tempAgentsDir();
+  writeFileSync(
+    join(dir, "有bash.md"),
+    `---\ndisplayName: 有bash\navatar: "⚙️"\navatarColor: "x"\ndescription: d\nmodel: m\nthinking: high\ntools: [read, bash]\nskills: []\nmcpServers: []\npartners:\n  askTo: []\n---\nbody`,
+  );
+  const store = new ConfigStore(dir);
+  const migrated = await store.migrateAgentBackgroundTools();
+  expect(migrated).toEqual(["有bash"]);
+  const back = await store.getAgent("有bash");
+  expect(back?.tools).toEqual([
+    "read",
+    "bash",
+    "background_run",
+    "background_status",
+    "background_cancel",
+  ]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("migrateAgentBackgroundTools：白名单不含 bash → 不动（不给没有 shell 能力的智能体放开后台 shell）", async () => {
+  const dir = tempAgentsDir();
+  writeFileSync(
+    join(dir, "无bash.md"),
+    `---\ndisplayName: 无bash\navatar: "⚙️"\navatarColor: "x"\ndescription: d\nmodel: m\nthinking: high\ntools: [read, grep]\nskills: []\nmcpServers: []\npartners:\n  askTo: []\n---\nbody`,
+  );
+  const store = new ConfigStore(dir);
+  const migrated = await store.migrateAgentBackgroundTools();
+  expect(migrated).toEqual([]);
+  const back = await store.getAgent("无bash");
+  expect(back?.tools).toEqual(["read", "grep"]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("migrateAgentBackgroundTools：已含 background_run 幂等跳过；tools 为空不动", async () => {
+  const dir = tempAgentsDir();
+  writeFileSync(
+    join(dir, "已配.md"),
+    `---\ndisplayName: 已配\navatar: "⚙️"\navatarColor: "x"\ndescription: d\nmodel: m\nthinking: high\ntools: [bash, background_run]\nskills: []\nmcpServers: []\npartners:\n  askTo: []\n---\nbody`,
+  );
+  writeFileSync(
+    join(dir, "全放行.md"),
+    `---\ndisplayName: 全放行\navatar: "⚙️"\navatarColor: "x"\ndescription: d\nmodel: m\nthinking: high\ntools: []\nskills: []\nmcpServers: []\npartners:\n  askTo: []\n---\nbody`,
+  );
+  const store = new ConfigStore(dir);
+  const migrated = await store.migrateAgentBackgroundTools();
+  expect(migrated).toEqual([]);
+  expect((await store.getAgent("已配"))?.tools).toEqual(["bash", "background_run"]);
+  expect((await store.getAgent("全放行"))?.tools).toEqual([]);
+  rmSync(dir, { recursive: true, force: true });
+});

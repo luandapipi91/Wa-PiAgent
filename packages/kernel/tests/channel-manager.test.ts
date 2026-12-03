@@ -143,7 +143,13 @@ test("进站文本：建映射、建会话、ensureStarted 携带渠道提示词
 	expect(sessionsCreated).toHaveLength(1);
 	expect(sessionsCreated[0].projectId).toBe("__system__");
 	expect(ensured[0][0]).toBe("__system__");
-	expect(ensured[0][3]).toEqual({ imChannelContext: "渠道规则" });
+	expect(ensured[0][3]).toMatchObject({ imChannelContext: "渠道规则" });
+	// IM 模式不允许后台任务工具（旧会话无 source 标记时也靠这条启动参数兜底）
+	expect(ensured[0][3].excludeTools).toEqual([
+		"background_run",
+		"background_status",
+		"background_cancel",
+	]);
 	expect(prompted[0].opts.model).toBe("p/m"); // 渠道 model 优先
 	expect(broadcasted).toContain("session:created"); // 前端侧边栏增量感知新会话
 	expect(broadcasted).toContain("channel-conversations:changed");
