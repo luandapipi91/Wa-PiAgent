@@ -230,3 +230,13 @@ test("日志文件已被删除（outputFileExists=false）的终态行：无查�
 	expect(screen.getAllByTestId("bg-panel-delete")).toHaveLength(1);
 });
 
+test("列表区限高可滚动：容器 min-h-0 + overflow-y-auto，面板内容区有最大高度", () => {
+	inject(task("r1", { status: "running" }), task("r2", { status: "success" }));
+	renderPanel();
+	const list = screen.getByTestId("bg-panel-list");
+	expect(list.className).toContain("min-h-0");
+	expect(list.className).toContain("overflow-y-auto");
+	const dialog = screen.getByRole("dialog");
+	expect(dialog.className).toMatch(/max-h-\[/);
+});
+

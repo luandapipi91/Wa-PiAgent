@@ -170,7 +170,7 @@ export function BackgroundTasksPanel({ sessionId, onClose }: Props) {
 					role="dialog"
 					aria-modal="true"
 					aria-label={t("background.title")}
-					className="flex h-full flex-col"
+					className="flex h-full max-h-[60vh] flex-col"
 				>
 					{/* 标题栏：标题 + 清除已结束 + 关闭（拖拽把手） */}
 					<div
@@ -200,8 +200,8 @@ export function BackgroundTasksPanel({ sessionId, onClose }: Props) {
 							<Icon name="x" size={12} />
 						</button>
 					</div>
-					{/* 列表 / 空态 */}
-					<div className="flex-1 overflow-y-auto">
+					{/* 列表 / 空态：min-h-0 让它在 flex 列里能收缩，任务多时限高滚动而不是撑出屏幕 */}
+					<div className="flex-1 min-h-0 overflow-y-auto" data-testid="bg-panel-list">
 						{list.length === 0 ? (
 							<div
 								data-testid="bg-panel-empty"
