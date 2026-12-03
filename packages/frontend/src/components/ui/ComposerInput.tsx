@@ -39,6 +39,7 @@ import {
 	isModelAvailable,
 	resolveProviderSlug,
 	SUBAGENT_TYPES,
+	HOST_DELEGATION_MAX,
 } from "@wa-pi/shared";
 import { useTranslation } from "../../i18n/useTranslation";
 import { searchFilesStream, pathToUploadUrl } from "../../fs-client";
@@ -50,6 +51,8 @@ import {
 } from "../../store/skills";
 import { useCommandsStore } from "../../store/commands";
 import { useAgentsStore } from "../../store/agents";
+import type { DelegationDraft } from "../../store/composer-prefs";
+import { DelegationCard } from "../delegation/DelegationCard";
 import { MainAgentSelector } from "./MainAgentSelector";
 import { DelegateSelector } from "./DelegateSelector";
 import { AttachmentChip } from "./AttachmentChip";
@@ -115,6 +118,12 @@ interface Props {
 		model?: string | null;
 		thinking?: ThinkingLevel | null;
 	}) => void;
+	/** @ 智能体直达委派的卡片草稿（存在时输入框锁定 + 托盘渲染卡片）；缺省视为 [] */
+	delegations?: DelegationDraft[];
+	/** 委派卡片增删回调（删卡片时透传过滤后列表；持久化由调用方负责）；未传时删除静默 */
+	onDelegationsChange?: (next: DelegationDraft[]) => void;
+	/** 点卡片「编辑」回调（由 Composer 传入打开委派弹窗；托盘不自行改列表，任务 13 接线） */
+	onEditDelegation?: (draft: DelegationDraft) => void;
 }
 
 /** 未传 onDelegateChange 时的静默 fallback（保持 DelegateSelector onChange 必填契约） */
@@ -144,6 +153,9 @@ export function ComposerInput({
 	delegateModel,
 	delegateThinking,
 	onDelegateChange,
+	delegations,
+	onDelegationsChange,
+	onEditDelegation,
 }: Props) {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const textareaRef = useRef<HTMLDivElement | null>(null);
@@ -166,6 +178,15 @@ export function ComposerInput({
 	const [sendImOpen, setSendImOpen] = useState(false);
 	const uploading = att.pendingUploads > 0;
 	const { t } = useTranslation();
+
+	// === @ 智能体直达委派（任务 12）：锁定态 / 满额态 / 触发阻断提示 ===
+	const delegationList = delegations ?? [];
+	// 锁定：已有委派卡片 → 只能继续 @ 智能体，文本/附件输入一律拦截
+	const delegationLocked = delegationList.length > 0;
+	// 满额：达到 HOST_DELEGATION_MAX → @ 不再弹选择器
+	const delegationAtMax = delegationList.length >= HOST_DELEGATION_MAX;
+	// 锁定态下拖入/粘贴文件的冲突提示（渲染条件叠加 locked：删除卡片解锁后提示随之消失）
+	const [delegateAttachmentBlocked, setDelegateAttachmentBlocked] = useState(false);
 	// 图片序号（仅图片计数）：剪贴板图片都被命名为 image.png，展示层用「图片1/图片2」区分
 	const imageOrdinalList = useMemo(() => imageOrdinals(attachments), [attachments]);
 	// 标注保存后 revision 变化 → 缩略图换 URL，避开浏览器对同路径图片的缓存
@@ -210,11 +231,31 @@ export function ComposerInput({
 		void useContactsStore.getState().loadContacts();
 	}, []);
 
-	// 检测当前 text 的触发状态
+	// 检测当前 text 的触发状态。
+	// @ 智能体触发（委派直达规则，任务 12）仅当「整框只有 @查询词且无附件」时生效：
+	// - 附件存在同样算「有内容」（发附件的普通消息流程，不允许混入委派卡片）
+	// - 已有委派卡片且达到 HOST_DELEGATION_MAX 时 @ 不再弹选择器（显示 delegateMaxHint）
+	// 其余情况若末尾仍是 @查询词（前面有文字/附件），触发被阻断并显示 delegateBlockedHint
+	// （由下方 agentTriggerBlocked 派生；@ 被删掉或补上空格后提示自然消失）
 	const trigger: TriggerResult | null = useMemo(
-		() => detectTrigger(text),
-		[text],
+		() => {
+			const detected = detectTrigger(text);
+			if (detected?.type !== "agent") return detected;
+			if (delegationAtMax) return null;
+			if (/^@\S*$/.test(text) && attachments.length === 0) return detected;
+			return null;
+		},
+		[text, attachments.length, delegationAtMax],
 	);
+
+	// @ 触发被内容阻断：末尾是 @查询词但触发未生效（@ 前有文字，或有附件）。
+	// 满额态优先显示 delegateMaxHint（两者互斥，不叠双重提示）
+	const agentTriggerBlocked = useMemo(() => {
+		if (!/@\S*$/.test(text)) return false;
+		return trigger?.type !== "agent";
+	}, [text, trigger]);
+	// 满额态：@ 在末尾（正在尝试 @）→ 显示 delegateMaxHint，不弹选择器
+	const delegationMaxHintShown = delegationAtMax && /@\S*$/.test(text);
 
 	// 触发类型
 	const triggerType = trigger?.type ?? null;
@@ -515,6 +556,15 @@ export function ComposerInput({
 	// 内部已 preventDefault），跳过文本粘贴逻辑；富文本粘贴净化仍留在此处——
 	// 它要把 textToHtml 产物插到编辑器光标处，依赖组件内光标状态，无法搬进 hook。
 	const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+		// 委派锁定态（已有卡片）：粘贴一律拦截——含文件 → 阻止 + 附件冲突提示；
+		// 纯文本 → 仅阻止（锁定语义：卡片存在时只允许 @ 触发进入）
+		if (delegationLocked) {
+			e.preventDefault();
+			if (e.clipboardData.files.length > 0) {
+				setDelegateAttachmentBlocked(true);
+			}
+			return;
+		}
 		if (att.handlePaste(e)) return;
 		// 富文本粘贴净化：contenteditable 默认会把剪贴板 HTML（带网页样式）插入 DOM。
 		// 这里拦截，改为在光标处原生插入 textToHtml 渲染产物（token 立即 chip 化、源样式丢弃），
@@ -529,6 +579,35 @@ export function ComposerInput({
 		if (getData("text/html")) {
 			e.preventDefault();
 			document.execCommand("insertHTML", false, textToHtml(plainText));
+		}
+	};
+
+	// 委派锁定态（已有卡片）的键盘输入拦截：仅「空框输入 @」放行（弹选择器的唯一入口），
+	// 其余 insertText / 删除 / 换行等 beforeinput 一律 preventDefault，保证卡片存在时
+	// 输入框只能承载 @查询词（选中即清空，见 handleSelect 委派直达分支）。
+	// 走原生 Event（ComposerTextarea 原生监听 beforeinput），而非 React 合成事件
+	const handleBeforeInput = (e: Event) => {
+		if (!delegationLocked) return;
+		const native = e as InputEvent;
+		if (
+			native.inputType === "insertText" &&
+			native.data === "@" &&
+			text.length === 0
+		)
+			return;
+		e.preventDefault();
+	};
+
+	// 委派锁定态的拖放拦截：含文件 → 阻止 + 附件冲突提示（提示与粘贴共用）；
+	// 无文件拖放同样阻止（防止文本拖入破坏锁定态），但不弹提示
+	const handleDropLocked = (e: React.DragEvent<HTMLDivElement>) => {
+		if (!delegationLocked) {
+			att.handleDrop(e);
+			return;
+		}
+		e.preventDefault();
+		if ((e.dataTransfer?.files?.length ?? 0) > 0) {
+			setDelegateAttachmentBlocked(true);
 		}
 	};
 
@@ -628,6 +707,14 @@ export function ComposerInput({
 						detail: { text: `/${cmdName}` },
 					}),
 				);
+				return;
+			}
+			// @ 智能体 + 已传 onAgentMention：委派直达模式（任务 12）——
+			// 不插 @[id] token，清空输入框，回调上层（由 Composer 打开委派弹窗）；
+			// 未传时走下方原有路径（插入 token，普通 @提及流程不变）
+			if (triggerType === "agent" && onAgentMention) {
+				onAgentMention(item.id);
+				setText("");
 				return;
 			}
 			const token =
@@ -748,13 +835,19 @@ export function ComposerInput({
 		],
 	);
 
+	// 锁定占位覆盖（裁定 3）：有委派卡片时输入框提示改为「只能继续 @ 智能体」
+	const effectivePlaceholder = delegationLocked
+		? t("composer.delegateLockedPlaceholder", { count: delegationList.length })
+		: placeholder;
+
 	return (
 		<div
 			className="w-full max-w-[860px] mx-auto relative"
 			data-testid="composer-input"
-			// 拖放监听挂根容器而非圆角盒：手柄/菜单也在容器内，拖文件到这些区域同样触发上传
+			// 拖放监听挂根容器而非圆角盒：手柄/菜单也在容器内，拖文件到这些区域同样触发上传；
+			// 委派锁定态由 handleDropLocked 拦截（含文件 → 提示附件冲突）
 			onDragOver={(e) => e.preventDefault()}
-			onDrop={att.handleDrop}
+			onDrop={handleDropLocked}
 		>
 			{menuOpen && (
 				<QuickInvokeMenu
@@ -788,11 +881,34 @@ export function ComposerInput({
 					onTextChange={setText}
 					onKeyDown={handleKeyDown}
 					onPaste={handlePaste}
-					placeholder={placeholder}
+					onBeforeInput={handleBeforeInput}
+					placeholder={effectivePlaceholder}
 					disabled={disabled}
 					height={composerHeight}
 					rootElRef={textareaRef}
 				/>
+				{/* 委派卡片托盘（任务 12）：文字区下方、工具栏上方，垂直堆叠间距 6px。
+					onEdit 不改列表，只回调 onEditDelegation（由 Composer 打开弹窗，任务 13 接线）；
+					点 × 从列表移除（onDelegationsChange 未传时静默） */}
+				{delegationList.length > 0 && (
+					<div
+						className="flex flex-col gap-[6px] px-3 pb-2"
+						data-testid="delegation-tray"
+					>
+						{delegationList.map((d) => (
+							<DelegationCard
+								key={d.id}
+								draft={d}
+								onEdit={() => onEditDelegation?.(d)}
+								onRemove={() =>
+									onDelegationsChange?.(
+										delegationList.filter((x) => x.id !== d.id),
+									)
+								}
+							/>
+						))}
+					</div>
+				)}
 				<div className="flex items-center justify-between px-3 py-2 border-t border-hairline">
 					<div className="flex items-center gap-3">
 						<button
@@ -865,6 +981,28 @@ export function ComposerInput({
 			{att.uploadError && (
 				<div className="text-xs text-danger mt-2 px-1" data-testid="upload-error">
 					{att.uploadError}
+				</div>
+			)}
+			{/* 委派触发/锁定提示（互斥）：满额 max 优先于内容 blocked；锁定态附件冲突提示独立展示 */}
+			{delegationMaxHintShown && (
+				<div className="text-xs text-danger mt-2 px-1" data-testid="delegate-max-hint">
+					{t("composer.delegateMaxHint")}
+				</div>
+			)}
+			{!delegationMaxHintShown && agentTriggerBlocked && (
+				<div
+					className="text-xs text-danger mt-2 px-1"
+					data-testid="delegate-blocked-hint"
+				>
+					{t("composer.delegateBlockedHint")}
+				</div>
+			)}
+			{delegationLocked && delegateAttachmentBlocked && (
+				<div
+					className="text-xs text-danger mt-2 px-1"
+					data-testid="delegate-attachment-blocked-hint"
+				>
+					{t("composer.delegateAttachmentBlockedHint")}
 				</div>
 			)}
 			{attachments.length > 0 && (

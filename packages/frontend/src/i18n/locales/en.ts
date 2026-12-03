@@ -84,6 +84,14 @@ const en = {
 		getPathFailed: "Cannot get file path: {{name}}",
 		folderUnsupported: "Unsupported operation",
 		oversized: "Attachment exceeds {{max}}MB limit: {{names}}",
+		// @ agent direct delegation: trigger/lock hints and locked placeholder (task 12)
+		delegateBlockedHint:
+			"You can't @ an agent while the input has content: clear it to add delegation cards",
+		delegateLockedPlaceholder:
+			"{{count}} delegation cards added · run in parallel after send · only @ agent allowed",
+		delegateMaxHint: "Up to 5 delegations",
+		delegateAttachmentBlockedHint:
+			"Attachments can't be sent together with delegation cards",
 	},
 	sendIm: {
 		dialogTitle: "My contacts ({{count}})",
@@ -1595,7 +1603,7 @@ const en = {
 			"This task is already running. Wait for it to finish or cancel it first",
 		"scheduler.taskNotFound": "Task not found ({{taskId}})",
 	},
-	// @ agent direct delegation (task edit dialog)
+	// @ agent direct delegation (task edit dialog + card)
 	delegation: {
 		dialog: {
 			title: "Delegate to · {{agent}}",
@@ -1608,6 +1616,15 @@ const en = {
 			attachPreviewAssistant: "Assistant",
 			confirm: "Insert card",
 			cancel: "Cancel",
+		},
+		// Delegation card (style C, in the composer tray)
+		card: {
+			followMain: "Follow main agent",
+			attachNone: "No history",
+			attachRounds: "Attach {{count}} rounds",
+			attachments: "📎 {{count}}",
+			edit: "Click to edit",
+			remove: "Remove",
 		},
 	},
 };

@@ -81,6 +81,12 @@ const zh = {
 		getPathFailed: "无法获取文件路径: {{name}}",
 		folderUnsupported: "不支持操作",
 		oversized: "附件超过 {{max}}MB 上限: {{names}}",
+		// @ 智能体直达委派：触发/锁定提示与锁定占位（任务 12）
+		delegateBlockedHint: "输入框有内容时不能 @ 智能体：清空后才能添加委派卡片",
+		delegateLockedPlaceholder:
+			"已添加 {{count}} 张委派卡片 · 发送后并行执行 · 只能继续 @ 智能体",
+		delegateMaxHint: "最多 5 个委派",
+		delegateAttachmentBlockedHint: "附件不能与委派卡片同时发送",
 	},
 	sendIm: {
 		dialogTitle: "我的通讯录（{{count}}）",
@@ -1510,7 +1516,7 @@ const zh = {
 		"scheduler.taskAlreadyRunning": "任务正在执行中，请等它结束或先取消再执行",
 		"scheduler.taskNotFound": "任务不存在（{{taskId}}）",
 	},
-	// @ 智能体直达委派（任务编辑弹窗）
+	// @ 智能体直达委派（任务编辑弹窗 + 卡片）
 	delegation: {
 		dialog: {
 			title: "委派给 · {{agent}}",
@@ -1523,6 +1529,15 @@ const zh = {
 			attachPreviewAssistant: "助手",
 			confirm: "确认插入卡片",
 			cancel: "取消",
+		},
+		// 委派卡片（样式 C，输入框托盘内）
+		card: {
+			followMain: "跟随主代理",
+			attachNone: "不附带",
+			attachRounds: "附带 {{count}} 轮",
+			attachments: "📎 {{count}}",
+			edit: "点击编辑",
+			remove: "删除",
 		},
 	},
 };

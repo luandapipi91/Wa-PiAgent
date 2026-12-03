@@ -703,9 +703,8 @@ test("@ 面板空结果显示 无匹配智能体", () => {
 	expect(screen.getByText("无匹配智能体")).toBeDefined();
 });
 
-test("选中智能体后生成 @[name] chip token 并回调 onAgentMention", () => {
+test("选中智能体后生成 @[name] chip token（未传 onAgentMention 时维持插入）", () => {
 	const setText = mock();
-	const onAgentMention = mock();
 	// @ 菜单只显示当前主智能体 askTo 名单内的智能体，需同时喂主控与目标
 	useAgentsStore.setState({
 		list: [
@@ -724,29 +723,26 @@ test("选中智能体后生成 @[name] chip token 并回调 onAgentMention", () 
 	renderComposer({
 		text: "@需求",
 		setText,
-		onAgentMention,
 		currentAgentName: "主控",
 	});
 	fireEvent.click(screen.getByText("需求设计"));
 	expect(setText).toHaveBeenCalled();
 	const lastCall = setText.mock.calls.at(-1)?.[0] as string;
 	expect(lastCall).toContain("@[需求设计]");
-	expect(onAgentMention).toHaveBeenCalledWith("需求设计");
 });
 
 test("选中内置 subagent 后生成英文 name 的 @[token]（非中文 displayName）", () => {
 	// 核心约束：内置 subagent 的 token 必须用英文 name（@[Plan]），
 	// 与 delegate 工具/提示词里的内置类型名一致，避免 LLM 把中文名误当成命名智能体。
 	// 卡片显示用中文 displayName，但 token data 存英文。
+	//（未传 onAgentMention → 走插入 token 原路径；委派直达分支见 composer-delegation-rules.test）
 	const setText = mock();
-	const onAgentMention = mock();
 	useAgentsStore.setState({
 		list: [],
 	});
 	renderComposer({
 		text: "@规划",
 		setText,
-		onAgentMention,
 		currentAgentName: "主控",
 	});
 	fireEvent.click(screen.getByText("规划子智能体"));
@@ -754,7 +750,6 @@ test("选中内置 subagent 后生成英文 name 的 @[token]（非中文 displa
 	const lastCall = setText.mock.calls.at(-1)?.[0] as string;
 	expect(lastCall).toContain("@[Plan]"); // 英文 name
 	expect(lastCall).not.toContain("@[规划子智能体]"); // 不能是中文 displayName
-	expect(onAgentMention).toHaveBeenCalledWith("Plan");
 });
 
 test("选中文件后生成 #[path] chip token", async () => {
@@ -1192,7 +1187,7 @@ describe("ComposerInput @ 候选菜单过滤", () => {
 
 	it("选中内置 subagent 类型后生成 @[英文name] token（中文只做卡片渲染）", async () => {
 		const setText = mock();
-		const onAgentMention = mock();
+		// 未传 onAgentMention → 走插入 token 原路径；委派直达分支见 composer-delegation-rules.test
 		render(
 			<ComposerInput
 				text="@通用"
@@ -1207,7 +1202,6 @@ describe("ComposerInput @ 候选菜单过滤", () => {
 				sessionId="s1"
 				onSend={() => {}}
 				currentAgentName="研发"
-				onAgentMention={onAgentMention}
 			/>,
 		);
 		await waitFor(() => expect(screen.getByText("通用子智能体")).toBeDefined());
@@ -1216,7 +1210,6 @@ describe("ComposerInput @ 候选菜单过滤", () => {
 		// token 用英文 name（与 delegate 工具/提示词一致），卡片显示才是中文 displayName
 		expect(lastCall).toContain("@[general-purpose]");
 		expect(lastCall).not.toContain("@[通用子智能体]");
-		expect(onAgentMention).toHaveBeenCalledWith("general-purpose");
 	});
 });
 

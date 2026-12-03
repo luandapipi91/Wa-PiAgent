@@ -77,6 +77,9 @@ export interface SessionPrefs {
 	// delegateModel 不跟随会话主模型自动清理，只由 clearStaleModels 清悬空值
 	delegateModel?: string | null;
 	delegateThinking?: ThinkingLevel | null;
+	// @ 智能体直达委派的卡片草稿：缺省视为 []（IDB 存对象随 SessionPrefs 整体读写，无需迁移）；
+	// 存在时输入框进入「锁定」态（只能继续 @ 智能体，附件/文本输入被拦截）
+	delegations?: DelegationDraft[];
 }
 
 /** 全局默认偏好：模型 + 按模型存思考档（key = "providerSlug/modelId"） + 委派两栏 */

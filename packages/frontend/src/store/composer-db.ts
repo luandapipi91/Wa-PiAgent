@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import { normalizeThinkingLevel } from "@wa-pi/shared";
 import type { AttachmentDraft, ThinkingLevel } from "@wa-pi/shared";
+import type { DelegationDraft } from "./composer-prefs";
 
 const DB_NAME = "wa-pi-composer";
 const DB_VERSION = 1;
@@ -14,6 +15,9 @@ interface ComposerSessionRecord {
   // 会话级委派设置（两栏独立）；undefined/null 均表示「跟随」。旧记录无这两个字段。
   delegateModel?: string | null;
   delegateThinking?: ThinkingLevel | null;
+  // @ 智能体直达委派的卡片草稿；旧记录无此字段（缺省视为 []），IDB 存对象随
+  // SessionPrefs 整体读写，无需迁移
+  delegations?: DelegationDraft[];
   updatedAt: number;
 }
 
