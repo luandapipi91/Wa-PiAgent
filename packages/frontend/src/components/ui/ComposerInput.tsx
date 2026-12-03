@@ -41,8 +41,7 @@ import {
 	SUBAGENT_TYPES,
 } from "@wa-pi/shared";
 import { useTranslation } from "../../i18n/useTranslation";
-import { uploadFile, copyToUploads, searchFilesStream, pathToUploadUrl } from "../../fs-client";
-import { formatKernelError } from "../../util/kernel-error";
+import { searchFilesStream, pathToUploadUrl } from "../../fs-client";
 import { useProjectsStore } from "../../store/projects";
 import { useProvidersStore } from "../../store/providers";
 import {
@@ -51,17 +50,17 @@ import {
 } from "../../store/skills";
 import { useCommandsStore } from "../../store/commands";
 import { useAgentsStore } from "../../store/agents";
-import { useToastStore } from "../../store/toast";
 import { MainAgentSelector } from "./MainAgentSelector";
 import { DelegateSelector } from "./DelegateSelector";
 import { AttachmentChip } from "./AttachmentChip";
 import { imageOrdinals } from "./attachment-labels";
-import { FilePicker, type FilePickerSelection } from "./FilePicker";
+import { FilePicker } from "./FilePicker";
 import { Icon } from "./Icon";
 import { RecordButton } from "./RecordButton";
 import { ComposerTextarea } from "./ComposerTextarea";
 import { ComposerResizeHandle } from "./ComposerResizeHandle";
 import { useComposerHeight } from "./useComposerHeight";
+import { useAttachmentInput } from "./use-attachment-input";
 import { QuickInvokeMenu, type MenuItem } from "./QuickInvokeMenu";
 import {
 	detectTrigger,
@@ -156,12 +155,16 @@ export function ComposerInput({
 		setHeight: setComposerHeight,
 		resetHeight,
 	} = useComposerHeight();
-	const [pendingUploads, setPendingUploads] = useState(0);
-	const [uploadError, setUploadError] = useState<string | null>(null);
-	const addToast = useToastStore((s) => s.add);
-	const [pickerOpen, setPickerOpen] = useState(false);
+	// 附件输入（回形针选择/拖入/粘贴/文件树）逻辑已抽入 useAttachmentInput 共用 hook，
+	// 行为与抽取前一致；委派弹窗后续复用同一 hook
+	const att = useAttachmentInput({
+		projectId,
+		sessionId,
+		attachments,
+		setAttachments,
+	});
 	const [sendImOpen, setSendImOpen] = useState(false);
-	const uploading = pendingUploads > 0;
+	const uploading = att.pendingUploads > 0;
 	const { t } = useTranslation();
 	// 图片序号（仅图片计数）：剪贴板图片都被命名为 image.png，展示层用「图片1/图片2」区分
 	const imageOrdinalList = useMemo(() => imageOrdinals(attachments), [attachments]);
@@ -508,238 +511,25 @@ export function ComposerInput({
 			);
 	}, [text, setText]);
 
-	const isImageName = (name: string) =>
-		/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(name);
-
-	const addAttachment = (draft: AttachmentDraft) => {
-		setAttachments((prev) => [...prev, draft]);
-	};
-
-	const handlePick = async (selections: FilePickerSelection[]) => {
-		if (!projectId || selections.length === 0) return;
-		setUploadError(null);
-		setPendingUploads((n) => n + selections.length);
-		for (const sel of selections) {
-			try {
-				const { path } = await copyToUploads(projectId, sel.path, sessionId);
-				const kind = sel.isDir
-					? "folder"
-					: isImageName(sel.name)
-						? "image"
-						: "file";
-				addAttachment({
-					kind,
-					name: sel.name,
-					path,
-					size: 0,
-				} as AttachmentDraft);
-			} catch (err) {
-				setUploadError(
-					err instanceof Error ? err.message : t("composer.addAttachmentFailed"),
-				);
-			} finally {
-				setPendingUploads((n) => n - 1);
-			}
-		}
-		setPickerOpen(false);
-	};
-
-	// 附件「选择要发送的文件」：Electron 下用系统多选文件对话框，浏览器回退到内置文件树
-	const handlePickFiles = async () => {
-		if (!projectId) return;
-		const show = window.waPiApp?.showOpenFileDialog;
-		if (!show) {
-			setPickerOpen(true);
-			return;
-		}
-		const paths = await show();
-		if (!paths || paths.length === 0) return;
-		const selections: FilePickerSelection[] = paths.map((p) => ({
-			path: p,
-			isDir: false,
-			name: p.split(/[\\/]/).pop() || p,
-		}));
-		await handlePick(selections);
-	};
-
-	const uploadFiles = async (files: FileList | File[] | null) => {
-		if (!files || files.length === 0 || !projectId) return;
-		const MAX_MB = 50;
-		const MAX_BYTES = MAX_MB * 1024 * 1024;
-		const list = Array.from(files);
-		// 前端预检：超大文件分流——Electron 下能拿到真实路径则降级为路径引用（不上传内容），
-		// 非 Electron（浏览器）无法获取路径则提示超限。
-		const oversized = list.filter((f) => f.size > MAX_BYTES);
-		const normal = list.filter((f) => f.size <= MAX_BYTES);
-		if (oversized.length > 0) {
-			const getPathForFile = window.waPiApp?.getPathForFile;
-			if (getPathForFile) {
-				// Electron：超大文件降级为路径引用（与本地文件选择器 handlePick 一致，走 @路径 引用）
-				setPendingUploads((n) => n + oversized.length);
-				for (const file of oversized) {
-					try {
-						const path = getPathForFile(file);
-						const kind = file.type.startsWith("image/") ? "image" : "file";
-						setAttachments((prev) => [
-							...prev,
-							{ kind, name: file.name, path, size: file.size },
-						]);
-					} catch {
-						setUploadError(t("composer.getPathFailed", { name: file.name }));
-					} finally {
-						setPendingUploads((n) => n - 1);
-					}
-				}
-			} else {
-				// 浏览器：无法获取真实路径，维持超限提示
-				const names = oversized
-					.map((f) => `"${f.name}" (${(f.size / 1024 / 1024).toFixed(0)}MB)`)
-					.join("、");
-				setUploadError(t("composer.oversized", { max: MAX_MB, names }));
-			}
-		} else {
-			setUploadError(null);
-		}
-		if (normal.length === 0) return;
-		setPendingUploads((n) => n + normal.length);
-		for (const file of normal) {
-			try {
-				const { path } = await uploadFile(projectId, file.name, file, sessionId);
-				const kind = file.type.startsWith("image/") ? "image" : "file";
-				setAttachments((prev) => [
-					...prev,
-					{ kind, name: file.name, path, size: file.size },
-				]);
-			} catch (err) {
-				// 上传失败：KernelError（attachment.tooLarge）按 kernelMsg 字典渲染；
-				// 纯 Error（无 code）沿 message 原样展示，行为不变
-				setUploadError(
-					formatKernelError(err as { message?: string }).main ||
-						t("composer.uploadFailed"),
-				);
-			} finally {
-				setPendingUploads((n) => n - 1);
-			}
-		}
-	};
-
-	const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-		void uploadFiles(e.target.files);
-		e.target.value = "";
-	};
-
+	// 粘贴入口：文件 / 超 30 行长文本由 hook 的 handlePaste 处理（返回 true = 已处理，
+	// 内部已 preventDefault），跳过文本粘贴逻辑；富文本粘贴净化仍留在此处——
+	// 它要把 textToHtml 产物插到编辑器光标处，依赖组件内光标状态，无法搬进 hook。
 	const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-		const files = e.clipboardData.files;
-		if (files.length > 0) {
-			e.preventDefault();
-			void uploadFiles(files);
-			return;
-		}
-		const getData = (type: string) =>
-			typeof e.clipboardData.getData === "function"
-				? e.clipboardData.getData(type)
-				: "";
-		const plainText = getData("text/plain");
-		// 超过 30 行的文本 → 转为 .txt 文件附件上传，避免撑爆输入框
-		if (plainText && plainText.split("\n").length > 30) {
-			e.preventDefault();
-			const file = new File([plainText], "pasted-text.txt", {
-				type: "text/plain",
-			});
-			void uploadFiles([file]);
-			return;
-		}
+		if (att.handlePaste(e)) return;
 		// 富文本粘贴净化：contenteditable 默认会把剪贴板 HTML（带网页样式）插入 DOM。
 		// 这里拦截，改为在光标处原生插入 textToHtml 渲染产物（token 立即 chip 化、源样式丢弃），
 		// 而非拼接 text 走 setText 全量重写——重写会把光标强推到输入框末尾，
 		// 且清空原生 undo 栈。原生插入后光标自然停在粘贴内容之后，粘贴可 Ctrl+Z 撤销；
 		// 后续 input 事件照常经 extractText 同步 state。
+		const getData = (type: string) =>
+			typeof e.clipboardData.getData === "function"
+				? e.clipboardData.getData(type)
+				: "";
+		const plainText = getData("text/plain");
 		if (getData("text/html")) {
 			e.preventDefault();
 			document.execCommand("insertHTML", false, textToHtml(plainText));
 		}
-	};
-
-	// 拖入的文件夹：与文件树选择器 handlePick 同款——走 /api/fs/copy 路径引用
-	// （kernel 对目录直接回源路径，不上传内容），生成 folder 附件 chip。
-	const addFolderRefs = async (dirs: { path: string; name: string }[]) => {
-		if (!projectId || dirs.length === 0) return;
-		setPendingUploads((n) => n + dirs.length);
-		for (const dir of dirs) {
-			try {
-				const { path } = await copyToUploads(projectId, dir.path, sessionId);
-				addAttachment({
-					kind: "folder",
-					name: dir.name,
-					path,
-					size: 0,
-				} as AttachmentDraft);
-			} catch (err) {
-				setUploadError(
-					err instanceof Error
-						? err.message
-						: t("composer.addAttachmentFailed"),
-				);
-			} finally {
-				setPendingUploads((n) => n - 1);
-			}
-		}
-	};
-
-	const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-		e.preventDefault();
-		const dt = e.dataTransfer;
-		// DataTransferItemList 只在 drop 事件的同步阶段有效（await 后读会得到空列表），
-		// 故此处同步取完「目录路径 + 待上传文件」再交给异步流程。
-		const dirs: { path: string; name: string }[] = [];
-		const files: File[] = [];
-		const pathErrors: string[] = [];
-		const items = dt?.items;
-		if (items && items.length > 0) {
-			const getPathForFile = window.waPiApp?.getPathForFile;
-			for (const item of Array.from(items)) {
-				if (item.kind !== "file") continue;
-				const entry =
-					typeof item.webkitGetAsEntry === "function"
-						? (item.webkitGetAsEntry() as FileSystemDirectoryEntry | null)
-						: null;
-				const file = item.getAsFile();
-				// 目录不能走内容上传：目录型 File 读不出内容，fetch 序列化 multipart
-				// 请求体时会 reject TypeError: Failed to fetch（无 code，UI 原样展示英文）。
-				if (entry?.isDirectory) {
-					// 浏览器（无 Electron 桥）拿不到真实路径，目录无法走路径引用：
-					// 用 toast 弹窗提示「不支持操作」，不暴露「无法获取文件路径」这类内部细节
-					if (!getPathForFile) {
-						addToast(t("composer.folderUnsupported"));
-						continue;
-					}
-					try {
-						if (!file) throw new Error("no-path");
-						dirs.push({
-							path: getPathForFile(file),
-							name: entry.name || file.name,
-						});
-					} catch {
-						pathErrors.push(
-							t("composer.getPathFailed", { name: entry.name }),
-						);
-					}
-				} else if (file) {
-					files.push(file);
-				}
-			}
-		} else if (dt?.files) {
-			// 无 items（含浏览器/测试兜底）：沿用按文件列表处理的既有行为
-			files.push(...Array.from(dt.files));
-		}
-		void addFolderRefs(dirs);
-		void uploadFiles(files);
-		// 放在 uploadFiles 之后设置：uploadFiles 前段会 setUploadError(null) 清空提示
-		if (pathErrors.length > 0) setUploadError(pathErrors.join("；"));
-	};
-
-	const removeAttachment = (idx: number) => {
-		setAttachments((prev) => prev.filter((_, i) => i !== idx));
 	};
 
 	// model 必须真实存在于当前 providers 中：prefs 里可能残留已删除 provider 的过期 model，
@@ -964,7 +754,7 @@ export function ComposerInput({
 			data-testid="composer-input"
 			// 拖放监听挂根容器而非圆角盒：手柄/菜单也在容器内，拖文件到这些区域同样触发上传
 			onDragOver={(e) => e.preventDefault()}
-			onDrop={handleDrop}
+			onDrop={att.handleDrop}
 		>
 			{menuOpen && (
 				<QuickInvokeMenu
@@ -1006,7 +796,7 @@ export function ComposerInput({
 				<div className="flex items-center justify-between px-3 py-2 border-t border-hairline">
 					<div className="flex items-center gap-3">
 						<button
-							onClick={() => void handlePickFiles()}
+							onClick={() => void att.handlePickFiles()}
 							disabled={uploading}
 							className="text-lg inline-flex items-center justify-center text-secondary hover:text-primary disabled:opacity-50"
 							title={t("composer.addAttachment")}
@@ -1019,12 +809,12 @@ export function ComposerInput({
 							ref={fileInputRef}
 							type="file"
 							className="hidden"
-							onChange={handleFileSelect}
+							onChange={att.handleFileSelect}
 						/>
-						{pickerOpen && projectId && (
+						{att.pickerOpen && projectId && (
 							<FilePicker
-								onPick={handlePick}
-								onCancel={() => setPickerOpen(false)}
+								onPick={att.handlePick}
+								onCancel={() => att.setPickerOpen(false)}
 								multiSelect
 								defaultPath={projectCwd}
 							/>
@@ -1072,9 +862,9 @@ export function ComposerInput({
 					</button>
 				</div>
 			</div>
-			{uploadError && (
+			{att.uploadError && (
 				<div className="text-xs text-danger mt-2 px-1" data-testid="upload-error">
-					{uploadError}
+					{att.uploadError}
 				</div>
 			)}
 			{attachments.length > 0 && (
@@ -1097,7 +887,7 @@ export function ComposerInput({
 										)
 									: undefined
 							}
-							onRemove={() => removeAttachment(i)}
+							onRemove={() => att.removeAttachment(i)}
 							onClick={
 								a.kind !== "snippet" && a.path
 									? () =>
