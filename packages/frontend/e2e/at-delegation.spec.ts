@@ -250,4 +250,35 @@ test.describe.serial("@ 智能体直达委派", () => {
 			page.getByTestId("text-block").filter({ hasText: /^DIRECT-OK$/ }).first(),
 		).toBeVisible();
 	});
+
+	test("有内容时 @ 不触发：阻断提示可见、无选择器", async ({ page }) => {
+		test.setTimeout(120_000);
+		const projectName = `e2e-at-blk-${randomUUID().slice(0, 8)}`;
+		const project = await createProject(projectName, `/tmp/${projectName}`);
+		const sessionId = "s-e2e-atblk-" + randomUUID().slice(0, 8);
+		await createSessionViaPrompt(project.id, {
+			agentName: "研发",
+			text: "会话初始化",
+			model: MODEL_ID,
+			sessionId,
+		});
+
+		await setUiPrefs(page, "zh");
+		await openSession(page, projectName, sessionId);
+		await expect(page.getByTestId("btn-stop")).toHaveCount(0, {
+			timeout: 60_000,
+		});
+
+		// 输入文字后（末尾带空格 + @）：触发被阻断 → 提示可见、选择器不弹
+		const textbox = page.locator(
+			'[data-testid="composer-input"] [contenteditable]',
+		);
+		await textbox.fill("已有内容 @");
+		await expect(page.getByTestId("delegate-blocked-hint")).toBeVisible();
+		await expect(page.getByTestId("quick-invoke-menu")).toHaveCount(0);
+
+		// @ 被删掉（补上后续文字不再以 @ 结尾）后提示消失
+		await textbox.fill("已有内容 继续");
+		await expect(page.getByTestId("delegate-blocked-hint")).toHaveCount(0);
+	});
 });
