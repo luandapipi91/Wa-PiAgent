@@ -26,6 +26,7 @@ import {
 	setUiPrefs,
 	selectModel,
 } from "./helpers";
+import { E2E_WS_PORT } from "../playwright.config";
 
 // 1x1 PNG（最小合法图片，与 composer-image-attachments.spec 同款，避免依赖外部素材）
 const PNG_BASE64 =
@@ -43,6 +44,27 @@ type LlmRequest = { raw: string; body: any };
 const llmRequests: LlmRequest[] = [];
 /** 用例③的停止窗口：>0 时对含 STOP-TASK-MARK 的请求延迟该毫秒数再回 */
 let holdMs = 0;
+/** 用例③：对主请求（含委派结果）的小延迟，让 abort 竞速确定性赢过即时回复 */
+let holdMainMs = 0;
+
+/** 是否主请求（带委派结果）：在非 system 消息里搜结果标题——系统提示词本身
+ *  含「【委派结果】」字样（delegate-mechanism 段），全 body 搜会误判一切请求；
+ *  content 兼容字符串与块数组两种形状 */
+function isMainRequest(body: any): boolean {
+	const msgs: any[] = Array.isArray(body?.messages) ? body.messages : [];
+	return msgs.some((m) => {
+		if (m?.role === "system") return false;
+		const text =
+			typeof m?.content === "string"
+				? m.content
+				: Array.isArray(m?.content)
+					? m.content
+						.map((c: any) => (typeof c === "string" ? c : (c?.text ?? "")))
+						.join("\n")
+					: "";
+		return text.includes(RESULT_MARKER);
+	});
+}
 let llmServer: Server | null = null;
 
 /** SSE 流式回复（openai-completions chunk 协议，与 resend-history-preserve.spec 同构） */
@@ -108,20 +130,33 @@ test.describe.serial("@ 智能体直达委派", () => {
 					/* 坏体按空对象记录 */
 				}
 				llmRequests.push({ raw, body });
+				const main = isMainRequest(body);
+				const replyText = main ? "DIRECT-OK" : "SEED-REPLY";
 				// 用例③：任务标记请求挂起（拉大「执行中点停止」窗口）。
-				// 延迟后 socket 可能已被中止的子代理关闭：写失败静默（clientError 兜底）。
-				if (raw.includes(STOP_TASK_MARK) && holdMs > 0) {
+				// 延迟后 socket 可能已被中止的子代理关闭：写失败静默（clientError 兕底）。
+				if (!main && raw.includes(STOP_TASK_MARK) && holdMs > 0) {
 					setTimeout(() => {
 						try {
-							sseReply(res, "SEED-REPLY");
+							sseReply(res, replyText);
 						} catch {
 							/* 连接已断 */
 						}
 					}, holdMs);
 					return;
 				}
-				// 主智能体（带委派结果）→ DIRECT-OK；种子回复 / 子代理 → SEED-REPLY
-				sseReply(res, raw.includes(RESULT_MARKER) ? "DIRECT-OK" : "SEED-REPLY");
+				// 用例③：主请求小延迟后回 DIRECT-OK——停止的 abort 与主回复竞速，
+				// 即时回会让 abort 永远输（真模型下 LLM 请求需数秒，abort 先到）
+				if (main && holdMainMs > 0) {
+					setTimeout(() => {
+						try {
+							sseReply(res, replyText);
+						} catch {
+							/* 连接已断 */
+						}
+					}, holdMainMs);
+					return;
+				}
+				sseReply(res, replyText);
 			});
 		});
 		// 用户点停止 → 级联中止子代理 → 本服务侧连接被杀：忽略客户端连接错误
@@ -141,6 +176,7 @@ test.describe.serial("@ 智能体直达委派", () => {
 
 	test.afterAll(async () => {
 		holdMs = 0;
+		holdMainMs = 0;
 		await new Promise<void>((r) => llmServer?.close(() => r()));
 	});
 
@@ -280,5 +316,87 @@ test.describe.serial("@ 智能体直达委派", () => {
 		// @ 被删掉（补上后续文字不再以 @ 结尾）后提示消失
 		await textbox.fill("已有内容 继续");
 		await expect(page.getByTestId("delegate-blocked-hint")).toHaveCount(0);
+	});
+
+	test("执行中点停止：reload 后卡片中断态、主回合不继续", async ({ page }) => {
+		test.setTimeout(150_000);
+		const projectName = `e2e-at-stop-${randomUUID().slice(0, 8)}`;
+		const project = await createProject(projectName, `/tmp/${projectName}`);
+		const sessionId = "s-e2e-atstop-" + randomUUID().slice(0, 8);
+		await createSessionViaPrompt(project.id, {
+			agentName: "研发",
+			text: "会话初始化",
+			model: MODEL_ID,
+			sessionId,
+		});
+
+		await setUiPrefs(page, "zh", { collapseProcessByDefault: false });
+		await openSession(page, projectName, sessionId);
+		await expect(page.getByTestId("btn-stop")).toHaveCount(0, {
+			timeout: 60_000,
+		});
+		await selectModel(page, MODEL_ID);
+
+		// 拉大停止窗口：假服务对含 STOP-TASK-MARK 的请求（子代理）延迟后再回；
+		// 主请求小延迟让 abort 竞速确定性赢过即时回复
+		holdMs = 15_000;
+		holdMainMs = 600;
+		const textbox = page.locator(
+			'[data-testid="composer-input"] [contenteditable]',
+		);
+		await textbox.fill("@");
+		const menu = page.getByTestId("quick-invoke-menu");
+		await expect(menu).toBeVisible();
+		await menu.getByText(EXPLORE_ITEM, { exact: true }).click();
+		await page.getByTestId("delegation-task-input").fill("STOP-TASK-MARK 只回复 STOP-HOLD");
+		await page.getByTestId("delegation-confirm").click();
+		await page.getByTestId("composer-send").click();
+
+		// 执行中：卡片与停止按钮出现，任务行已开跑（进度帧到达）
+		const card = page.getByTestId("delegate-card");
+		await expect(card).toBeVisible();
+		await expect(page.getByTestId("btn-stop")).toBeVisible({ timeout: 15_000 });
+		await expect(
+			card.locator('[data-testid^="delegate-progress-"]'),
+		).toBeVisible({ timeout: 30_000 });
+
+		// 点停止 → 子代理级联中止 → 主回合不继续
+		await page.getByTestId("btn-stop").click();
+		holdMs = 0; // 安全网：停止后不再挂起后续请求
+		holdMainMs = 0;
+		await expect(page.getByTestId("btn-stop")).toHaveCount(0, {
+			timeout: 60_000,
+		});
+
+		// 中断路径的 custom 行落盘同样滞后于 UI 复位：轮询历史 API 直到
+		// wa-pi-delegation 行可见（确定性落盘信号）再 reload
+		const apiBase = `http://127.0.0.1:${E2E_WS_PORT}`;
+		const deadline = Date.now() + 30_000;
+		for (;;) {
+			const res = await fetch(
+				`${apiBase}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
+			);
+			const body = (await res.json()) as { messages?: any[] };
+			const hasCustom = (body.messages ?? []).some((m) => {
+				const inner = m?.message ?? m;
+				return inner?.customType === "wa-pi-delegation";
+			});
+			if (hasCustom) break;
+			if (Date.now() > deadline)
+				throw new Error("停止后 30s 内历史里未见 wa-pi-delegation 行");
+			await new Promise((r) => setTimeout(r, 300));
+		}
+
+		// reload（落盘已完成）→ 权威行中断态
+		await page.reload();
+		await openSession(page, projectName, sessionId);
+		const reloadedCard = page.getByTestId("delegate-card");
+		await expect(reloadedCard).toBeVisible({ timeout: 15_000 });
+		await expect(reloadedCard.getByTestId("interrupted-badge")).toBeVisible();
+		await expect(reloadedCard.getByText("已中断").first()).toBeVisible();
+		// 主回合不继续：无 DIRECT-OK 主回复（种子回复是 SEED-REPLY，不冲突）
+		await expect(
+			page.getByTestId("text-block").filter({ hasText: /^DIRECT-OK$/ }),
+		).toHaveCount(0);
 	});
 });
