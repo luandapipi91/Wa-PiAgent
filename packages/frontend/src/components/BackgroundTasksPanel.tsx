@@ -57,7 +57,10 @@ function PanelRow({
 			: DASH;
 
 	// 查看输出：日志被定期清理（outputPrunedAt，任务结束 3 天后）后不再提供
-	const openOutputButton = task.outputPrunedAt ? null : (
+	const openOutputButton =
+		task.outputPrunedAt || task.outputFileExists === false
+			? null
+			: (
 						<button
 							type="button"
 							data-testid="bg-panel-open-output"

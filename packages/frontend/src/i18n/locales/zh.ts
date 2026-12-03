@@ -1406,6 +1406,7 @@ const zh = {
 		deleteFailed: "删除失败",
 		clearFailed: "清除失败",
 		outputPruned: "日志已清理（任务结束 3 天后自动删除日志文件，仅保留末尾摘要）",
+		outputMissing: "日志文件不存在（已被删除或移动）",
 		// 简报 14 key 之外的必要文案：运行中卡片的展开区提示（路径动态插入）
 		outputLiveWriting: "输出实时写入 {{path}}",
 		// 「详情」按钮文案。简报 key `background.detail`「详情」与下方 detail 子树冲突

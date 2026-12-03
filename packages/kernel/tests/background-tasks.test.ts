@@ -288,6 +288,28 @@ describe("BackgroundTaskManager", () => {
 		expect(events.filter((e) => e.type === "background-task:changed").length).toBe(0);
 	});
 
+	test("list/get 返回派生字段 outputFileExists：日志文件不存在 → false，存在 → true（记录本身不改）", async () => {
+		const { m } = newManager();
+		// 盘上终态记录，日志文件不存在
+		await presetOnDisk(presetRecord({ id: "bg-noexist", sessionId: "s-exists", status: "success" }));
+		// 盘上终态记录，日志文件存在
+		await presetOnDisk(presetRecord({ id: "bg-exist", sessionId: "s-exists", status: "success" }));
+		await writeFile(join(bgRoot(), "s-exists", "bg-exist.log"), "x");
+		const list = await m.list("s-exists");
+		const noexist = list.find((r) => r.id === "bg-noexist")!;
+		const exist = list.find((r) => r.id === "bg-exist")!;
+		expect(noexist.outputFileExists).toBe(false);
+		expect(exist.outputFileExists).toBe(true);
+		expect((await m.get("bg-noexist"))!.outputFileExists).toBe(false);
+		// 派生字段不写回盘上记录
+		const raw = JSON.parse(await readFile(taskJson("s-exists", "bg-noexist"), "utf8"));
+		expect(raw.outputFileExists).toBeUndefined();
+		// 运行中的任务：日志在启动时创建 → true
+		const t = await m.start({ sessionId: "s-exists", projectId: "p1", cwd: tmpDir, command: "sleep 30" });
+		const running = (await m.list("s-exists")).find((r) => r.id === t.id)!;
+		expect(running.outputFileExists).toBe(true);
+	});
+
 	test("reconcile：盘上 running → interrupted，writeBack pending → failed(kernel_exit)，孤儿目录删除", async () => {
 		const { m, events } = newManager();
 		await presetOnDisk(presetRecord({ id: "bg-rc-run", sessionId: "s9", status: "running" }));

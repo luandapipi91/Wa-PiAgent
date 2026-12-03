@@ -1451,6 +1451,7 @@ const en = {
 		deleteFailed: "Failed to delete",
 		clearFailed: "Clear failed",
 		outputPruned: "Log cleaned up (log file auto-removed 3 days after completion; only the tail is kept)",
+		outputMissing: "Log file not found (deleted or moved)",
 		// Beyond the 14 briefed keys: hint shown in the expanded body of a running card
 		outputLiveWriting: "Output streaming to {{path}}",
 		// "Details" button label. The briefed key `background.detail` clashes with the

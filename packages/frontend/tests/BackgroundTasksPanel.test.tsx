@@ -223,3 +223,10 @@ test("日志已清理的终态行：无查看输出，仍可删除记录", () =>
 	expect(screen.getAllByTestId("bg-panel-delete")).toHaveLength(1);
 });
 
+test("日志文件已被删除（outputFileExists=false）的终态行：无查看输出", () => {
+	inject(task("bg-gone", { status: "success", outputFileExists: false }));
+	renderPanel();
+	expect(screen.queryAllByTestId("bg-panel-open-output")).toHaveLength(0);
+	expect(screen.getAllByTestId("bg-panel-delete")).toHaveLength(1);
+});
+

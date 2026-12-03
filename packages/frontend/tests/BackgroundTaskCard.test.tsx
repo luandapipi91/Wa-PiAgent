@@ -209,3 +209,10 @@ test("日志已清理（outputPrunedAt）→ 不再提供查看输出，详情�
 	expect(within(card).getByTestId("bg-task-detail")).toBeTruthy();
 });
 
+test("日志文件已被删除（outputFileExists=false）→ 不提供查看输出", () => {
+	inject(task({ id: "bt1", status: "success", outputFileExists: false }));
+	render(<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />);
+	fireEvent.click(screen.getByTestId(`${CARD}-header`));
+	expect(within(screen.getByTestId(CARD)).queryByTestId("bg-task-open-output")).toBeNull();
+});
+

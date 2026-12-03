@@ -39,6 +39,14 @@ function tasksRoot(): string {
 	return join(process.env.WA_PI_DIR || WA_PI_DIR, "background-tasks");
 }
 
+/** 返回给界面的记录附上派生字段 outputFileExists（不落盘；运行中的日志在启动时已创建） */
+function withOutputExists(rec: BackgroundTaskRecord): BackgroundTaskRecord {
+	return {
+		...rec,
+		outputFileExists: !!rec.outputFilePath && existsSync(rec.outputFilePath),
+	};
+}
+
 function taskJsonPath(rec: Pick<BackgroundTaskRecord, "sessionId" | "id">): string {
 	return join(tasksRoot(), rec.sessionId, `${rec.id}.json`);
 }
@@ -312,9 +320,9 @@ export class BackgroundTaskManager {
 
 	async get(taskId: string): Promise<BackgroundTaskRecord | undefined> {
 		const entry = this.running.get(taskId);
-		if (entry) return { ...entry.record };
+		if (entry) return withOutputExists({ ...entry.record });
 		const disk = await this.readDiskRecord(taskId);
-		return disk?.record;
+		return disk ? withOutputExists(disk.record) : undefined;
 	}
 
 	/** 该会话全部记录：盘上 + 内存运行中覆盖（同 id），startedAt 新→旧 */
@@ -339,9 +347,10 @@ export class BackgroundTaskManager {
 		for (const e of this.running.values()) {
 			if (e.record.sessionId === sessionId) records.set(e.record.id, { ...e.record });
 		}
-		return [...records.values()].sort(
-			(a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt),
-		);
+		// 派生 outputFileExists：日志可能被定期清理或外部删除，界面按实际是否存在决定「查看输出」
+		return [...records.values()]
+			.map(withOutputExists)
+			.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
 	}
 
 	async cancel(taskId: string, by: BackgroundTaskCancelBy): Promise<BackgroundTaskRecord> {

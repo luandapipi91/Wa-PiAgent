@@ -80,7 +80,10 @@ export function BackgroundTaskDetailModal({
 	const startedAtMs = task ? Date.parse(task.startedAt) : undefined;
 	const isRunning = task?.status === "running";
 	// 日志已被定期清理（任务结束 3 天后）：不再提供任何「打开输出」，输出区给提示
+	// 日志是否还能打开：被定期清理（outputPrunedAt）或文件已不存在（outputFileExists=false，kernel 按 stat 给出）都不能
 	const outputPruned = !!task?.outputPrunedAt;
+	const canOpenOutput =
+		!!task?.outputFilePath && !outputPruned && task?.outputFileExists !== false;
 	const elapsedSeconds = useLiveElapsed(undefined, !!isRunning, startedAtMs);
 
 	if (!task) return null;
@@ -235,17 +238,9 @@ export function BackgroundTaskDetailModal({
 						</MetaRow>
 						<MetaRow label={t("background.detail.outputFile")}>
 							<span className="inline-flex items-center gap-2">
-								<span className="font-mono">{task.outputFilePath}</span>
-								{!outputPruned && (
-									<button
-										type="button"
-										data-testid="bg-detail-open-output"
-										onClick={() => openFileOrPreview(task.outputFilePath, sessionId)}
-										className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
-									>
-										{t("background.detail.open")}
-									</button>
-								)}
+								<span data-testid="bg-detail-output-path" className="font-mono min-w-0 break-all">
+									{task.outputFilePath}
+								</span>
 
 							</span>
 						</MetaRow>
@@ -261,14 +256,16 @@ export function BackgroundTaskDetailModal({
 								{t("background.outputLiveWriting", { path: task.outputFilePath })}
 							</div>
 							{/* 运行中也能查看已输出的内容：日志实时写文件，打开即当前内容 */}
-							<button
-								type="button"
-								data-testid="bg-detail-open-full"
-								onClick={() => openFileOrPreview(task.outputFilePath, sessionId)}
-								className="mt-2 px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
-							>
-								{t("background.detail.openFullOutput")}
-							</button>
+							{canOpenOutput && (
+								<button
+									type="button"
+									data-testid="bg-detail-open-full"
+									onClick={() => openFileOrPreview(task.outputFilePath, sessionId)}
+									className="mt-2 px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
+								>
+									{t("background.detail.openFullOutput")}
+								</button>
+							)}
 
 						</div>
 					) : (
@@ -282,11 +279,7 @@ export function BackgroundTaskDetailModal({
 									{tailLines.join("\n")}
 								</pre>
 							)}
-							{outputPruned ? (
-								<div className="mt-2 text-[calc(11px*var(--font-scale))] text-tertiary" data-testid="bg-detail-output-pruned">
-									{t("background.outputPruned")}
-								</div>
-							) : (
+							{canOpenOutput ? (
 								<button
 									type="button"
 									data-testid="bg-detail-open-full"
@@ -295,6 +288,10 @@ export function BackgroundTaskDetailModal({
 								>
 									{t("background.detail.openFullOutput")}
 								</button>
+							) : (
+								<div className="mt-2 text-[calc(11px*var(--font-scale))] text-tertiary" data-testid="bg-detail-output-pruned">
+									{outputPruned ? t("background.outputPruned") : t("background.outputMissing")}
+								</div>
 							)}
 						</div>
 					)}

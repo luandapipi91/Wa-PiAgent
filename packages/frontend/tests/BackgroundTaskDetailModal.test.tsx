@@ -184,7 +184,7 @@ test("点删除调用 remove 后 onClose；点打开输出调用 openFileOrPrevi
 			onClose={() => {}}
 		/>,
 	);
-	fireEvent.click(screen.getByTestId("bg-detail-open-output"));
+	fireEvent.click(screen.getByTestId("bg-detail-open-full"));
 	expect(openOutputCalls).toEqual([["/tmp/bg-d1.log", "s1"]]);
 	r2.unmount();
 
@@ -304,23 +304,19 @@ test("点击遮罩关闭", () => {
 	expect(closed).toBe(1);
 });
 
-test("输出文件的「打开」按钮不被挤压：不换行、不收缩；路径可换行", () => {
+test("输出文件行只显示路径（可换行），不再有与「打开完整输出」重复的「打开」按钮", () => {
 	inject({
 		...base,
 		outputFilePath: `/very/long/${"x".repeat(120)}.log`,
+		outputFileExists: true,
 	});
-	render(
-		<BackgroundTaskDetailModal
-			sessionId="s1"
-			taskId="bg-d1"
-			onClose={() => {}}
-		/>,
-	);
-	const btn = within(screen.getByTestId(MODAL)).getByTestId(
-		"bg-detail-open-output",
-	);
-	expect(btn.className).toContain("whitespace-nowrap");
-	expect(btn.className).toContain("shrink-0");
+	render(<BackgroundTaskDetailModal sessionId="s1" taskId="bg-d1" onClose={() => {}} />);
+	const modal = screen.getByTestId(MODAL);
+	expect(within(modal).queryByTestId("bg-detail-open-output")).toBeNull();
+	const pathSpan = modal.querySelector('[data-testid="bg-detail-output-path"]')!;
+	expect(pathSpan.textContent).toContain("x".repeat(120));
+	expect(pathSpan.className).toContain("break-all");
+	expect(within(modal).getByTestId("bg-detail-open-full")).toBeTruthy();
 });
 
 test("命令整行显示不截断（可换行），复制按钮在其右侧不收缩", () => {
@@ -350,5 +346,14 @@ test("日志已清理（outputPrunedAt）→ 输出区显示「日志已清理�
 	expect(within(modal).queryByTestId("bg-detail-open-full")).toBeNull();
 	expect(modal.textContent).toContain("日志已清理");
 	expect(within(modal).getByTestId("bg-detail-output-tail").textContent).toContain("built in 30s");
+});
+
+test("日志文件不存在（outputFileExists=false）→ 显示「日志文件不存在」提示，无打开完整输出", () => {
+	inject({ ...base, outputFileExists: false });
+	render(<BackgroundTaskDetailModal sessionId="s1" taskId="bg-d1" onClose={() => {}} />);
+	const modal = screen.getByTestId(MODAL);
+	expect(within(modal).queryByTestId("bg-detail-open-full")).toBeNull();
+	expect(within(modal).getByTestId("bg-detail-output-pruned").textContent).toContain("日志文件不存在");
+	expect(modal.textContent).toContain("/tmp/bg-d1.log"); // 路径仍显示
 });
 
