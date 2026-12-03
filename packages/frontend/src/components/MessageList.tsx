@@ -39,6 +39,10 @@ import { useContactsStore } from "../store/contacts";
 import { TaskDoneFrog } from "./ui/frog/TaskDoneFrog";
 import { DelegateCard } from "./blocks/DelegateCard";
 import { BackgroundTaskCard } from "./blocks/BackgroundTaskCard";
+import {
+	parseBackgroundWriteBack,
+	BackgroundWriteBackChip,
+} from "./blocks/BackgroundWriteBackChip";
 import { useThrottledValue } from "./blocks/useThrottledValue";
 import { ExportButton } from "./blocks/ExportButton";
 import { FileChangeSummary } from "./blocks/FileChangeSummary";
@@ -1442,6 +1446,12 @@ export const MessageRow = memo(function MessageRow({
 	const isUser = m.role === "user";
 
 	if (isUser) {
+		// POC：后台任务回写消息隐式展示——一行小字，点开看全文（模型侧照常收到全文）
+		const rawUserText =
+			typeof m.content === "string" ? m.content : (m.content?.[0]?.text ?? "");
+		if (parseBackgroundWriteBack(rawUserText)) {
+			return <BackgroundWriteBackChip text={rawUserText} />;
+		}
 		// 引导附件尾段（kernel buildPromptContent 拼的 Attachments:\n[path:x]）：
 		// 提取为「附件:文件名」chip HTML 并剥掉尾段，与排队区 expandedTextToHtml 同款；
 		// body 传入后续链路（替代原 stripAttachmentRefs 的剥除职责）

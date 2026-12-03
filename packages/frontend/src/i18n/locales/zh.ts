@@ -1410,6 +1410,11 @@ const zh = {
 		// 「详情」按钮文案。简报 key `background.detail`「详情」与下方 detail 子树冲突
 		// （i18next 节点不能既是文案又是子键父对象），故独立成 detailButton。
 		detailButton: "详情",
+		// 回写 chip（MessageList 历史消息里 user 形式回写的隐式展示）
+		writeBack: {
+			title: "后台任务结果",
+			delivered: "已交给 agent",
+		},
 		// 详情弹窗子树（key 逐字照简报）。其中 writeBack 同理：六种状态文案在其下，
 		// 「回写」label 另存 writeBackLabel。
 		detail: {

@@ -1456,6 +1456,11 @@ const en = {
 		// detail subtree below (an i18next node cannot be both text and a parent
 		// object), so it lives on its own as detailButton.
 		detailButton: "Details",
+		// Write-back chip (implicit display of historical user-form write-back in MessageList)
+		writeBack: {
+			title: "Background task result",
+			delivered: "Delivered to agent",
+		},
 		// Detail modal subtree (keys verbatim from the brief). Same reason for
 		// writeBack: the six status texts live under it, the "Write-back" label is
 		// stored separately as writeBackLabel.
