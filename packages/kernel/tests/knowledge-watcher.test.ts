@@ -79,6 +79,7 @@ test("watchKb：源目录新增 md 文件后触发 update 并索引到新内容"
   const initialCount = await initialIndex();
   expect(initialCount).toBeGreaterThan(0);
   const w = watchKb(ctx, kbId, { embedFn: fakeEmbed });
+  await sleep(300); // 等挂载基线就绪再写入：基线晚到会把变更吞掉（详见 cancelIndex 用例注释）
   await writeMd("new.md", "# 新章节\n内容");
   await waitFor(() => store.getKb(kbId)!.chunkCount > initialCount, 15_000);
   w.stop();
@@ -88,6 +89,7 @@ test("2 秒防抖：窗口内多次写文件只触发一次 update", async () =>
   await initialIndex();
   const spy = spyIndexFn();
   const w = watchKb(ctx, kbId, { embedFn: fakeEmbed, indexFn: spy.fn });
+  await sleep(300); // 等挂载基线就绪再写入：基线晚到会把变更吞掉（详见 cancelIndex 用例注释）
   // 100ms 间隔连写 3 个文件，全部落在默认 2s 防抖窗口内 → 只触发一次
   await writeMd("f1.md", "# F1");
   await sleep(100);
@@ -106,6 +108,7 @@ test("60s 兜底轮询：监听失效（手动移除 watcher）时轮询兜回�
     embedFn: fakeEmbed,
     pollIntervalMs: 500, // 注入加速（真实默认 60s）
   });
+  await sleep(300); // 等挂载基线就绪再写入：基线晚到会把变更吞掉（详见 cancelIndex 用例注释）
   // 模拟监听失效：只关 fs.watch 句柄，60s 轮询兜底仍在
   w.fsWatcher!.close();
   await writeMd("poll.md", "# 轮询兜回\n内容");
@@ -133,6 +136,7 @@ test("更新合并：进行中标记 dirty，完成后自动重跑一次", async
     indexFn: fn,
     debounceMs: 400,
   });
+  await sleep(300); // 等挂载基线就绪再写入：基线晚到会把变更吞掉（详见 cancelIndex 用例注释）
   await writeMd("a-new.md", "# AN\n内容AN");
   await waitFor(() => spy.calls() === 2, 15_000);
   expect(spy.calls()).toBe(2); // 第二轮已把 b.md 吸收，无第 3 次
@@ -150,6 +154,7 @@ test("启动恢复：status=indexing 的库置 error，autoWatch=1 且 ready 的
   try {
     expect(store.getKb(stuckId)!.status).toBe("error");
     // ready 库监听已挂：写文件后自动索引到新内容
+    await sleep(300); // 等挂载基线就绪再写入：基线晚到会把变更吞掉（详见 cancelIndex 用例注释）
     await writeMd("restored.md", "# 恢复后新增\n内容");
     await waitFor(() => store.getKb(readyId)!.chunkCount > initialCount, 10_000);
   } finally {
@@ -166,6 +171,7 @@ test("autoWatch=false 的库不挂监听", async () => {
     pollIntervalMs: 800,
   });
   try {
+    await sleep(300); // 等挂载基线就绪再写入：基线晚到会把变更吞掉（详见 cancelIndex 用例注释）
     await writeMd("no-watch.md", "# 不该被自动索引\n内容");
     // 观察窗口盖过防抖 + 两轮轮询：无监听则不会触发
     await sleep(2_500);
@@ -189,6 +195,7 @@ test("重入协调：手动索引进行中的变更不丢，手动完成后 watc
     debounceMs: 300,
     pollIntervalMs: 400, // 轮询在手动索引期间参与竞争：基线不得被提前推进
   });
+  await sleep(300); // 等挂载基线就绪再写入：基线晚到会把变更吞掉（详见 cancelIndex 用例注释）
   // 改 a.md → 手动任务快筛失效需重嵌（慢嵌入挂住）；job 行在，watcher 触发必遭重入拒绝
   writeFileSync(
     join(srcDir, "a.md"),

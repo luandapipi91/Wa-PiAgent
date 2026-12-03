@@ -1,4 +1,5 @@
 ## 2026-12-03
+- test(kernel): knowledge-watcher 七个用例统一补「等挂载基线就绪」——本版 mac 打包挂在「启动恢复」用例（10117ms≈10s 窗口），与上版 cancelIndex 同一基线竞态（watchKb/restoreWatchers 挂载时异步拍基线，高负载下晚于写入→变更被吞→轮询永无差异）；把该文件所有「挂载后立即写入且未等基线」的用例（首轮索引/防抖合并/轮询兜底/更新合并/启动恢复/autoWatch=false 负向/重入协调）统一在写入前 sleep(300)，其中负向用例同时消除「基线吞变更导致假通过」的隐患；15 pass
 - chore(release): 0.11.0 发版——后台任务调度功能上线（v0.10.21 后 37 个提交的主体）；发布说明按 co 要求把后台任务合并为一条新增描述，不拆分子项
 - fix(frontend): 修复「会话已结束仍显示思考中」——根因为 /messages 校准响应乱序竞态（迟到的 isActive=true 旧快照在 agent_end 之后应用，把已结束会话重新置 thinking 且永无事件可清，1806s 卡死只能手点停止）；store 新增 finalizedAtBySession 终态时钟（agent_end/auto_retry_end{success:false}/failTurn 记录）+ calibrateStatus 防乱序守卫（requestedAt 早于终态的响应整体丢弃），SessionView 切换会话与 App 重连两处校准统一走守卫入口；TDD 先红后绿：单测 7 pass + E2E 真实浏览器闸门 hold 放行过期快照验证（撤守卫反向验证 bug 复现，恢复后绿灯）+ typecheck 0 error + 全量 3847 pass 无新增失败
 - refactor(frontend): 移除会话顶栏右侧连接状态点 session-conn-led（用户反馈：左侧已有状态点，右侧重复外溢）——删 SessionView 渲染块与孤立 decorationTheme/netDegraded，连带清理 gilded/tactical 主题 CSS、外观零回归断言、主题结构 e2e 断言与 session.connected/connDegraded 孤儿 i18n key；相关单测 10 pass，主题 e2e 26 passed（偏移端口 19776/15180），typecheck 0 error
