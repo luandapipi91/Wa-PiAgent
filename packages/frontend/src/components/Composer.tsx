@@ -463,7 +463,9 @@ export function Composer({
           }}
           models={delegateModels}
           history={history ?? []}
-          isHistoryAvailable={true}
+          // P-F4：按会话实际有无消息决定「附带历史」开关可用性（NewSessionPane 保持 false）；
+          // 刚创建还没有消息的已有会话里开关禁用，避免拿到空摘录
+          isHistoryAvailable={(history ?? []).length > 0}
           projectId={projectId}
           sessionId={sessionId}
           onConfirm={(next) => {

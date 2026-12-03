@@ -527,6 +527,44 @@ test("弹窗接线：空框 @ 选中内置类型 → 打开 DelegationDialog；�
 	expect(edited.id).toBe(created.id);
 });
 
+test("弹窗 isHistoryAvailable 接线（P-F4）：会话无消息 → 附带开关禁用；有历史 → 可用", async () => {
+	composerDbSessions["s1"] = { model: "openai/gpt-4o", attachments: [] };
+	render(<Composer sessionId="s1" agentName="dev" />);
+	// 空框 @ → 打开委派弹窗
+	typeIntoComposer("@");
+	fireEvent.click(screen.getByText("探索子智能体"));
+	await waitFor(() =>
+		expect(screen.getByTestId("delegation-dialog")).toBeTruthy(),
+	);
+	// 会话无消息（messagesBySession 为空）→ 附带开关禁用 + 「暂无历史记录」提示
+	const toggle = screen.getByTestId(
+		"delegation-attach-toggle",
+	) as HTMLInputElement;
+	expect(toggle.disabled).toBe(true);
+	expect(screen.getByText("新会话暂无历史记录")).toBeTruthy();
+	// 写入一条历史消息 → 开关立即可用（history.length > 0）
+	act(() => {
+		useSessionStore.setState({
+			messagesBySession: {
+				s1: [
+					{
+						message: { role: "user", content: "你好", timestamp: 1 },
+						agentName: undefined,
+						sessionId: "s1",
+					},
+				],
+			},
+		});
+	});
+	await waitFor(() =>
+		expect(
+			(screen.getByTestId("delegation-attach-toggle") as HTMLInputElement)
+				.disabled,
+		).toBe(false),
+	);
+	expect(screen.queryByText("新会话暂无历史记录")).toBeNull();
+});
+
 test("校验失败回滚：error(session.delegationsInvalid) → 乐观卡片行移除、卡片草稿还回输入框、错误消息照常 append", async () => {
 	const d = makeDraft();
 	// 空项目态渲染 App：仅注册事件监听，不渲染 SessionView（避免历史拉取干扰）；
