@@ -5,6 +5,7 @@ import { useSessionStore } from "../src/store/session";
 import { useProjectsStore } from "../src/store/projects";
 import { useExtDialogStore } from "../src/store/ext-dialog";
 import type { AttachmentRef, SDKEventEnvelope } from "@wa-pi/shared";
+import { HOST_DELEGATION_CUSTOM_TYPE } from "@wa-pi/shared";
 
 // message_update 已接 rAF 合帧（batcher）：断言前需等帧末提交
 const flushFrames = () =>
@@ -437,6 +438,122 @@ test("agent_settled：已空闲则不产生状态变更（避免无效渲染）"
 	const after = useSessionStore.getState();
 	expect(after.statusBySession).toBe(before.statusBySession);
 	expect(after.streamingBySession).toBe(before.streamingBySession);
+});
+
+// ── agent_settled × 委派卡片终态兜底（P-F1）：静默重拉历史 + 清凭据 ──
+
+test("agent_settled：存在乐观 host 行（subagents=[]）→ 静默重拉历史，权威行替换乐观行并清除凭据", async () => {
+	getCalls = 0;
+	useSessionStore.setState({
+		statusBySession: { s1: "thinking" },
+		thinkingSinceBySession: { s1: 333 },
+		hostEchoBySession: {
+			s1: { delegationId: "host_a", drafts: [] },
+		},
+		messagesBySession: {
+			s1: [
+				{
+					message: {
+						role: "user",
+						content: "已委派：Explore",
+						timestamp: 100,
+					},
+					agentName: undefined,
+					sessionId: "s1",
+				},
+				{
+					message: {
+						role: "custom",
+						customType: HOST_DELEGATION_CUSTOM_TYPE,
+						content: "",
+						display: true,
+						timestamp: 100,
+						details: {
+							toolCallId: "host_a",
+							delegations: [],
+							subagents: [],
+							interrupted: false,
+						},
+					},
+					sessionId: "s1",
+				},
+			],
+		},
+	});
+	// 服务端权威行：subagents 有条目（终态）
+	mockMessages.messages = [
+		{
+			message: {
+				role: "user",
+				content: "已委派：Explore",
+				timestamp: 100,
+			},
+			agentName: undefined,
+		},
+		{
+			message: {
+				role: "custom",
+				customType: HOST_DELEGATION_CUSTOM_TYPE,
+				content: "【委派结果】",
+				display: true,
+				timestamp: 200,
+				details: {
+					toolCallId: "host_a",
+					delegations: [],
+					subagents: [{ status: "completed" }],
+					interrupted: false,
+				},
+			},
+			sessionId: "s1",
+		},
+	];
+	useSessionStore
+		.getState()
+		.handleSDKEvent("s1", envelope({ type: "agent_settled" }));
+	// 异步重拉完成后：乐观行被权威行替换、凭据清除
+	await new Promise((r) => setTimeout(r, 0));
+	expect(getCalls).toBeGreaterThan(0);
+	const list = useSessionStore.getState().messagesBySession["s1"]!;
+	const hostRow = list.find(
+		(m) => (m.message as any).role === "custom",
+	) as any;
+	expect(hostRow.message.details.subagents).toHaveLength(1);
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toBeUndefined();
+	useSessionStore.setState({ hostEchoBySession: {} });
+	mockMessages.messages = [];
+});
+
+test("agent_settled：仅凭据记录（运行中排队发送的批次，无乐观行）→ 同样触发重拉并清凭据", async () => {
+	getCalls = 0;
+	useSessionStore.setState({
+		statusBySession: { s1: "thinking" },
+		thinkingSinceBySession: { s1: 333 },
+		hostEchoBySession: {
+			s1: { delegationId: "host_q", drafts: [] },
+		},
+		messagesBySession: {},
+	});
+	useSessionStore
+		.getState()
+		.handleSDKEvent("s1", envelope({ type: "agent_settled" }));
+	await new Promise((r) => setTimeout(r, 0));
+	expect(getCalls).toBeGreaterThan(0);
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toBeUndefined();
+	useSessionStore.setState({ hostEchoBySession: {} });
+});
+
+test("agent_settled：无乐观 host 行且无凭据 → 不重拉历史（getCalls 不变）", async () => {
+	getCalls = 0;
+	useSessionStore.setState({
+		statusBySession: { s1: "thinking" },
+		thinkingSinceBySession: { s1: 333 },
+		messagesBySession: {},
+	});
+	useSessionStore
+		.getState()
+		.handleSDKEvent("s1", envelope({ type: "agent_settled" }));
+	await new Promise((r) => setTimeout(r, 0));
+	expect(getCalls).toBe(0);
 });
 
 // ── turn_start / turn_end：显式忽略（消息流已由 message_* 驱动）──

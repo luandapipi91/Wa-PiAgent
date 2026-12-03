@@ -1827,6 +1827,37 @@ export const useSessionStore = create<SessionState>((set) => {
 							},
 						};
 					});
+					// @ 委派卡片终态兜底（最终审查 P-F1）：权威 custom_message 无实时事件通道，
+					// 乐观行（subagents=[]）的 isStreaming 恒 true，卡片在同一会话内永远「执行中」，
+					// 只有进会话/刷新时经 /messages 重拉才见到权威行。本轮结束即委派批次已落盘，
+					// 此处静默重拉一次历史让权威行替换乐观行（复用压缩回合结束的 refreshTokenTotals
+					// 先例），完成后清除回滚凭据，避免之后无关的错误事件误回滚已完成的批次。
+					// 独立于 set 之外执行：用户停止路径下 status 已被 abort 结算复位（set 内条件
+					// 不满足），但乐观卡片行仍需重拉。
+					{
+						const settled = useSessionStore.getState();
+						const settledList = settled.messagesBySession[sessionId] ?? [];
+						const hasOptimisticHost = settledList.some((m) => {
+							const mm = (m.message as any) ?? {};
+							return (
+								mm.role === "custom" &&
+								mm.customType === HOST_DELEGATION_CUSTOM_TYPE &&
+								(mm.details?.subagents?.length ?? 0) === 0
+							);
+						});
+						if (hasOptimisticHost || settled.hostEchoBySession[sessionId]) {
+							void useSessionStore
+								.getState()
+								.refreshTokenTotals(sessionId)
+								.finally(() => {
+									const cur = useSessionStore.getState();
+									if (!cur.hostEchoBySession[sessionId]) return;
+									const hostEchoBySession = { ...cur.hostEchoBySession };
+									delete hostEchoBySession[sessionId];
+									useSessionStore.setState({ hostEchoBySession });
+								});
+						}
+					}
 					break;
 				// turn_start/turn_end：turn 粒度事件（一次 assistant 响应 + 工具调用）。
 				// 暂无 UI 消费（roadmap Later：turn 粒度遥测），显式忽略；
