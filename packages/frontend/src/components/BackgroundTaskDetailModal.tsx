@@ -40,7 +40,7 @@ function MetaRow({ label, children }: { label: string; children: ReactNode }) {
 	return (
 		<>
 			<span className="text-tertiary whitespace-nowrap">{label}</span>
-			<span className="text-secondary break-all">{children}</span>
+			<span className="text-secondary break-all min-w-0">{children}</span>
 		</>
 	);
 }
@@ -136,6 +136,7 @@ export function BackgroundTaskDetailModal({
 	return (
 		<Modal
 			onClose={onClose}
+			closeOnOverlayClick
 			width="640px"
 			maxHeight="80vh"
 			data-testid="bg-detail"
@@ -146,7 +147,7 @@ export function BackgroundTaskDetailModal({
 				aria-label={t("background.title")}
 				className="flex h-full flex-col"
 			>
-				{/* 标题栏：标题 + 状态标签 + 完整命令（等宽）+ 复制按钮 */}
+				{/* 标题栏：标题 + 状态标签 + 关闭按钮（ESC 与点遮罩也可关） */}
 				<div
 					data-modal-drag-handle=""
 					className="flex items-center gap-2 border-b border-hairline bg-surface px-3 py-2"
@@ -157,18 +158,16 @@ export function BackgroundTaskDetailModal({
 					<span className="text-[calc(11px*var(--font-scale))] text-tertiary whitespace-nowrap">
 						{visual.label}
 					</span>
-					<span className="text-[calc(12px*var(--font-scale))] font-mono text-secondary min-w-0 flex-1 truncate">
-						{task.command}
-					</span>
+					<span className="flex-1" />
 					<button
 						type="button"
-						data-testid="bg-detail-copy"
-						onClick={handleCopy}
-						className="px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors whitespace-nowrap"
+						data-testid="bg-detail-close"
+						aria-label={t("background.detail.close")}
+						title={t("background.detail.close")}
+						onClick={onClose}
+						className="shrink-0 w-6 h-6 flex items-center justify-center rounded border border-hairline text-[calc(13px*var(--font-scale))] text-secondary hover:text-primary transition-colors leading-none"
 					>
-						{copied
-							? t("background.detail.copied")
-							: t("background.detail.copyCommand")}
+						×
 					</button>
 				</div>
 				{/* 小字：任务 id + 发起工具调用 */}
@@ -177,6 +176,25 @@ export function BackgroundTaskDetailModal({
 					{task.toolCallId
 						? ` · ${t("background.detail.startedBy", { id: task.toolCallId })}`
 						: ""}
+				</div>
+				{/* 命令：整行显示（可换行、不截断）+ 右侧复制按钮（不收缩） */}
+				<div className="flex items-start gap-2 px-3 pt-1">
+					<code
+						data-testid="bg-detail-command"
+						className="font-mono text-secondary min-w-0 flex-1 break-all whitespace-pre-wrap text-[calc(12px*var(--font-scale))]"
+					>
+						{task.command}
+					</code>
+					<button
+						type="button"
+						data-testid="bg-detail-copy"
+						onClick={handleCopy}
+						className="shrink-0 px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors whitespace-nowrap"
+					>
+						{copied
+							? t("background.detail.copied")
+							: t("background.detail.copyCommand")}
+					</button>
 				</div>
 				<div className="flex-1 overflow-y-auto px-3 py-2">
 					{/* 元信息网格 */}
@@ -220,7 +238,7 @@ export function BackgroundTaskDetailModal({
 									type="button"
 									data-testid="bg-detail-open-output"
 									onClick={() => openFileOrPreview(task.outputFilePath, sessionId)}
-									className="px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
+									className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
 								>
 									{t("background.detail.open")}
 								</button>

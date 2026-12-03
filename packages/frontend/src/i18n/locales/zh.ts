@@ -1440,6 +1440,7 @@ const zh = {
 				"session-delete": "会话删除",
 			},
 			copyCommand: "复制命令",
+			close: "关闭",
 			copied: "已复制",
 			// 简报 key 之外的必要文案：元信息网格的状态/耗时行 label（running 显示「已运行」）
 			status: "状态",

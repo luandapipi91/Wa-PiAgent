@@ -269,3 +269,73 @@ test("内联卡片有「详情」按钮，点击打开弹窗", () => {
 	);
 	expect(screen.getByTestId(MODAL)).toBeTruthy();
 });
+
+// ===== 关闭与布局（用户反馈：弹窗关不掉、「打开」被挤成两行、命令挤压）=====
+
+test("头部有关闭按钮，点击调用 onClose", () => {
+	inject(base);
+	let closed = 0;
+	render(
+		<BackgroundTaskDetailModal
+			sessionId="s1"
+			taskId="bg-d1"
+			onClose={() => closed++}
+		/>,
+	);
+	fireEvent.click(
+		within(screen.getByTestId(MODAL)).getByTestId("bg-detail-close"),
+	);
+	expect(closed).toBe(1);
+});
+
+test("点击遮罩关闭", () => {
+	inject(base);
+	let closed = 0;
+	render(
+		<BackgroundTaskDetailModal
+			sessionId="s1"
+			taskId="bg-d1"
+			onClose={() => closed++}
+		/>,
+	);
+	fireEvent.click(screen.getByTestId("modal-overlay"));
+	expect(closed).toBe(1);
+});
+
+test("输出文件的「打开」按钮不被挤压：不换行、不收缩；路径可换行", () => {
+	inject({
+		...base,
+		outputFilePath: `/very/long/${"x".repeat(120)}.log`,
+	});
+	render(
+		<BackgroundTaskDetailModal
+			sessionId="s1"
+			taskId="bg-d1"
+			onClose={() => {}}
+		/>,
+	);
+	const btn = within(screen.getByTestId(MODAL)).getByTestId(
+		"bg-detail-open-output",
+	);
+	expect(btn.className).toContain("whitespace-nowrap");
+	expect(btn.className).toContain("shrink-0");
+});
+
+test("命令整行显示不截断（可换行），复制按钮在其右侧不收缩", () => {
+	inject({ ...base, command: `echo ${"y".repeat(200)}` });
+	render(
+		<BackgroundTaskDetailModal
+			sessionId="s1"
+			taskId="bg-d1"
+			onClose={() => {}}
+		/>,
+	);
+	const modal = screen.getByTestId(MODAL);
+	const cmd = within(modal).getByTestId("bg-detail-command");
+	expect(cmd.textContent).toContain("y".repeat(200));
+	expect(cmd.className).toContain("break-all");
+	expect(cmd.className).not.toContain("truncate");
+	const copy = within(modal).getByTestId("bg-detail-copy");
+	expect(copy.className).toContain("shrink-0");
+	expect(copy.className).toContain("whitespace-nowrap");
+});

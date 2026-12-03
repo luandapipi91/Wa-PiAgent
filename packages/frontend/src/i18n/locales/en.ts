@@ -1487,6 +1487,7 @@ const en = {
 				"session-delete": "Session delete",
 			},
 			copyCommand: "Copy command",
+			close: "Close",
 			copied: "Copied",
 			// Beyond the briefed keys: status/duration labels for the meta grid
 			// (running shows the live label instead)
