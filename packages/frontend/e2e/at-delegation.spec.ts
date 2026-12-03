@@ -170,7 +170,16 @@ test.describe.serial("@ 智能体直达委派", () => {
 			baseUrl: `http://127.0.0.1:${port}/v1`,
 			apiKey: "sk-e2e",
 			api: "openai-completions",
-			models: [{ id: "direct-model", contextWindow: 128000, maxTokens: 4096 }],
+			// supportsVision：pi 按模型能力决定是否内联图片；未声明会把附件降级为
+			// (image omitted) 文本占位，用例④的请求体断言将落空
+			models: [
+				{
+					id: "direct-model",
+					contextWindow: 128000,
+					maxTokens: 4096,
+					supportsVision: true,
+				},
+			],
 		});
 	});
 
@@ -398,5 +407,80 @@ test.describe.serial("@ 智能体直达委派", () => {
 		await expect(
 			page.getByTestId("text-block").filter({ hasText: /^DIRECT-OK$/ }),
 		).toHaveCount(0);
+	});
+
+	test("拖图片到弹窗任务编辑区：chip 出现、子代理请求体携带图片内容", async ({
+		page,
+	}) => {
+		test.setTimeout(150_000);
+		const projectName = `e2e-at-img-${randomUUID().slice(0, 8)}`;
+		const project = await createProject(projectName, `/tmp/${projectName}`);
+		const sessionId = "s-e2e-atimg-" + randomUUID().slice(0, 8);
+		await createSessionViaPrompt(project.id, {
+			agentName: "研发",
+			text: "会话初始化",
+			model: MODEL_ID,
+			sessionId,
+		});
+
+		await setUiPrefs(page, "zh", { collapseProcessByDefault: false });
+		await openSession(page, projectName, sessionId);
+		await expect(page.getByTestId("btn-stop")).toHaveCount(0, {
+			timeout: 60_000,
+		});
+		await selectModel(page, MODEL_ID);
+
+		// @ → 选 Explore → 弹窗
+		const textbox = page.locator(
+			'[data-testid="composer-input"] [contenteditable]',
+		);
+		await textbox.fill("@");
+		const menu = page.getByTestId("quick-invoke-menu");
+		await expect(menu).toBeVisible();
+		await menu.getByText(EXPLORE_ITEM, { exact: true }).click();
+		await expect(page.getByTestId("delegation-dialog")).toBeVisible();
+
+		// 拖一张图片到任务编辑区（真实浏览器 DataTransfer 构造，
+		// 与 composer-image-attachments.spec 同模式，走真实上传链路）
+		await page.getByTestId("delegation-task-box").evaluate((el, b64) => {
+			const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+			const dt = new DataTransfer();
+			dt.items.add(new File([bytes], "shot.png", { type: "image/png" }));
+			el.dispatchEvent(
+				new DragEvent("drop", {
+					dataTransfer: dt,
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+		}, PNG_BASE64);
+
+		// chip 出现（弹窗打开时页面上唯一的 attachment-list 在弹窗内）
+		const chips = page
+			.getByTestId("delegation-dialog")
+			.getByTestId("attachment-list");
+		await expect(chips.getByTestId("attachment-chip")).toHaveCount(1, {
+			timeout: 20_000,
+		});
+		await expect(chips.getByTestId("attachment-chip")).toContainText("图片1");
+
+		// 填任务（唯一标记供子代理请求识别）→ 确认 → 发送
+		await page
+			.getByTestId("delegation-task-input")
+			.fill("IMG-TASK-PNG42 只回复 IMG-DONE");
+		await page.getByTestId("delegation-confirm").click();
+		await expect(page.getByTestId("delegation-tray")).toBeVisible();
+		await page.getByTestId("composer-send").click();
+
+		// 假服务收到子代理请求（含任务标记）后，断言请求体携带图片内容
+		// （内核读附件文件转 base64 进多模态 content，原文在 raw body 里）
+		await expect
+			.poll(
+				() =>
+					llmRequests.find((r) => r.raw.includes("IMG-TASK-PNG42"))?.raw ??
+					"",
+				{ timeout: 90_000 },
+			)
+			.toContain(PNG_SIG);
 	});
 });
