@@ -1069,6 +1069,27 @@ export async function startKernel(opts?: {
 		() => void runAutoArchive(),
 		ARCHIVE_CHECK_INTERVAL_MS,
 	);
+// 后台任务日志定期清理：启动后立即一次，之后每小时一次。删除 3 天前已结束任务的 .log，
+// 记录（JSON）保留并标 outputPrunedAt（界面据此隐藏「查看输出」）；运行中的不动。
+const BACKGROUND_LOG_RETENTION_MS = 3 * 24 * 60 * 60 * 1000; // 3 天
+const BACKGROUND_LOG_PRUNE_INTERVAL_MS = 60 * 60 * 1000; // 1 小时
+async function runBackgroundLogPrune() {
+	try {
+		const r = await backgroundTasks.pruneLogs(BACKGROUND_LOG_RETENTION_MS);
+		if (r.prunedLogs > 0 || r.removedDirs > 0) {
+			console.log(
+				`[kernel] 后台任务日志清理：删除 ${r.prunedLogs} 个日志、${r.removedDirs} 个空目录（扫描 ${r.scanned} 条记录）`,
+			);
+		}
+	} catch (e) {
+		console.warn("[kernel] 后台任务日志清理失败:", e);
+	}
+}
+void runBackgroundLogPrune();
+const bgLogPruneTimer = setInterval(
+	() => void runBackgroundLogPrune(),
+	BACKGROUND_LOG_PRUNE_INTERVAL_MS,
+);
 
 	// 优雅退出：RPC 架构下每个会话是一个 pi 子进程，kernel 退出时必须统一回收，
 	// 避免孤儿进程滞留（SIGINT/SIGTERM 先 disposeAll 再停 server）。
@@ -1077,6 +1098,7 @@ export async function startKernel(opts?: {
 		console.log(`[kernel] ${signal} 收到，回收 pi 子进程并停止服务...`);
 		clearInterval(reapTimer);
 		clearInterval(archiveTimer); // 回收站自动归档
+		clearInterval(bgLogPruneTimer); // 后台任务日志清理
 		stopProxyWatch();
 		eventThrottle.dispose();
 		(server as any).kbWatchStopAll(); // 停止知识库文件监听 + 清运行登记表（fs.watch 句柄 + 轮询 interval）

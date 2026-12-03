@@ -209,3 +209,17 @@ test("点行打开详情弹窗（bg-detail）；点行内按钮不触发打开",
 	fireEvent.click(screen.getByTestId("bg-panel-stop"));
 	expect(screen.queryByTestId("bg-detail")).toBeNull();
 });
+
+test("日志已清理的终态行：无查看输出，仍可删除记录", () => {
+	useBackgroundTasksStore.setState({
+		tasksBySession: {
+			s1: {
+				"bg-pruned": task("bg-pruned", { status: "success", outputPrunedAt: "2026-12-06T00:00:00.000Z" }),
+			},
+		},
+	});
+	renderPanel();
+	expect(screen.queryAllByTestId("bg-panel-open-output")).toHaveLength(0);
+	expect(screen.getAllByTestId("bg-panel-delete")).toHaveLength(1);
+});
+

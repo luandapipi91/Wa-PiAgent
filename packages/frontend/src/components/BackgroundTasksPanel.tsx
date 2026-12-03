@@ -56,6 +56,20 @@ function PanelRow({
 			? formatDuration(finishedMs - startedAtMs)
 			: DASH;
 
+	// 查看输出：日志被定期清理（outputPrunedAt，任务结束 3 天后）后不再提供
+	const openOutputButton = task.outputPrunedAt ? null : (
+						<button
+							type="button"
+							data-testid="bg-panel-open-output"
+							onClick={(e) => {
+								e.stopPropagation();
+								openFileOrPreview(task.outputFilePath, sessionId);
+							}}
+							className="px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
+						>
+							{t("background.viewOutput")}
+						</button>
+	);
 	return (
 		<div
 			data-testid="bg-panel-row"
@@ -89,17 +103,7 @@ function PanelRow({
 			<div className="flex items-center gap-1 shrink-0">
 					{isRunning ? (
 						<>
-						<button
-							type="button"
-							data-testid="bg-panel-open-output"
-							onClick={(e) => {
-								e.stopPropagation();
-								openFileOrPreview(task.outputFilePath, sessionId);
-							}}
-							className="px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
-						>
-							{t("background.viewOutput")}
-						</button>
+						{openOutputButton}
 					<button
 						type="button"
 						data-testid="bg-panel-stop"
@@ -114,17 +118,7 @@ function PanelRow({
 						</>
 					) : (
 						<>
-						<button
-							type="button"
-							data-testid="bg-panel-open-output"
-							onClick={(e) => {
-								e.stopPropagation();
-								openFileOrPreview(task.outputFilePath, sessionId);
-							}}
-							className="px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
-						>
-							{t("background.viewOutput")}
-						</button>
+						{openOutputButton}
 						<button
 							type="button"
 							data-testid="bg-panel-delete"

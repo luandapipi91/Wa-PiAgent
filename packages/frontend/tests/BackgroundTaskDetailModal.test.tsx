@@ -341,3 +341,14 @@ test("命令整行显示不截断（可换行），复制按钮在其右侧不�
 	expect(copy.className).toContain("shrink-0");
 	expect(copy.className).toContain("whitespace-nowrap");
 });
+
+test("日志已清理（outputPrunedAt）→ 输出区显示「日志已清理」提示，无打开输出/打开完整输出，尾部摘要仍显示", () => {
+	inject({ ...base, outputPrunedAt: "2026-12-06T00:00:00.000Z" });
+	render(<BackgroundTaskDetailModal sessionId="s1" taskId="bg-d1" onClose={() => {}} />);
+	const modal = screen.getByTestId(MODAL);
+	expect(within(modal).queryByTestId("bg-detail-open-output")).toBeNull();
+	expect(within(modal).queryByTestId("bg-detail-open-full")).toBeNull();
+	expect(modal.textContent).toContain("日志已清理");
+	expect(within(modal).getByTestId("bg-detail-output-tail").textContent).toContain("built in 30s");
+});
+

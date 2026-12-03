@@ -198,3 +198,14 @@ test("卡片不把源码注释渲染成文本（JSX 子节点里的 // 注释泄
 	// 注释若泄漏会是卡片的兄弟文本节点，所以要断言整个容器
 	expect(container.textContent).not.toContain("详情弹窗");
 });
+
+test("日志已清理（outputPrunedAt）→ 不再提供查看输出，详情仍可打开", () => {
+	inject(task({ id: "bt1", status: "success", outputPrunedAt: "2026-12-06T00:00:00.000Z" }));
+	render(<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />);
+	const card = screen.getByTestId(CARD);
+	// 终态默认折叠：先展开再断言按钮区
+	fireEvent.click(screen.getByTestId(`${CARD}-header`));
+	expect(within(card).queryByTestId("bg-task-open-output")).toBeNull();
+	expect(within(card).getByTestId("bg-task-detail")).toBeTruthy();
+});
+

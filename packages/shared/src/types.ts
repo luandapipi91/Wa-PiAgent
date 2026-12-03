@@ -2147,6 +2147,8 @@ export interface BackgroundTaskRecord {
 	outputFilePath: string;
 	outputBytes?: number;
 	outputTail?: string[];
+	/** 终态且日志已被定期清理（3 天后）的时间；此时 outputFilePath 指向的文件不存在，只剩 outputTail 摘要 */
+	outputPrunedAt?: string;
 	error?: string;
 	toolCallId?: string;
 	writeBack?: { status: "pending" | "sent" | "skipped" | "failed"; at: string; reason?: string };

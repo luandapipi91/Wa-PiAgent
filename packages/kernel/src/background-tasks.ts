@@ -15,7 +15,7 @@
 //   且整份输出从不常驻内存。
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, closeSync, openSync, statSync } from "node:fs";
-import { open, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { open, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -529,6 +529,86 @@ export class BackgroundTaskManager {
 			removed++;
 		}
 		return removed;
+	}
+
+	/**
+	 * 定期清理（kernel 启动后每小时一次）：删除 retentionMs 之前结束的终态任务的 .log，
+	 * 记录（JSON）保留并标 outputPrunedAt（界面据此隐藏「查看输出」）；运行中的不动；
+	 * 记录已被删、只剩旧 .log 的孤儿文件按 mtime 一并清理；清空的会话目录删掉。
+	 */
+	async pruneLogs(
+		retentionMs: number,
+		now = Date.now(),
+	): Promise<{ scanned: number; prunedLogs: number; removedDirs: number }> {
+		const result = { scanned: 0, prunedLogs: 0, removedDirs: 0 };
+		const cutoff = now - retentionMs;
+		let sessionDirs: string[];
+		try {
+			sessionDirs = await readdir(tasksRoot());
+		} catch {
+			return result;
+		}
+		for (const sid of sessionDirs) {
+			const dir = join(tasksRoot(), sid);
+			let files: string[];
+			try {
+				files = await readdir(dir);
+			} catch {
+				continue;
+			}
+			let changed = false;
+			const recordIds = new Set<string>();
+			for (const f of files) {
+				if (!f.endsWith(".json")) continue;
+				const path = join(dir, f);
+				let rec: BackgroundTaskRecord;
+				try {
+					rec = JSON.parse(await readFile(path, "utf8")) as BackgroundTaskRecord;
+				} catch {
+					continue;
+				}
+				if (!rec?.id) continue;
+				result.scanned++;
+				recordIds.add(rec.id);
+				if (rec.status === "running" || rec.outputPrunedAt) continue;
+				const finishedAt = rec.finishedAt ? Date.parse(rec.finishedAt) : NaN;
+				if (!Number.isFinite(finishedAt) || finishedAt >= cutoff) continue;
+				await rm(join(dir, `${rec.id}.log`), { force: true }).catch(() => {});
+				rec.outputPrunedAt = new Date(now).toISOString();
+				await atomicWrite(path, JSON.stringify(rec)).catch(() => {});
+				result.prunedLogs++;
+				changed = true;
+				this.broadcast(changedEvent(rec));
+			}
+			// 孤儿日志：没有对应记录、且 mtime 早于 cutoff
+			for (const f of files) {
+				if (!f.endsWith(".log")) continue;
+				const id = f.slice(0, -".log".length);
+				if (recordIds.has(id)) continue;
+				const logPath = join(dir, f);
+				let mtimeMs: number;
+				try {
+					mtimeMs = (await stat(logPath)).mtimeMs;
+				} catch {
+					continue;
+				}
+				if (mtimeMs >= cutoff) continue;
+				await rm(logPath, { force: true }).catch(() => {});
+				result.prunedLogs++;
+				changed = true;
+			}
+			if (changed) {
+				try {
+					if ((await readdir(dir)).length === 0) {
+						await rm(dir, { recursive: true, force: true }).catch(() => {});
+						result.removedDirs++;
+					}
+				} catch {
+					/* 目录已不存在 */
+				}
+			}
+		}
+		return result;
 	}
 
 	// ============ 内部 ============

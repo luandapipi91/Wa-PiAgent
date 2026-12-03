@@ -6,7 +6,7 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rm, mkdtemp } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, mkdtemp, writeFile, utimes } from "node:fs/promises";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -228,6 +228,64 @@ describe("BackgroundTaskManager", () => {
 		expect(list[0].status).toBe("running");
 		expect(list[1].id).toBe("bg-old-disk");
 		await m.cancel(running.id, "user");
+	});
+
+	test("pruneLogs：3 天前已结束的任务删 .log 并标 outputPrunedAt（目录空则删）；最近与运行中的不动", async () => {
+		const { m, events } = newManager();
+		const now = Date.parse("2026-12-03T12:00:00.000Z");
+		const day = 86_400_000;
+		const iso = (ms: number) => new Date(ms).toISOString();
+		// 旧成功任务（4 天前结束）→ 清日志，记录保留
+		await presetOnDisk(
+			presetRecord({ id: "bg-old", sessionId: "s-prune-old", status: "success", startedAt: iso(now - 4 * day - 60_000), finishedAt: iso(now - 4 * day) }),
+		);
+		await writeFile(join(bgRoot(), "s-prune-old", "bg-old.log"), "x");
+		// 同目录：5 天前取消的（清）+ 1 天前成功的（不动）→ 只删旧日志，目录保留
+		await presetOnDisk(presetRecord({ id: "bg-old-cancel", sessionId: "s-prune-mix", status: "cancelled", finishedAt: iso(now - 5 * day), outputTail: ["last line"] }));
+		await writeFile(join(bgRoot(), "s-prune-mix", "bg-old-cancel.log"), "x");
+		await presetOnDisk(presetRecord({ id: "bg-new", sessionId: "s-prune-mix", status: "success", finishedAt: iso(now - 1 * day) }));
+		await writeFile(join(bgRoot(), "s-prune-mix", "bg-new.log"), "x");
+		// 运行中（10 天前开始）→ 不动
+		await presetOnDisk(presetRecord({ id: "bg-run", sessionId: "s-prune-run", status: "running", startedAt: iso(now - 10 * day) }));
+		await writeFile(join(bgRoot(), "s-prune-run", "bg-run.log"), "x");
+		// 孤儿日志：记录已被删、只剩 4 天前的 .log（按 mtime）→ 删，空目录一并删
+		await mkdir(join(bgRoot(), "s-prune-orphan"), { recursive: true });
+		const orphanLog = join(bgRoot(), "s-prune-orphan", "ghost.log");
+		await writeFile(orphanLog, "x");
+		await utimes(orphanLog, new Date(now - 4 * day), new Date(now - 4 * day));
+
+		const r = await m.pruneLogs(3 * day, now);
+
+		// scanned 含前面用例留在同一目录的记录，不写死
+		expect(r.prunedLogs).toBe(3);
+		expect(r.removedDirs).toBe(1);
+		expect(r.scanned).toBeGreaterThanOrEqual(4);
+		// 记录（JSON）保留，只清日志
+		expect(existsSync(join(bgRoot(), "s-prune-old", "bg-old.json"))).toBe(true);
+		expect(existsSync(join(bgRoot(), "s-prune-old", "bg-old.log"))).toBe(false);
+		expect(existsSync(join(bgRoot(), "s-prune-orphan"))).toBe(false);
+		expect(existsSync(join(bgRoot(), "s-prune-mix", "bg-old-cancel.log"))).toBe(false);
+		const oldCancel = JSON.parse(await readFile(taskJson("s-prune-mix", "bg-old-cancel"), "utf8"));
+		expect(oldCancel.outputPrunedAt).toBe(iso(now));
+		expect(oldCancel.outputTail).toEqual(["last line"]); // 尾部摘要保留
+		expect(existsSync(join(bgRoot(), "s-prune-mix", "bg-new.log"))).toBe(true);
+		expect(existsSync(join(bgRoot(), "s-prune-run", "bg-run.log"))).toBe(true);
+		// 两条被清理的记录各广播一次
+		expect(events.filter((e) => e.type === "background-task:changed").length).toBe(2);
+	});
+
+	test("pruneLogs 幂等：已标 outputPrunedAt 的记录再扫不重复计数与广播", async () => {
+		const { m, events } = newManager();
+		const now = Date.parse("2026-12-03T12:00:00.000Z");
+		const day = 86_400_000;
+		await presetOnDisk(presetRecord({ id: "bg-old", sessionId: "s-prune-2", status: "success", finishedAt: new Date(now - 4 * day).toISOString() }));
+		await m.pruneLogs(3 * day, now);
+		events.length = 0;
+		const r = await m.pruneLogs(3 * day, now);
+		// 同一测试目录里还有其他用例的文件，scanned 不写死；只断言不重复清理与广播
+		expect(r.prunedLogs).toBe(0);
+		expect(r.removedDirs).toBe(0);
+		expect(events.filter((e) => e.type === "background-task:changed").length).toBe(0);
 	});
 
 	test("reconcile：盘上 running → interrupted，writeBack pending → failed(kernel_exit)，孤儿目录删除", async () => {
