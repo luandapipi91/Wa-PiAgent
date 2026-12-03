@@ -87,7 +87,19 @@ function PanelRow({
 			</span>
 			{/* 行内按钮：stopPropagation（不触发行点击开详情）；失败 toast 由 store 负责 */}
 			<div className="flex items-center gap-1 shrink-0">
-				{isRunning ? (
+					{isRunning ? (
+						<>
+						<button
+							type="button"
+							data-testid="bg-panel-open-output"
+							onClick={(e) => {
+								e.stopPropagation();
+								openFileOrPreview(task.outputFilePath, sessionId);
+							}}
+							className="px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
+						>
+							{t("background.viewOutput")}
+						</button>
 					<button
 						type="button"
 						data-testid="bg-panel-stop"
@@ -99,8 +111,9 @@ function PanelRow({
 					>
 						{t("background.stop")}
 					</button>
-				) : (
-					<>
+						</>
+					) : (
+						<>
 						<button
 							type="button"
 							data-testid="bg-panel-open-output"
@@ -123,7 +136,7 @@ function PanelRow({
 						>
 							{t("background.delete")}
 						</button>
-					</>
+						</>
 				)}
 			</div>
 		</div>

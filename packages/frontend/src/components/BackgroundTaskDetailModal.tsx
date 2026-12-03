@@ -251,8 +251,19 @@ export function BackgroundTaskDetailModal({
 
 					{/* 输出区：running 实时提示；终态尾部输出 + 打开完整输出 */}
 					{isRunning ? (
-						<div className="mt-3 text-[calc(11px*var(--font-scale))] text-tertiary">
-							{t("background.outputLiveWriting", { path: task.outputFilePath })}
+						<div className="mt-3">
+							<div className="text-[calc(11px*var(--font-scale))] text-tertiary">
+								{t("background.outputLiveWriting", { path: task.outputFilePath })}
+							</div>
+							{/* 运行中也能查看已输出的内容：日志实时写文件，打开即当前内容 */}
+							<button
+								type="button"
+								data-testid="bg-detail-open-full"
+								onClick={() => openFileOrPreview(task.outputFilePath, sessionId)}
+								className="mt-2 px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
+							>
+								{t("background.detail.openFullOutput")}
+							</button>
 						</div>
 					) : (
 						<div className="mt-3">

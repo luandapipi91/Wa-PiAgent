@@ -90,7 +90,10 @@ test("result.details.taskId 对应运行中任务 → 显示命令、运行中�
 	const card = screen.getByTestId(CARD);
 	expect(card.textContent).toContain("npm run build");
 	expect(card.textContent).toContain("运行中");
-	expect(within(card).getByTestId("bg-task-stop")).toBeTruthy();
+	// 运行中：不提供停止（停止在面板/详情里），提供查看输出（日志实时写入，打开就是当前内容）与详情；按钮区靠右
+	expect(within(card).queryByTestId("bg-task-stop")).toBeNull();
+	expect(within(card).getByTestId("bg-task-open-output")).toBeTruthy();
+	expect(within(card).getByTestId("bg-task-detail").parentElement?.className).toContain("justify-end");
 });
 
 test("success → 绿色 tone、尾部输出可见、查看输出按钮、无停止按钮", () => {
@@ -156,15 +159,11 @@ test("result 有 taskId 但 store 无记录 → 显示状态未知、无 bg-task
 	expect(within(card).queryByTestId("bg-task-open-output")).toBeNull();
 });
 
-test("点击停止调用 store.cancel", async () => {
+test("卡片没有停止入口：不渲染 bg-task-stop，也不发 cancel 请求", () => {
 	inject(task({ id: "bt1", status: "running" }));
-	render(
-		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
-	);
-	await act(async () => {
-		fireEvent.click(within(screen.getByTestId(CARD)).getByTestId("bg-task-stop"));
-	});
-	expect(apiCalls[0].path).toBe("/api/sessions/s1/background-tasks/bt1/cancel");
+	render(<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />);
+	expect(within(screen.getByTestId(CARD)).queryByTestId("bg-task-stop")).toBeNull();
+	expect(apiCalls.filter((c) => c.path.includes("/cancel"))).toEqual([]);
 });
 
 test("点击查看输出调用 openFileOrPreview(outputFilePath, sessionId)", () => {

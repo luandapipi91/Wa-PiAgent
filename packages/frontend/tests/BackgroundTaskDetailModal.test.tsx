@@ -140,6 +140,8 @@ test("running：显示停止与「输出实时写入」，无删除；有 toolCa
 			onClose={() => {}}
 		/>,
 	);
+	// 运行中也可查看过程输出（日志实时写入）
+	expect(within(screen.getByTestId(MODAL)).getByTestId("bg-detail-open-full")).toBeTruthy();
 	expect(screen.getByTestId("bg-detail-stop")).toBeTruthy();
 	const text = screen.getByTestId(MODAL).textContent ?? "";
 	expect(text).toContain("输出实时写入");

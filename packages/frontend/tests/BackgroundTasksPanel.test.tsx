@@ -118,9 +118,9 @@ test("列出任务：运行中有停止，终态有查看输出与删除；清�
 	);
 	renderPanel();
 	expect(screen.getAllByTestId("bg-panel-row").length).toBe(2);
-	// running 行：停止按钮；终态行：查看输出 + 删除记录
+	// running 行：查看输出（过程中已输出的内容）+ 停止；终态行：查看输出 + 删除记录
 	expect(screen.getAllByTestId("bg-panel-stop").length).toBe(1);
-	expect(screen.getAllByTestId("bg-panel-open-output").length).toBe(1);
+	expect(screen.getAllByTestId("bg-panel-open-output").length).toBe(2);
 	expect(screen.getAllByTestId("bg-panel-delete").length).toBe(1);
 	// 状态标签（i18n）与耗时可见：running 实时秒数、终态 formatDuration
 	const text = screen.getByTestId("bg-panel").textContent ?? "";

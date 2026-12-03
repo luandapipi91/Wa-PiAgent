@@ -66,7 +66,6 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 	const task = useBackgroundTasksStore((s) =>
 		taskId ? s.tasksBySession[sessionId]?.[taskId] : undefined,
 	);
-	const cancel = useBackgroundTasksStore((s) => s.cancel);
 	// 状态派生：只有工具调用还在执行（result 未返回）才显示运行中；
 	// result 已返回但 store 无记录（taskId 有而记录缺失，或旧数据无 taskId）→
 	// 中性不可知态，不得误报运行中。
@@ -100,17 +99,11 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 			)
 			.join("\n") ?? "";
 	const tailLines = task?.outputTail?.slice(-TAIL_MAX_LINES) ?? [];
-	const hasStop = isRunning && !!taskId;
-	const hasOpenOutput = settled && !!task?.outputFilePath;
+	// 查看输出：任何状态都提供（日志实时写文件，运行中打开就是已输出的内容）；停止不放在卡片上（在面板/详情里）
+	const hasOpenOutput = !!task?.outputFilePath;
 	// 「详情」只在 taskId 已知时显示（裁决：result.details.taskId 存在才渲染）
 	const hasDetail = !!taskId;
 	const [detailOpen, setDetailOpen] = useState(false);
-
-	const handleStop = () => {
-		if (!taskId) return;
-		// 失败已在 store 内 toast（终止失败），调用方可忽略
-		cancel(sessionId, taskId).catch(() => {});
-	};
 
 	return (
 		<>
@@ -153,18 +146,8 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 							</pre>
 						)
 					)}
-					{(hasStop || hasOpenOutput || hasDetail) && (
-						<div className="mt-2 flex items-center gap-2">
-							{hasStop && (
-								<button
-									type="button"
-									data-testid="bg-task-stop"
-									onClick={handleStop}
-									className="px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-danger hover:border-danger transition-colors"
-								>
-									{t("background.stop")}
-								</button>
-							)}
+					{(hasOpenOutput || hasDetail) && (
+						<div className="mt-2 flex items-center justify-end gap-2">
 							{hasOpenOutput && (
 								<button
 									type="button"
