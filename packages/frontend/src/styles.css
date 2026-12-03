@@ -1625,11 +1625,6 @@ input[type="range"]::-moz-range-thumb {
 	color: var(--danger);
 }
 
-/* 连接状态点：海克斯青小圆点（设计稿 .led） */
-:root[data-theme="gilded"] [data-testid="session-conn-led"][data-state="ok"] {
-	background: #1da6ba;
-}
-
 
 /* ===== 主题：战术终端（tactical）===== */
 /* ===== 主题装饰：文件后缀标签 + 系统告警行（任务 4 追加） ===== */
@@ -2300,15 +2295,6 @@ input[type="range"]::-moz-range-thumb {
 
 :root[data-theme="tactical"] [data-testid="token-capsules"] > .token-capsule--cache-danger .token-value {
 	color: var(--danger);
-}
-
-/* 连接状态点：6px 青绿直角方块（设计稿 .led） */
-:root[data-theme="tactical"] [data-testid="session-conn-led"] {
-	border-radius: 0;
-}
-
-:root[data-theme="tactical"] [data-testid="session-conn-led"][data-state="ok"] {
-	background: var(--accent);
 }
 
 :root[data-theme="tactical"] [data-testid^="custom-"][data-warn="true"] {

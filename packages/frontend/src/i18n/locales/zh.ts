@@ -176,10 +176,8 @@ const zh = {
 		totalSplitMain: "主 {{main}}",
 		totalSplitSub: "子 {{sub}}",
 		cache: "缓存",
-		// 战术主题的引线标注（主线程）与连接状态点文案
+		// 战术主题的引线标注（主线程）文案
 		mainThreadLeader: "主线程 · MAIN",
-		connected: "已连接",
-		connDegraded: "连接异常",
 		projectFiles: "项目文件",
 		collapsePanel: "收起面板",
 		stop: "停止",

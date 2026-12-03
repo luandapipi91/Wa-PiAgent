@@ -207,29 +207,3 @@ test("引线标注只在战术主题渲染（其余主题 DOM 里不该有）", 
 		"主线程 · MAIN",
 	);
 });
-
-test("连接状态点：既有主题（light）下不渲染，避免外溢", async () => {
-	act(() => {
-		useUiPrefsStore.setState({ themeMode: "light" });
-	});
-	await renderHeader();
-	expect(screen.queryByTestId("session-conn-led")).toBeNull();
-});
-
-test("连接状态点：正常时 ok，Provider 降级时 degraded（不是假绿灯）", async () => {
-	// 连接点只在两套新主题渲染（既有主题不渲染），所以先切到战术主题
-	act(() => {
-		useUiPrefsStore.setState({ themeMode: "tactical" });
-	});
-	await renderHeader();
-	expect(screen.getByTestId("session-conn-led").getAttribute("data-state")).toBe(
-		"ok",
-	);
-
-	act(() => {
-		useSessionStore.setState({ netStatusBySession: { s1: "degraded" } });
-	});
-	expect(screen.getByTestId("session-conn-led").getAttribute("data-state")).toBe(
-		"degraded",
-	);
-});

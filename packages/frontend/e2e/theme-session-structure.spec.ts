@@ -220,13 +220,6 @@ test("鎏金：数值是深灰方块白字，路径海克斯青，状态/角色 
 	).toBe("rgb(205, 190, 145)");
 	// 引线标注不属于鎏金主题
 	expect(await page.getByTestId("session-main-thread").count()).toBe(0);
-	// 连接点：6px 青色圆点，非战术方块
-	const led = await page.getByTestId("session-conn-led").boundingBox();
-	expect(Math.round(led!.width)).toBe(6);
-	expect(
-		await style(page, '[data-testid="session-conn-led"]', "background-color"),
-	).toBe("rgb(29, 166, 186)");
-
 	// 缓存格：金底小胶囊，四边描边齐全——它是 token-capsules 的最后一个孩子，
 	// 曾因 `.token-capsule:last-child { border-right: 0 }` 被当末格吃掉右边框（用户截图反馈）
 	expect(
@@ -385,13 +378,6 @@ test("战术：数值白字 600 无色块，引线标注 16×1px，状态 tag �
 		.boundingBox();
 	expect(Math.round(line!.width)).toBe(16);
 	expect(Math.round(line!.height)).toBe(1);
-	// 连接点：直角青绿方块（设计稿 .led）
-	expect(
-		await style(page, '[data-testid="session-conn-led"]', "border-radius"),
-	).toBe("0px");
-	expect(
-		await style(page, '[data-testid="session-conn-led"]', "background-color"),
-	).toBe("rgb(15, 247, 150)");
 
 	await expectSingleRowLayout(page);
 });

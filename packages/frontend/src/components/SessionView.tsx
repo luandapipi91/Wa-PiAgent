@@ -118,11 +118,6 @@ export const SessionView = memo(function SessionView({
 	// themeMode 为 system 时实际主题只会落到 light/dark，不可能落到这两套，故直接比字符串。
 	const activeTheme = useUiPrefsStore((s) => s.themeMode);
 	const tacticalTheme = activeTheme === "tactical";
-	const decorationTheme = activeTheme === "tactical" || activeTheme === "gilded";
-	// Provider 连接状态（transient 网络错误）→ 顶栏连接状态点转危险色
-	const netDegraded = useSessionStore(
-		(s) => s.netStatusBySession[sessionId] === "degraded",
-	);
 
 	useEffect(() => {
 		// 进入该会话即视为「已读」，清掉会话列表的 new 角标
@@ -521,19 +516,6 @@ export const SessionView = memo(function SessionView({
 							</span>
 						)}
 					</button>
-					{/* 连接状态点：Provider 通道正常=成功色，transient 网络错误=危险色（设计稿 .led）。
-						与左侧 session-status-dot（agent 运行态）是两件事，别合并。
-						仅两套新主题渲染：既有主题的用户本来没这个元素，平白多一个绿点就是外溢。 */}
-					{decorationTheme && (
-						<span
-							className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 self-center ${netDegraded ? "bg-danger" : "bg-success"}`}
-							data-testid="session-conn-led"
-							data-state={netDegraded ? "degraded" : "ok"}
-							title={
-								netDegraded ? t("session.connDegraded") : t("session.connected")
-							}
-						/>
-					)}
 				</header>
 
 				{/* 队列面板：agent 运行中或有队列时显示 */}

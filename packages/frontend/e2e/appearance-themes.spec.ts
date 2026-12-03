@@ -307,12 +307,10 @@ for (const [theme, base] of Object.entries(DECOR_BASELINE)) {
 				tabRadius: ts?.borderRadius ?? null,
 				tabBg: ts?.backgroundColor ?? null,
 				extCount: document.querySelectorAll(".ep-ext").length,
-				connLedCount: document.querySelectorAll('[data-testid="session-conn-led"]').length,
 			};
 		});
 		// 既有主题下不得出现装饰层新增的元素
 		expect(m.extCount).toBe(0);
-		expect(m.connLedCount).toBe(0);
 		// tab 是装饰层改动过的元素，既有主题的样式必须与原值逐字一致
 		expect(m.tabRadius).toBe(base.tabRadius);
 		expect(m.tabBg).toBe(base.tabBg);

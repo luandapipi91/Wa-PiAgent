@@ -184,10 +184,8 @@ const en = {
 		totalSplitMain: "main {{main}}",
 		totalSplitSub: "sub {{sub}}",
 		cache: "Cache",
-		// 战术主题的引线标注（主线程）与连接状态点文案
+		// 战术主题的引线标注（主线程）文案
 		mainThreadLeader: "Main thread · MAIN",
-		connected: "Connected",
-		connDegraded: "Connection error",
 		projectFiles: "Project files",
 		collapsePanel: "Collapse panel",
 		stop: "Stop",
