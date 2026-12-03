@@ -6,7 +6,7 @@
 // - 单任务失败不连坐、不抛错（details.subagents 状态 failed/completed，content 含两个块）；
 // - attachRounds=1 时 spawn 收到的 promptText 以摘录开头、以任务原文结尾；
 // - image 附件经 buildPromptContent 读取后随 spawn extra.images 发送；
-// - 执行后 handle.pendingHostDelegation 挂结果，bridge ctx takeHostDelegation 一次性取走；
+// - 执行后 handle.pendingHostDelegations（FIFO 队列）追加结果，bridge ctx takeHostDelegation 从队首逐批取走；
 // - subagentAborts 级联中止后 message.details.interrupted === true。
 //
 // 构造方式与 agent-manager-host-prompt.test.ts 相同：ProjectStore 临时文件 +
@@ -193,7 +193,7 @@ test("runHostDelegations：两任务并行执行，发 subagent:progress（taskI
 	expect(forwarded.map((p) => p.event.taskIndex).sort()).toEqual([0, 1]);
 
 	// 结果消息形状：role=custom + 固定 customType + display + 时间戳
-	const m = handle.pendingHostDelegation;
+	const m = handle.pendingHostDelegations.at(-1);
 	expect(m).toBeTruthy();
 	expect(m.role).toBe("custom");
 	expect(m.customType).toBe(HOST_DELEGATION_CUSTOM_TYPE);
@@ -229,7 +229,7 @@ test("一个任务失败一个成功：message.details.subagents 状态分别为
 		delegationId: "host_mix",
 		delegations: [spec("Explore", "会炸的"), spec("Plan", "会成的")],
 	});
-	const m = handle.pendingHostDelegation;
+	const m = handle.pendingHostDelegations.at(-1);
 	expect(m).toBeTruthy();
 	expect(m.details.subagents[0].status).toBe("failed");
 	expect(m.details.subagents[1].status).toBe("completed");
@@ -293,7 +293,7 @@ test("任务带 image 附件：spawn 收到 extra.images 长度为 1（经 build
 	expect(runnerCalls[0]!.opts.images[0].mimeType).toBe("image/png");
 });
 
-test("执行后 handle.pendingHostDelegation 等于返回的消息；takeHostDelegation(toolCallId) 取走后变为 null", async () => {
+test("执行后 handle.pendingHostDelegations 追加返回的消息；takeHostDelegation(toolCallId) 从队首取走后为空", async () => {
 	const { session, am, handle } = await setup();
 	const { getBridgeSession } = await import("../bridge-registry");
 	behaviorFor = async () => ({ text: "ok", isError: false });
@@ -302,7 +302,7 @@ test("执行后 handle.pendingHostDelegation 等于返回的消息；takeHostDel
 		delegationId: "host_take",
 		delegations: [spec("Explore", "任务")],
 	});
-	const m = handle.pendingHostDelegation;
+	const m = handle.pendingHostDelegations.at(-1);
 	expect(m).toBeTruthy();
 	expect(m.details.toolCallId).toBe("host_take");
 	// bridge ctx 一次性取走（id 匹配）
@@ -311,7 +311,7 @@ test("执行后 handle.pendingHostDelegation 等于返回的消息；takeHostDel
 	const taken = ctx.takeHostDelegation!("host_take");
 	expect(taken).toBe(m);
 	// 取走后置空；再取返回 null
-	expect(handle.pendingHostDelegation).toBeNull();
+	expect(handle.pendingHostDelegations).toHaveLength(0);
 	expect(ctx.takeHostDelegation!("host_take")).toBeNull();
 	// id 不匹配：不清空、返回 null
 	behaviorFor = async () => ({ text: "ok", isError: false });
@@ -320,9 +320,54 @@ test("执行后 handle.pendingHostDelegation 等于返回的消息；takeHostDel
 		delegationId: "host_take2",
 		delegations: [spec("Explore", "任务二")],
 	});
-	expect(handle.pendingHostDelegation).toBeTruthy();
+	expect(handle.pendingHostDelegations.at(-1)).toBeTruthy();
 	expect(ctx.takeHostDelegation!("别的id")).toBeNull();
-	expect(handle.pendingHostDelegation?.details.toolCallId).toBe("host_take2");
+	expect(handle.pendingHostDelegations.at(-1)?.details.toolCallId).toBe("host_take2");
+});
+
+test("两条 pending 依序取尽（P-K1 FIFO）：上批未取走时下批 push 追加不覆盖；队首逐批取、id 不匹配队首不动队列", async () => {
+	const { session, am, handle } = await setup();
+	const { getBridgeSession } = await import("../bridge-registry");
+	behaviorFor = async () => ({ text: "ok", isError: false });
+	// 批次 1：扩展未取走（模拟 before_agent_start 的 fetch 失败），结果留在队列
+	await am.prompt(session.id, "已委派：批次一", {
+		model: MODEL,
+		delegationId: "host_q1",
+		delegations: [spec("Explore", "任务一")],
+	});
+	// 批次 2：仍未取走——push 追加，批次 1 不被覆盖丢失
+	await am.prompt(session.id, "已委派：批次二", {
+		model: MODEL,
+		delegationId: "host_q2",
+		delegations: [spec("Explore", "任务二")],
+	});
+	expect(handle.pendingHostDelegations.map((m: any) => m.details.toolCallId)).toEqual([
+		"host_q1",
+		"host_q2",
+	]);
+	const ctx = getBridgeSession(session.id)!;
+	// FIFO：先取队首（批次 1）
+	const first = ctx.takeHostDelegation!("host_q1");
+	expect(first?.details.toolCallId).toBe("host_q1");
+	expect(handle.pendingHostDelegations.map((m: any) => m.details.toolCallId)).toEqual([
+		"host_q2",
+	]);
+	// 再取批次 2，取尽后返回 null
+	const second = ctx.takeHostDelegation!("host_q2");
+	expect(second?.details.toolCallId).toBe("host_q2");
+	expect(handle.pendingHostDelegations).toHaveLength(0);
+	expect(ctx.takeHostDelegation!()).toBeNull();
+	// 新批次入队后：id 与队首不匹配 → 返回 null 且不动队列
+	behaviorFor = async () => ({ text: "ok", isError: false });
+	await am.prompt(session.id, "已委派：批次三", {
+		model: MODEL,
+		delegationId: "host_q3",
+		delegations: [spec("Explore", "任务三")],
+	});
+	expect(ctx.takeHostDelegation!("不是队首id")).toBeNull();
+	expect(handle.pendingHostDelegations.map((m: any) => m.details.toolCallId)).toEqual([
+		"host_q3",
+	]);
 });
 
 test("子代理进程异常退出（runner catch 兑底）不触发主回合中止：批次 interrupted 但用户未停止", async () => {
@@ -340,7 +385,7 @@ test("子代理进程异常退出（runner catch 兑底）不触发主回合中�
 		delegations: [spec("Explore", "会崩")],
 	});
 	// 批次 interrupted=true（消息形状不变，失败不连坐）
-	expect(handle.pendingHostDelegation?.details.interrupted).toBe(true);
+	expect(handle.pendingHostDelegations.at(-1)?.details.interrupted).toBe(true);
 	// 用户未停止：不调 abort、主回合不被中止（LLM 照常基于结果继续）
 	expect(fake.aborts).toBe(0);
 });
@@ -367,7 +412,7 @@ test("委派预执行期间用户点停止：子代理 interrupted、主 prompt 
 	wake();
 	await promptPromise;
 	// 子代理 interrupted、结果消息已挂（卡片可见）
-	expect(handle.pendingHostDelegation?.details.interrupted).toBe(true);
+	expect(handle.pendingHostDelegations.at(-1)?.details.interrupted).toBe(true);
 	// 主 prompt 仍被调用（用户消息与结果落盘 + pi 扩展 before_agent_start 投递，任务 6 机制）
 	expect(fake.prompted).toContain("已委派：慢任务");
 	// 随后主回合被中止：委派窗口的 abort()（1 次）+ prompt 后的主回合 abort（第 2 次）
@@ -397,7 +442,7 @@ test("中止：注册到 subagentAborts 的 AbortController 触发后，message.
 	for (const c of [...handle.subagentAborts]) c.abort();
 	wake();
 	await promptPromise;
-	const m = handle.pendingHostDelegation;
+	const m = handle.pendingHostDelegations.at(-1);
 	expect(m).toBeTruthy();
 	expect(m.details.interrupted).toBe(true);
 	expect(m.details.subagents[0].status).toBe("interrupted");

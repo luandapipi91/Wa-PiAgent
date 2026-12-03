@@ -349,10 +349,11 @@ interface SessionHandle {
 	/** 最近一次活跃时间戳（ms）：prompt / message_end / steer / 打开会话时刷新。
 	 *  供 reapIdleSessions 判断是否回收该会话子进程，避免每轮读盘。 */
 	lastActiveAt: number;
-	/** @ 宿主委派执行结果（任务 5）：本轮 prompt 发出前由 runHostDelegations 预执行挂入，
-	 *  pi 侧扩展在 before_agent_start 经 bridgeCtx.takeHostDelegation 一次性取走；
-	 *  取走（或下次执行覆盖）后为 null。 */
-	pendingHostDelegation: HostDelegationCustomMessage | null;
+	/** @ 宿主委派执行结果（任务 5，最终审查 P-K1 改 FIFO 队列）：本轮 prompt 发出前由
+	 *  runHostDelegations 预执行挂入（push），pi 侧扩展在 before_agent_start 经
+	 *  bridgeCtx.takeHostDelegation 从队首逐批取走；扩展取走失败时结果留在队列，
+	 *  下批投递只追加不覆盖，等待下轮 before_agent_start 继续取。 */
+	pendingHostDelegations: HostDelegationCustomMessage[];
 	/** @ 宿主委派执行器（_createSession 闭包，绑定本会话的 delegateTool/subagentAborts/进度槽位）：
 	 *  每任务构造摘录与附件后经 delegate 通道并发执行。返回 message（结果消息）与 userAborted
 	 *  （「用户停止」事实：闭包内 controller.signal.aborted，只有 abort/teardown 级联触发；
@@ -1385,8 +1386,9 @@ export class AgentManager {
 		};
 
 		// @ 宿主委派执行器（任务 5）：闭包绑定本会话的 delegateTool/subagentAborts/进度槽位。
-		// 在 _sendPromptNow 发 prompt 前调用：并发跑完委派批次，结果消息由调用方挂
-		// handle.pendingHostDelegation，pi 侧扩展经 bridgeCtx.takeHostDelegation 取走。
+		// 在 _sendPromptNow 发 prompt 前调用：并发跑完委派批次，结果消息由调用方 push 进
+		// handle.pendingHostDelegations（FIFO 队列），pi 侧扩展经 bridgeCtx.takeHostDelegation
+		// 从队首逐批取走。
 		// 返回 userAborted：「用户停止」事实，以本闭包的 controller.signal.aborted 为准——
 		// 只有 abort()/teardown 级联会触发它；runner 的 crash/探活超时兑底同样把批次标为
 		// interrupted，但不代表用户停止（失败不连坐，不能据此中止主回合）。
@@ -1635,14 +1637,15 @@ export class AgentManager {
 				}
 				return defaultCtx.handleTool(tool, toolCallId, params, signal);
 			},
-			// @ 宿主委派结果取走（任务 5，任务 6 的 pi 扩展在 before_agent_start 调用）：
-			// 缺省 id 无条件取走当前 pending；传 id 则必须与 details.toolCallId 相等才返回
-			//（扩展此刻并不知道 toolCallId，参数可选是给后续调用方的余地）。一次性消费。
+			// @ 宿主委派结果取走（任务 5，任务 6 的 pi 扩展在 before_agent_start 调用；
+			// 最终审查 P-K1：pending 改 FIFO 队列，扩展每轮循环逐批取尽）：
+			// 缺省 id 从队首取走一条；传 id 则必须与队首 details.toolCallId 相等才取走，
+			// 不匹配返回 null 且不动队列（防止误取非目标批次）。一次性消费。
 			takeHostDelegation: (id?: string) => {
-				const m = handle.pendingHostDelegation;
+				const m = handle.pendingHostDelegations[0];
 				if (!m) return null;
 				if (id !== undefined && m.details.toolCallId !== id) return null;
-				handle.pendingHostDelegation = null;
+				handle.pendingHostDelegations.shift();
 				return m;
 			},
 		};
@@ -1818,8 +1821,8 @@ export class AgentManager {
 			// @ 委派名单谓词：与 delegate 工具同一份 askToTargets，口径一致
 			canInvokeAgent: makeCanInvoke(askToTargets),
 			lastActiveAt: Date.now(),
-			// @ 宿主委派：结果消息挂点（pi 扩展经 bridgeCtx.takeHostDelegation 一次性取走）
-			pendingHostDelegation: null,
+			// @ 宿主委派：结果消息队列（FIFO，pi 扩展经 bridgeCtx.takeHostDelegation 从队首逐批取走）
+			pendingHostDelegations: [],
 			runHostDelegations,
 		};
 		const client = createClient({
@@ -2282,7 +2285,9 @@ export class AgentManager {
 					host.delegations,
 					handle.messages,
 				);
-				handle.pendingHostDelegation = run.message;
+				// P-K1：追加而非覆盖——上批结果若未被扩展取走（before_agent_start 取值失败
+				// 留在队列），本批 push 到队尾，两批都等后续 before_agent_start 循环取尽落盘。
+				handle.pendingHostDelegations.push(run.message);
 				hostAborted = run.userAborted;
 			}
 			await handle.client.prompt(

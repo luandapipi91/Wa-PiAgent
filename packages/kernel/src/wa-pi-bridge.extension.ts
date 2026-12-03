@@ -824,9 +824,13 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("before_agent_start", async () => {
-		// 宿主委派结果优先：有结果就走 steer 通道投递（卡片渲染 + 进本轮上下文）
-		const host = await fetchHostDelegation();
-		if (host) {
+		// 宿主委派结果优先：循环取尽后逐批 steer 投递（卡片渲染 + 进本轮上下文）。
+		// kernel 侧 pending 是 FIFO 队列（最终审查 P-K1）：上轮取值失败留下的批次也在
+		// 队列里，这里每轮循环从队首取一条，直到取空，历史批次不会被丢在内核里永不落盘。
+		// 上限 10：防端点异常持续返回非空时死循环卡住 agent 启动（正常远小于此）。
+		for (let i = 0; i < 10; i++) {
+			const host = await fetchHostDelegation();
+			if (!host) break;
 			await pi.sendMessage(
 				{
 					customType: host.customType,
