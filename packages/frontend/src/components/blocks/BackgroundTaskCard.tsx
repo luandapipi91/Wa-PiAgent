@@ -198,7 +198,7 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 				)
 			)}
 		</ProcessCard>
-		// 详情弹窗挂在卡片外层（ProcessCard 折叠不影响弹窗）；记录被删时弹窗自行 onClose
+		{/* 详情弹窗挂在卡片外层（ProcessCard 折叠不影响弹窗）；记录被删时弹窗自行 onClose */}
 		{detailOpen && taskId && (
 			<BackgroundTaskDetailModal
 				sessionId={sessionId}

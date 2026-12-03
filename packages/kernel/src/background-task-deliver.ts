@@ -3,7 +3,7 @@
 //
 // 分支：会话 active（运行中/冷启动排队中）→ tasks.holdDelivery 暂存，不投递，
 //   等桥接扩展在轮次间隙经 /bridge/background-results 取走注入；
-//   空闲 → invokeBackgroundNotify 唤起扩展命令起一轮（不 steer）；
+//   空闲 → 先 holdDelivery 暂存，再 invokeBackgroundNotify 唤起扩展命令（命令从暂存取结果起一轮，不 steer）；
 //   进程已回收 → 先 ensureStarted 再唤起；命令未注册 → 回退 steerMessage（旧行为兜底）；
 //   会话不存在或已软删 → skipped(session_deleted)。
 // flushHeldDeliveries 是 agent_settled 兵底：结果在最后一轮之后到达、run 结束前没经过
@@ -117,10 +117,17 @@ export function createBackgroundTaskDeliverer(deps: {
 	): Promise<WriteBack> => {
 		if (!agentManager.isSessionAlive(task.sessionId))
 			await agentManager.ensureStarted(task.projectId, session.primaryAgent, task.sessionId);
+		// 先暂存再唤起：扩展命令 __!wa_pi_bg_notify（以及 turn_end 钩子）都是从暂存取结果的，
+		// 不先暂存命令会取到空、什么都不注入，却把 writeBack 标成 sent——结果就此丢失。
+		await tasks.holdDelivery(task, text);
 		const ok = await agentManager.invokeBackgroundNotify(task.sessionId);
 		if (!ok) {
-			// 命令未注册（旧版本 pi / 扩展加载竞态）→ 回退 steer（今天的行为）
-			await agentManager.steerMessage(task.sessionId, text);
+			// 命令未注册（旧版本 pi / 扩展加载竞态）→ 取回暂存（避免之后被钩子重复注入），
+			// 逐条走今天的文本方式回退
+			const taken = await tasks.takeDeliveries(task.sessionId);
+			for (const t of taken.length > 0 ? taken : [text]) {
+				await agentManager.steerMessage(task.sessionId, t);
+			}
 		}
 		return { status: "sent", at: now() };
 	};

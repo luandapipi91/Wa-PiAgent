@@ -3,8 +3,9 @@
 // 定制消息通道改造后（结果不再进 kernel 引导槽/排队列表）：
 // - 会话 active（运行中/冷启动排队中）→ tasks.holdDelivery 暂存，不投递（不调 steerMessage）；
 //   writeBack 置 pending（reason=等待轮次间隙），等桥接扩展在轮次间隙取走。
-// - 会话空闲 → invokeBackgroundNotify 唤起扩展命令起一轮（不 steer）；进程已回收先
-//   ensureStarted 再唤起；命令未注册（false）→ 回退 steerMessage（旧行为兜底）。
+// - 会话空闲 → 先 holdDelivery 暂存，再 invokeBackgroundNotify 唤起扩展命令（命令从暂存取结果
+//   起一轮，不 steer）；进程已回收先 ensureStarted 再唤起；命令未注册（false）→ 取回暂存后回退
+//   steerMessage（旧行为兜底）。
 // - 软删或不存在 → skipped(session_deleted)；任何异常 → failed(reason)，不重试。
 // - flushHeldDeliveries（agent_settled 兵底）：无暂存直接返回；仍 active → 等钩子；
 //   唤起成功 → 交给钩子；未注册 → takeDeliveries 后逐条 steerMessage。
@@ -195,9 +196,36 @@ describe("createBackgroundTaskDeliverer", () => {
 		expect(capturedTexts).toEqual([]);
 	});
 
-	test("会话空闲 → invokeBackgroundNotify 唤起命令，不 steer；成功 → writeBack sent", async () => {
+	test("会话空闲 → 先 holdDelivery 再 invokeBackgroundNotify（命令从暂存取结果），不 steer；成功 → writeBack sent", async () => {
 		capturedTexts.length = 0;
 		const am = fakeAgentManager();
+		const tasks = fakeTasks();
+		// 模拟扩展命令的真实行为：唤起时去 kernel 取该会话暂存——取不到就什么都注入不了
+		let takenAtInvoke: string[] = [];
+		const deliver = createBackgroundTaskDeliverer({
+			agentManager: {
+				...am,
+				invokeBackgroundNotify: async (sid: string) => {
+					am.calls.push("invokeBackgroundNotify");
+					takenAtInvoke = await tasks.takeDeliveries(sid);
+					return true;
+				},
+			},
+			loadSessions: liveSessions,
+			tasks,
+		});
+		const out = await deliver(rec());
+		expect(am.calls).toEqual(["invokeBackgroundNotify"]);
+		expect(tasks.calls).toEqual(["hold:bg-1"]); // 唤起前已暂存
+		expect(takenAtInvoke).toHaveLength(1); // 命令取到了
+		expect(takenAtInvoke[0]).toContain("bg-1");
+		expect(capturedTexts).toEqual([]); // 不 steer
+		expect(out.writeBack?.status).toBe("sent");
+	});
+
+	test("命令未注册（invokeBackgroundNotify false）→ 取回暂存后回退 steerMessage，writeBack sent", async () => {
+		capturedTexts.length = 0;
+		const am = fakeAgentManager({ invokeBackgroundNotify: async () => false });
 		const tasks = fakeTasks();
 		const deliver = createBackgroundTaskDeliverer({
 			agentManager: am,
@@ -205,22 +233,9 @@ describe("createBackgroundTaskDeliverer", () => {
 			tasks,
 		});
 		const out = await deliver(rec());
-		expect(am.calls).toEqual(["invokeBackgroundNotify"]);
-		expect(tasks.calls).toEqual([]); // 不暂存
-		expect(capturedTexts).toEqual([]);
-		expect(out.writeBack?.status).toBe("sent");
-	});
-
-	test("命令未注册（invokeBackgroundNotify false）→ 回退 steerMessage，writeBack sent", async () => {
-		capturedTexts.length = 0;
-		const am = fakeAgentManager({ invokeBackgroundNotify: async () => false });
-		const deliver = createBackgroundTaskDeliverer({
-			agentManager: am,
-			loadSessions: liveSessions,
-			tasks: fakeTasks(),
-		});
-		const out = await deliver(rec());
 		expect(am.calls).toEqual(["invokeBackgroundNotify", "steerMessage"]);
+		expect(tasks.calls).toEqual(["hold:bg-1"]); // 先暂存过
+		expect(tasks.held).toHaveLength(0); // 回退时取回，避免之后被钩子重复注入
 		expect(out.writeBack?.status).toBe("sent");
 		const text = capturedTexts[0];
 		expect(text.startsWith("[")).toBe(true);
@@ -337,6 +352,13 @@ describe("createBackgroundTaskDeliverer", () => {
 			return r;
 		};
 		const tasks = fakeTasks();
+		// 真实命令会从暂存取走本会话结果：唤起后取一次
+		const origInvoke2 = am.invokeBackgroundNotify;
+		am.invokeBackgroundNotify = async (sid: string) => {
+			const r = await origInvoke2(sid);
+			await tasks.takeDeliveries(sid);
+			return r;
+		};
 		const deliver = createBackgroundTaskDeliverer({
 			agentManager: am,
 			loadSessions: liveSessions,
@@ -345,8 +367,9 @@ describe("createBackgroundTaskDeliverer", () => {
 		const a = await deliver(rec({ id: "bg-a" }));
 		const b = await deliver(rec({ id: "bg-b" }));
 		expect(am.calls).toEqual(["invokeBackgroundNotify"]);
-		expect(tasks.calls).toEqual(["hold:bg-b"]);
-		expect(tasks.held[0].taskId).toBe("bg-b");
+		// 两条都先暂存；a 被命令取走注入，b 留给轮次间隙的钩子
+		expect(tasks.calls).toEqual(["hold:bg-a", "hold:bg-b"]);
+		expect(tasks.held.map((h) => h.taskId)).toEqual(["bg-b"]);
 		expect(a.writeBack?.status).toBe("sent");
 		expect(b.writeBack?.status).toBe("pending");
 	});

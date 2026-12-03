@@ -186,3 +186,16 @@ test("点击查看输出调用 openFileOrPreview(outputFilePath, sessionId)", ()
 	);
 	expect(openOutputCalls).toEqual([["/tmp/out.log", "s1"]]);
 });
+
+test("卡片不把源码注释渲染成文本（JSX 子节点里的 // 注释泄漏回归）", () => {
+	useBackgroundTasksStore.setState({ tasksBySession: {} });
+	const { container } = render(
+		<BackgroundTaskCard
+			sessionId="s1"
+			toolCall={{ id: "tc-leak", name: "background_run", arguments: { command: "ls" } }}
+			result={result("bg-leak")}
+		/>,
+	);
+	// 注释若泄漏会是卡片的兄弟文本节点，所以要断言整个容器
+	expect(container.textContent).not.toContain("详情弹窗");
+});
