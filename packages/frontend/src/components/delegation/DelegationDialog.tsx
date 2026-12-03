@@ -108,9 +108,14 @@ export function DelegationDialog(props: {
 		(s) => s.projects.find((p) => p.id === props.projectId)?.cwd,
 	);
 
-	// 检测任务文本触发状态：agent（@）类型忽略——委派对象已锁定，弹窗内不 @ 其他智能体
+	// 检测任务文本触发状态：agent（@）与 command（/）两类触发都忽略——
+	// 委派对象已在标题锁定（不 @ 其他智能体）；/ 是命令语法，任务文本里出现
+	// 「空格 + / + 路径」类片段不应弹候选菜单（弹了也只有空列表 + 误导性 emptyText）
 	const rawTrigger = useMemo(() => detectTrigger(task), [task]);
-	const trigger = rawTrigger?.type === "agent" ? null : rawTrigger;
+	const trigger =
+		rawTrigger?.type === "agent" || rawTrigger?.type === "command"
+			? null
+			: rawTrigger;
 	const triggerType = trigger?.type ?? null;
 
 	// text 变化时重置 dismissed（同 ComposerInput：新触发可再次弹出）
@@ -238,8 +243,8 @@ export function DelegationDialog(props: {
 			id: draft?.id ?? crypto.randomUUID(),
 			agent: agent.id,
 			agentLabel: agent.name,
-			// 确认时把 $技能 / #文件 token 展开为纯文本引用（与主消息发送同规则）
-			task: expandTokens(task),
+			// 保持 chip token 原文，展开在发送链路（任务 13）
+			task,
 			model,
 			thinking,
 			attachRounds: attachEnabled ? attachRounds : 0,

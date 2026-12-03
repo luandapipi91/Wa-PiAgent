@@ -22,7 +22,6 @@ mock.module("../src/fs-client", () => ({
 }));
 
 import { DelegationDialog } from "../src/components/delegation/DelegationDialog";
-import { expandTokens } from "../src/quick-invoke/tokens";
 import type { SessionMessage, ThinkingLevel } from "@wa-pi/shared";
 
 const agent = { id: "Explore", name: "探索者", avatarColor: "#a32f27" };
@@ -155,7 +154,7 @@ test("isHistoryAvailable=false：附带开关禁用并显示「新会话暂无�
 	expect(screen.getByText("新会话暂无历史记录")).toBeTruthy();
 });
 
-test("任务含 $技能 与 #文件 芯片时确认返回展开后的文本（expandTokens）", () => {
+test("任务含 $技能 与 #文件 芯片时确认保持任务 token 原文（展开在发送链路）", () => {
 	const onConfirm = mock();
 	const draft = {
 		id: "d1",
@@ -173,15 +172,20 @@ test("任务含 $技能 与 #文件 芯片时确认返回展开后的文本（ex
 	fireEvent.click(btn);
 	expect(onConfirm).toHaveBeenCalledTimes(1);
 	const passed = onConfirm.mock.calls[0][0];
-	expect(passed.task).toBe(expandTokens("做 $[brainstorming] 与 #[src/a.ts]"));
-	expect(passed.task).toContain("/skill:brainstorming");
-	expect(passed.task).toContain("#path:src/a.ts");
+	expect(passed.task).toBe("做 $[brainstorming] 与 #[src/a.ts]");
 });
 
 test("输入 @ 不触发智能体选择器（无 QuickInvokeMenu type=agent）", () => {
 	renderDialog();
 	typeTask("@");
 	// agent 类型触发被忽略：不渲染 QuickInvokeMenu
+	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+});
+
+test("输入含 / 路径文本不触发命令菜单（command 触发忽略）", () => {
+	renderDialog();
+	typeTask("看看 /src/a.ts");
+	// / 是命令语法，与任务文本（如路径片段）冲突：不渲染 QuickInvokeMenu
 	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
 });
 

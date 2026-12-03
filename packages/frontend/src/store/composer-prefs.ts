@@ -56,7 +56,7 @@ export interface DelegationDraft {
 	agent: string;
 	/** 展示名（agent.name） */
 	agentLabel: string;
-	/** 任务文本；确认时已按 expandTokens 展开为纯文本引用（/skill:x、#path:x） */
+	/** 任务文本（chip token 原文形态 $[x]/#[y]）；展开在发送链路（任务 13，与主消息 expandTokens 同规则） */
 	task: string;
 	/** null = 跟随会话委派设置链 */
 	model: string | null;
