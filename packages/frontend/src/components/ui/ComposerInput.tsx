@@ -597,6 +597,15 @@ export function ComposerInput({
 			text.length === 0
 		)
 			return;
+		// @ 之后继续打查询词放行（最终审查 P-F2）：text 处于 /^@\S*$/ 形态时，
+		// insertText 只会积累查询词字符（裸 @/查询词被发送守卫视为空，语义自洽），
+		// 不破坏锁定态——否则第 2–5 张卡片无法打字过滤，只能裸 @ 滚列表。
+		// 敲过空格（如 "@E x"）形态已破坏，选择器已关，仍拦截。
+		if (
+			native.inputType === "insertText" &&
+			/^@\S*$/.test(text)
+		)
+			return;
 		if (
 			native.inputType === "deleteContentBackward" ||
 			native.inputType === "deleteContentForward" ||

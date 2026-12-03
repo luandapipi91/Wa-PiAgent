@@ -330,6 +330,25 @@ test("锁定态删除类 beforeinput 放行：deleteContent/Word Backward·Forwa
 	).toBe(false);
 });
 
+test("锁定态 @ 后续查询词输入放行：text=@（/^@\S*$/ 形态）insertText 不被阻止；含空格形态仍被拦截（P-F2）", () => {
+	render(<Harness initialDelegations={[draft("d1")]} />);
+	const editor = screen.getByRole("textbox");
+	// 锁定态空框输入 @ 放行（选择器唯一入口），此时输入框承载 "@"
+	expect(fireBeforeInput(editor, "insertText", "@").defaultPrevented).toBe(
+		false,
+	);
+	typeText(editor, "@");
+	// text="@" 后续 insertText（查询词字符）放行——第 2–5 张卡片可打字过滤
+	expect(fireBeforeInput(editor, "insertText", "E").defaultPrevented).toBe(
+		false,
+	);
+	// 含空格（"@E x"，形态已破坏、选择器已关）→ 仍被拦截
+	typeText(editor, "@E x");
+	expect(fireBeforeInput(editor, "insertText", "y").defaultPrevented).toBe(
+		true,
+	);
+});
+
 test("锁定态回形针按钮禁用（附件与卡片互斥）；删卡片后恢复可用", async () => {
 	render(<Harness initialDelegations={[draft("d1")]} />);
 	const attachBtn = screen.getByTestId(
