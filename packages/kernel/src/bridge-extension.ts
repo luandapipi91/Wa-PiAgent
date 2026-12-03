@@ -31,6 +31,9 @@ const FILE_SNAPSHOT_TARGET = join(GENERATED_DIR, "file-snapshot.ts");
 /** date-context.ts 在 GENERATED_DIR 的路径（bridge 扩展的相对 import 目标） */
 const DATE_CONTEXT_TARGET = join(GENERATED_DIR, "date-context.ts");
 
+/** background-notify.ts 在 GENERATED_DIR 的路径（bridge 扩展的相对 import 目标） */
+const BACKGROUND_NOTIFY_TARGET = join(GENERATED_DIR, "background-notify.ts");
+
 /**
  * 静态 bridge 扩展源文件。
  * - packaged：bun --compile --asset 嵌入编译产物 assets/ → 优先取。
@@ -85,10 +88,24 @@ function resolveDateContextSource(): string {
  return join(__dirname, "date-context.ts");
 }
 
+/**
+ * background-notify 源文件（与 wa-pi-bridge.extension.ts 同目录，位于 kernel/src）。
+ * - packaged：bun --compile --asset 嵌入编译产物 assets/ → 优先取。
+ * - dev：同路径即可。
+ */
+function resolveBackgroundNotifySource(): string {
+ const flat = join(__dirname, "background-notify.ts");
+ if (existsSync(flat)) return flat;
+ const inAssets = join(__dirname, "assets", "background-notify.ts");
+ if (existsSync(inAssets)) return inAssets;
+ return join(__dirname, "background-notify.ts");
+}
+
 const BRIDGE_EXTENSION_SOURCE = resolveBridgeExtensionSource();
 const TOOL_SCHEMAS_SOURCE = resolveToolSchemasSource();
 const FILE_SNAPSHOT_SOURCE = resolveFileSnapshotSource();
 const DATE_CONTEXT_SOURCE = resolveDateContextSource();
+const BACKGROUND_NOTIFY_SOURCE = resolveBackgroundNotifySource();
 
 /**
  * 部署 bridge 扩展到 GENERATED_DIR：复制静态扩展文件 + tool-schemas 依赖。
@@ -102,6 +119,7 @@ export async function ensureBridgeExtension(): Promise<string> {
  await writeFile(TOOL_SCHEMAS_TARGET, readFileSync(TOOL_SCHEMAS_SOURCE));
  await writeFile(FILE_SNAPSHOT_TARGET, readFileSync(FILE_SNAPSHOT_SOURCE));
  await writeFile(DATE_CONTEXT_TARGET, readFileSync(DATE_CONTEXT_SOURCE));
+ await writeFile(BACKGROUND_NOTIFY_TARGET, readFileSync(BACKGROUND_NOTIFY_SOURCE));
  await writeFile(BRIDGE_EXTENSION_PATH, readFileSync(BRIDGE_EXTENSION_SOURCE));
  return BRIDGE_EXTENSION_PATH;
 }

@@ -68,6 +68,10 @@ import {
 	localDateStr,
 	shouldInjectDateContext,
 } from "./date-context.ts";
+import {
+	buildResultMessage,
+	fetchPendingResults,
+} from "./background-notify.ts";
 
 // =========================================================================
 // kernel spawn pi 时注入的三个环境变量
@@ -853,13 +857,66 @@ export default function (pi: ExtensionAPI) {
 		};
 	};
 
-	pi.on("before_agent_start", () => {
-		const message = takeDateMessage();
-		return message ? { message } : undefined;
+	pi.on("before_agent_start", async () => {
+		// 日期提示（主通道）与后台任务回写（兵底）合并在同一个处理器：
+		// 两条都要注入时 content 用空行拼成一条，只占一个定制消息槽。
+		const dateMessage = takeDateMessage();
+		const bgMessage = await takeBackgroundResults();
+		const parts = [dateMessage?.content, bgMessage?.content].filter(
+			(p): p is string => typeof p === "string" && p.length > 0,
+		);
+		if (parts.length === 0) return undefined;
+		return {
+			message: {
+				// customType 取首个注入方的类型（合并只是省槽位，检索语义以日期优先）
+				customType: dateMessage?.customType ?? bgMessage!.customType,
+				content: parts.join("\n\n"),
+				display: false as const,
+			},
+		};
 	});
 
 	pi.on("tool_call", () => {
 		const message = takeDateMessage();
 		if (message) pi.sendMessage(message, { deliverAs: "steer" });
+	});
+
+	// ———— 后台任务回写注入（定制消息通道）————
+	// 回写不再经 kernel 引导槽/排队列表（不挤占用户可见队列）：结果暂存在 kernel
+	// BackgroundTaskManager，本扩展在轮次间隙向 /bridge/background-results 取走，
+	// 以 display:false 定制消息注入模型，走 pi 自己的 steer 队列。三个时机：
+	// - turn_end（主）：每条 assistant 回复 + 其工具调用执行完后触发，紧挨着取
+	//   steer 队列注入下一次模型请求——运行中任务的结果在下一个轮次间隙即见。
+	// - before_agent_start（兵底，上方）：新 run 首个请求即见，与日期提示同通道。
+	// - __!wa_pi_bg_notify 命令：kernel 在会话空闲时经 invokeBackgroundNotify 唤起，
+	//   triggerTurn 直接起一轮（agent_settled 竞态兵底 / 冷启动投递）。
+	// 取结果失败/超时在 fetchPendingResults 内部静默（console.warn），绝不影响轮次。
+	const takeBackgroundResults = async () => {
+		if (!BRIDGE_URL || !BRIDGE_TOKEN || !BRIDGE_SESSION_ID) return undefined;
+		const texts = await fetchPendingResults(
+			{ bridgeUrl: BRIDGE_URL, token: BRIDGE_TOKEN, timeoutMs: 2000 },
+			BRIDGE_SESSION_ID,
+		);
+		return buildResultMessage(texts);
+	};
+
+	pi.on("turn_end", async () => {
+		const message = await takeBackgroundResults();
+		if (message) pi.sendMessage(message, { deliverAs: "steer" });
+	});
+
+	// 内部回写唤起点：kernel（AgentManager.invokeBackgroundNotify）在会话空闲、
+	// 有暂存回写待消费时经 prompt("/__!wa_pi_bg_notify") 触发本命令，
+	// triggerTurn 起新一轮——空闲会话被回写内容主动唤醒。
+	// __! 前缀：wa-pi 内部专用命令命名空间，前端命令面板过滤不显示。
+	pi.registerCommand("__!wa_pi_bg_notify", {
+		description:
+			"wa-pi 内部命令：取走后台任务的暂存回写结果并注入模型（空闲会话由此起一轮）",
+		handler: async () => {
+			const message = await takeBackgroundResults();
+			// 空结果什么都不做：kernel 只在 hasHeldDeliveries 时才唤起，此处只是兕底
+			if (!message) return;
+			pi.sendMessage(message, { deliverAs: "steer", triggerTurn: true });
+		},
 	});
 }

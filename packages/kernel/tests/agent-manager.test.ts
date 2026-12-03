@@ -3825,3 +3825,51 @@ test("listGlobalTools() 不传描述索引时不给 MCP 项塞空描述，内置
 		if (t.source === "内置") expect(t.description?.length).toBeGreaterThan(0);
 	}
 });
+
+// ─── invokeBackgroundNotify（后台任务回写的命令唤起）──────────────────────
+
+test("invokeBackgroundNotify：命令已注册 → prompt(\"/__!wa_pi_bg_notify\") 且返回 true", async () => {
+	const { project, session, am, fakes } = await setup();
+	await am.ensureStarted(project.id, "dev", session.id);
+	fakes[0].commandsToReturn = [{ name: "__!wa_pi_bg_notify", source: "extension" }];
+
+	const ok = await am.invokeBackgroundNotify(session.id);
+
+	expect(ok).toBe(true);
+	expect(fakes[0].prompted).toEqual(["/__!wa_pi_bg_notify"]);
+});
+
+test("invokeBackgroundNotify：命令未注册 → 返回 false 且不 prompt", async () => {
+	const { project, session, am, fakes } = await setup();
+	await am.ensureStarted(project.id, "dev", session.id);
+	// commandsToReturn 默认空——模拟 __!wa_pi_bg_notify 未注册
+
+	const ok = await am.invokeBackgroundNotify(session.id);
+
+	expect(ok).toBe(false);
+	expect(fakes[0].prompted).toEqual([]);
+});
+
+test("invokeBackgroundNotify：会话 handle 不存在（进程已回收）→ false", async () => {
+	const { am } = await setup();
+	expect(await am.invokeBackgroundNotify("不存在的-session")).toBe(false);
+});
+
+test("invokeBackgroundNotify：getCommands/prompt 抛错 → console.warn 且返回 false，不抛", async () => {
+	const { project, session, am, fakes } = await setup();
+	await am.ensureStarted(project.id, "dev", session.id);
+	fakes[0].commandsToReturn = [{ name: "__!wa_pi_bg_notify", source: "extension" }];
+	fakes[0].nextPromptError = new Error("rpc 断开");
+
+	const warns: unknown[][] = [];
+	const spy = spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+		warns.push(args);
+	});
+	try {
+		const ok = await am.invokeBackgroundNotify(session.id);
+		expect(ok).toBe(false);
+		expect(warns.length).toBeGreaterThan(0);
+	} finally {
+		spy.mockRestore();
+	}
+});

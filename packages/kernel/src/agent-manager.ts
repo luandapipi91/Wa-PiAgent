@@ -2993,6 +2993,32 @@ export class AgentManager {
 		return this.sessions.get(sessionId)?.client?.isAlive() ?? false;
 	}
 
+	/**
+	 * 唤起后台任务回写通知命令（__!wa_pi_bg_notify）起一轮：桥接扩展在命令里向
+	 * kernel 取暂存回写文本并注入定制消息。照 _reloadIfDirty 的安全检查：发 prompt
+	 * 前先验证命令已注册，未注册返回 false（调用方回退 steer），避免把内部命令
+	 * 当普通消息发给 LLM。任何异常 → console.warn 并 false（调用方回退）。
+	 */
+	async invokeBackgroundNotify(sessionId: string): Promise<boolean> {
+		const handle = this.sessions.get(sessionId);
+		if (!handle) return false;
+		try {
+			const { commands } = await handle.client.getCommands();
+			const hasNotifyCmd = commands?.some(
+				(c: any) => c.name === "__!wa_pi_bg_notify",
+			);
+			if (!hasNotifyCmd) return false;
+			await handle.client.prompt("/__!wa_pi_bg_notify");
+			return true;
+		} catch (err) {
+			console.warn(
+				`[kernel] 会话 ${sessionId} 唤起后台任务通知命令失败:`,
+				err,
+			);
+			return false;
+		}
+	}
+
 	/** 重载当前会话配置：杀旧 pi 进程并用同一 agent 重建（技能/扩展变更生效） */
 	async reloadSession(sessionId: string): Promise<void> {
 		const handle = this.sessions.get(sessionId);

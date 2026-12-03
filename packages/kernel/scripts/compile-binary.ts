@@ -32,6 +32,7 @@ export const KERNEL_ASSET_FILES = [
 	join(KERNEL_SRC, "wa-pi-bridge.extension.ts"),
 	join(KERNEL_SRC, "file-snapshot.ts"),
 	join(KERNEL_SRC, "date-context.ts"),
+	join(KERNEL_SRC, "background-notify.ts"),
 	// web-access 扩展是预构建单文件 bundle（源码 + 依赖全内联）：扩展经 -e 加载时
 	// 无法解析裸 import，故 compileKernelBinary 先构建它再嵌入（见下方主流程）。
 	join(KERNEL_SRC, "assets", "web-access.bundle.js"),

@@ -133,6 +133,46 @@ export async function handleBridgeRequest(
   }
 }
 
+/**
+ * 处理 POST /bridge/background-results 的 JSON body：{ token, sessionId } →
+ * 校验 → 原子取出该会话的暂存回写文本。桥接扩展在轮次间隙（turn_end 钩子 /
+ * __!wa_pi_bg_notify 命令）经此端点拉取后台任务结果，不再走 kernel 引导槽。
+ * 校验失败/未注册返回结构化错误（由 ws-server 翻译成 HTTP 状态码）。
+ * deps.takeDeliveries 由 ws-server 传 BackgroundTaskManager.takeDeliveries。
+ */
+export type BackgroundResultsResponse =
+  | { ok: true; results: string[] }
+  | { ok: false; status: number; error: string };
+
+export async function handleBackgroundResultsRequest(
+  body: unknown,
+  deps: { takeDeliveries: (sessionId: string) => Promise<string[]> },
+): Promise<BackgroundResultsResponse> {
+  if (!body || typeof body !== "object") {
+    return { ok: false, status: 400, error: "invalid_body" };
+  }
+  const { token, sessionId } = body as Record<string, unknown>;
+  if (typeof token !== "string" || !verifyBridgeToken(token)) {
+    return { ok: false, status: 401, error: "invalid_token" };
+  }
+  if (typeof sessionId !== "string") {
+    return { ok: false, status: 400, error: "invalid_body" };
+  }
+  if (!sessions.has(sessionId)) {
+    return { ok: false, status: 404, error: "unknown_session" };
+  }
+  try {
+    const results = await deps.takeDeliveries(sessionId);
+    return { ok: true, results };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 // ---- 流式分支 ----
 
 /** 流式工具集合（仅这些走 NDJSON 流式，其余走旧同步路径）。

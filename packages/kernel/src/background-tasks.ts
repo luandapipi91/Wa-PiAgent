@@ -159,6 +159,8 @@ export class BackgroundTaskManager {
 	private readonly now: () => number;
 	/** taskId → 运行中条目（含刚 cancel 未 close 的终态条目，等 close 清理 fd） */
 	private readonly running = new Map<string, RunningEntry>();
+	/** 回写暂存（定制消息通道）：sessionId → FIFO 待注入文本队列（take 原子消费） */
+	private readonly held = new Map<string, Array<{ taskId: string; text: string }>>();
 	private onSettled?: (task: BackgroundTaskRecord) => Promise<void>;
 
 	constructor(deps: BackgroundTaskManagerDeps) {
@@ -432,6 +434,54 @@ export class BackgroundTaskManager {
 		disk.record.writeBack = writeBack;
 		await atomicWrite(disk.path, JSON.stringify(disk.record));
 		this.broadcast(changedEvent(disk.record));
+	}
+
+	// ---- 回写暂存（定制消息通道）----
+	// 会话运行中时结果不直接 steer（避免挤占引导槽/排队列表），先暂存在内存；
+	// 桥接扩展在轮次间隙经 /bridge/background-results 端点调 takeDeliveries 原子消费。
+
+	/** 暂存一条回写文本（会话运行中，等轮次间隙注入）；同时把任务 writeBack 置 pending+等待轮次间隙（落盘+广播） */
+	async holdDelivery(task: BackgroundTaskRecord, text: string): Promise<void> {
+		let list = this.held.get(task.sessionId);
+		if (!list) {
+			list = [];
+			this.held.set(task.sessionId, list);
+		}
+		list.push({ taskId: task.id, text });
+		await this.updateWriteBack(task.id, {
+			status: "pending",
+			at: new Date(this.now()).toISOString(),
+			reason: "等待轮次间隙",
+		});
+	}
+
+	/** 该会话是否有待注入的暂存回写 */
+	hasHeldDeliveries(sessionId: string): boolean {
+		return (this.held.get(sessionId)?.length ?? 0) > 0;
+	}
+
+	/**
+	 * 原子取出全部暂存文本（FIFO）并清空；每个对应任务 writeBack 置 sent（落盘+广播）。
+	 * 单个任务置 sent 失败只告警：文本已交给钩子消费，不回滚、不重试。
+	 */
+	async takeDeliveries(sessionId: string): Promise<string[]> {
+		const list = this.held.get(sessionId);
+		if (!list || list.length === 0) return [];
+		this.held.delete(sessionId);
+		for (const { taskId } of list) {
+			await this.updateWriteBack(taskId, {
+				status: "sent",
+				at: new Date(this.now()).toISOString(),
+			}).catch((e) =>
+				console.warn(`[background-tasks] 暂存消费置 sent 失败 ${taskId}:`, e),
+			);
+		}
+		return list.map((e) => e.text);
+	}
+
+	/** 暂存中的任务 id（FIFO 顺序；测试与回退路径用） */
+	heldTaskIds(sessionId: string): string[] {
+		return (this.held.get(sessionId) ?? []).map((e) => e.taskId);
 	}
 
 	/** 删除单条记录与 .log；任务运行中 → false 且不删；未知 → taskNotFound */

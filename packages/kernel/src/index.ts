@@ -6,7 +6,11 @@ import { syncCompactionOverrides } from "./compaction-overrides";
 import { AgentManager, IDLE_REAP_THRESHOLD_MS } from "./agent-manager";
 import { BackgroundTaskManager } from "./background-tasks";
 import { createBackgroundToolHandler } from "./background-task-tools";
-import { createBackgroundTaskDeliverer, deliverIfResult } from "./background-task-deliver";
+import {
+	createBackgroundTaskDeliverer,
+	deliverIfResult,
+	flushHeldDeliveries,
+} from "./background-task-deliver";
 import { WSServer } from "./ws-server";
 import { SkillManager } from "./skill-manager";
 import { ExtensionManager } from "./extension-manager";
@@ -468,6 +472,25 @@ export async function startKernel(opts?: {
 			// 渠道回复出口：agent_settled 时按 replyGranularity 组装 IM 回复。
 			// 必须在 throttle 之前——agent_settled 不可被节流丢弃（否则渠道收不到回复）。
 			channelManager.onSessionEvent(sessionId, event as any);
+			// 后台任务暂存回写的兵底：结果在最后一轮之后到达、run 结束前没经过
+			// turn_end 钩子的竞态下，由 kernel 在 settled 后主动唤起扩展命令消费暂存。
+			// setTimeout 0：不在事件回调栈内同步唤起（避免重入当前 run 的收尾）。
+			if (
+				(event as any)?.type === "agent_settled" &&
+				backgroundTasks.hasHeldDeliveries(sessionId)
+			) {
+				setTimeout(
+					() =>
+						void flushHeldDeliveries(
+							{
+								agentManager,
+								tasks: backgroundTasks,
+							},
+							sessionId,
+						),
+					0,
+				);
+			}
 			eventThrottle.handle({
 				type: "sdk:event",
 				projectId,
@@ -531,14 +554,18 @@ export async function startKernel(opts?: {
 	// 回填真实 agentManager（绕开 TS 的「构造时已确定」语义；opts 为 private 故用 any 桥接）
 	(server as any).opts.agentManager = agentManager;
 
-	// 后台任务终态回写：任务 settle 后把结果投回发起会话（deliverer 三分支：存活 steer /
-	// 进程回收 ensureStarted+steer / 软删或不存在 skip）；onWriteBack 接 updateWriteBack
-	//（落盘+广播），每次 writeBack 状态迁移都持久化——重启对账靠盘上 pending 识别中断。
+	// 后台任务终态回写：结果走 pi 定制消息通道（不再进 kernel 引导槽/排队列表）。
+	// - 会话 active → tasks.holdDelivery 暂存，等桥接扩展在轮次间隙（turn_end 钩子 /
+	//   __!wa_pi_bg_notify 命令）经 /bridge/background-results 取走注入；
+	// - 空闲 → invokeBackgroundNotify 唤起扩展命令起一轮；命令未注册回退 steer；
+	// - 软删或不存在 → skip。onWriteBack 接 updateWriteBack（落盘+广播），每次
+	//   writeBack 状态迁移都持久化——重启对账靠盘上 pending 识别中断。
 	// onSettled 收到的是尚未带 writeBack 的终态记录；cancelled/interrupted 由
 	// deliverIfResult 过滤不投递。广播与 updateWriteBack 的重复无妨（前端 upsert 幂等）。
 	const deliverBackgroundTask = deliverIfResult(
 		createBackgroundTaskDeliverer({
 			agentManager,
+			tasks: backgroundTasks,
 			// SessionEntity 直接传入（deletedAt 是 epoch ms，投递器同类型，无映射）
 			loadSessions: async () => (await projectStore.load()).sessions,
 			onWriteBack: (id, wb) => backgroundTasks.updateWriteBack(id, wb),

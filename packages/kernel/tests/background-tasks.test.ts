@@ -397,6 +397,70 @@ describe("BackgroundTaskManager 写回与记录管理", () => {
 		expect(existsSync(done.outputFilePath)).toBe(false);
 		expect(existsSync(taskJson("s16", run.id))).toBe(true);
 	});
+
+	// ---- 回写暂存（定制消息通道）：hold → 钩子/端点 take 原子消费 ----
+
+	/** 盘上造一条终态记录（不在 running 内存里，updateWriteBack 走盘上路径） */
+	async function presetFinished(sessionId: string, id: string) {
+		const rec = presetRecord({ id, sessionId, finishedAt: new Date().toISOString() });
+		await presetOnDisk(rec);
+		return rec;
+	}
+
+	test("holdDelivery：入暂存（has true、heldTaskIds 有序）、writeBack 置 pending+等待轮次间隙并落盘广播", async () => {
+		const { m, events } = newManager();
+		const rec = await presetFinished("s20", "bg-hold-a");
+		const eventsBefore = events.length;
+
+		expect(m.hasHeldDeliveries("s20")).toBe(false);
+		await m.holdDelivery(rec, "[后台任务结束] bg-hold-a\n全文");
+
+		expect(m.hasHeldDeliveries("s20")).toBe(true);
+		expect(m.heldTaskIds("s20")).toEqual(["bg-hold-a"]);
+		// writeBack 状态迁移：pending（reason=等待轮次间隙）落盘 + 广播
+		const disk = JSON.parse(await readFile(taskJson("s20", "bg-hold-a"), "utf8"));
+		expect(disk.writeBack).toMatchObject({ status: "pending", reason: "等待轮次间隙" });
+		expect(events.length).toBe(eventsBefore + 1);
+		expect(events[events.length - 1]).toMatchObject({
+			type: "background-task:changed",
+			sessionId: "s20",
+		});
+	});
+
+	test("takeDeliveries：FIFO 返回全部文本、清空暂存、每个任务 writeBack 置 sent 并广播", async () => {
+		const { m, events } = newManager();
+		const a = await presetFinished("s21", "bg-take-a");
+		const b = await presetFinished("s21", "bg-take-b");
+		const eventsBefore = events.length;
+		await m.holdDelivery(a, "文本A");
+		await m.holdDelivery(b, "文本B");
+		const beforeTake = events.length;
+
+		const texts = await m.takeDeliveries("s21");
+		expect(texts).toEqual(["文本A", "文本B"]); // FIFO：先 hold 先出
+		expect(m.hasHeldDeliveries("s21")).toBe(false); // 原子取出即清空
+		expect(m.heldTaskIds("s21")).toEqual([]);
+		// writeBack 变 sent（落盘 + 广播，两条）
+		for (const id of ["bg-take-a", "bg-take-b"]) {
+			const disk = JSON.parse(await readFile(taskJson("s21", id), "utf8"));
+			expect(disk.writeBack).toMatchObject({ status: "sent" });
+		}
+		expect(events.length).toBe(beforeTake + 2);
+
+		// 再 take → 空数组
+		expect(await m.takeDeliveries("s21")).toEqual([]);
+	});
+
+	test("takeDeliveries 按会话隔离：只取本会话暂存", async () => {
+		const { m } = newManager();
+		const a = await presetFinished("s22", "bg-iso-a");
+		const b = await presetFinished("s23", "bg-iso-b");
+		await m.holdDelivery(a, "s22 的文本");
+		await m.holdDelivery(b, "s23 的文本");
+		expect(await m.takeDeliveries("s22")).toEqual(["s22 的文本"]);
+		expect(m.hasHeldDeliveries("s22")).toBe(false);
+		expect(m.hasHeldDeliveries("s23")).toBe(true);
+	});
 });
 
 describe("tailOf", () => {

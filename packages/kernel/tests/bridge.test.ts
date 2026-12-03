@@ -29,6 +29,7 @@ import {
 	getBridgeToken,
 	handleBridgeRequest,
 	handleBridgeStream,
+	handleBackgroundResultsRequest,
 	makeDefaultBridgeContext,
 	type BridgeSessionContext,
 } from "../src/bridge-registry";
@@ -145,6 +146,11 @@ async function loadBridgeTools(env?: Record<string, string>) {
 	const dateContextSrc = join(import.meta.dir, "..", "src", "date-context.ts");
 	copyFileSync(dateContextSrc, dateContextFile);
 	tmpFiles.push(dateContextFile);
+	// 静态 bridge 扩展 import "./background-notify.ts"（回写注入），同上复制
+	const bgNotifyFile = join(import.meta.dir, "background-notify.ts");
+	const bgNotifySrc = join(import.meta.dir, "..", "src", "background-notify.ts");
+	copyFileSync(bgNotifySrc, bgNotifyFile);
+	tmpFiles.push(bgNotifyFile);
 	writeFileSync(file, generateBridgeExtension(), "utf8");
 	tmpFiles.push(file);
 	const mod = await import(pathToFileURL(file).href);
@@ -344,6 +350,62 @@ test("handleBridgeRequest：已注册 → 调用 ctx.handleTool 并透传结果"
 	expect(seen).toEqual([
 		{ tool: "memory_search", toolCallId: "tc9", params: { query: "任意" } },
 	]);
+});
+
+// ---- handleBackgroundResultsRequest（/bridge/background-results 端点） ----
+
+test("handleBackgroundResultsRequest：token 错误 → 401；缺 sessionId → 400；未注册 → 404", async () => {
+	const takeCalls: string[] = [];
+	const deps = {
+		takeDeliveries: async (sid: string) => {
+			takeCalls.push(sid);
+			return [];
+		},
+	};
+	const r401 = await handleBackgroundResultsRequest(
+		{ token: "wrong", sessionId: "s1" },
+		deps,
+	);
+	expect(r401.ok).toBe(false);
+	if (!r401.ok) expect(r401.status).toBe(401);
+	expect(takeCalls).toEqual([]); // 未过鉴权不得消费暂存
+
+	const r400 = await handleBackgroundResultsRequest({ token: getBridgeToken() }, deps);
+	expect(r400.ok).toBe(false);
+	if (!r400.ok) expect(r400.status).toBe(400);
+
+	const r404 = await handleBackgroundResultsRequest(
+		{ token: getBridgeToken(), sessionId: "nobody" },
+		deps,
+	);
+	expect(r404.ok).toBe(false);
+	if (!r404.ok) {
+		expect(r404.status).toBe(404);
+		expect(r404.error).toBe("unknown_session");
+	}
+	expect(takeCalls).toEqual([]);
+});
+
+test("handleBackgroundResultsRequest：已注册 → 原子取出暂存并返回 { results }", async () => {
+	const ctx: BridgeSessionContext = {
+		cwd: "/tmp",
+		handleTool: async () => ({ content: [], details: {} }),
+	};
+	registerBridgeSession("s1", ctx);
+	const taken: string[] = [];
+	const r = await handleBackgroundResultsRequest(
+		{ token: getBridgeToken(), sessionId: "s1" },
+		{
+			takeDeliveries: async (sid) => {
+				taken.push(sid);
+				return ["结果A", "结果B"];
+			},
+		},
+	);
+	expect(r.ok).toBe(true);
+	if (r.ok) expect(r.results).toEqual(["结果A", "结果B"]);
+	expect(taken).toEqual(["s1"]);
+	unregisterBridgeSession("s1");
 });
 
 // ---- makeDefaultBridgeContext：ask 复用逻辑 ----
@@ -611,6 +673,50 @@ test("/bridge/tool 路由：401 / 404 / 200", async () => {
 		});
 		expect(frames200[1].result.content[0].text).toBe("路由结果");
 		expect(frames200[1].result.details.via).toBe("http");
+	} finally {
+		await server.stop();
+	}
+});
+
+test("/bridge/background-results 路由：405 / 401 / 404 / 200 返回 { results }", async () => {
+	// fake manager：记录 takeDeliveries 调用（原子取暂存即端点消费点）
+	const takeCalls: string[] = [];
+	const backgroundTasks = {
+		takeDeliveries: async (sid: string) => {
+			takeCalls.push(sid);
+			return sid === "s1" ? ["回写文本"] : [];
+		},
+	} as any;
+	const { server, port } = await startTestServer({ backgroundTasks });
+	try {
+		const post = (body: unknown) =>
+			fetch(`http://127.0.0.1:${port}/bridge/background-results`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+
+		const r405 = await fetch(`http://127.0.0.1:${port}/bridge/background-results`);
+		expect(r405.status).toBe(405);
+
+		const r401 = await post({ token: "wrong", sessionId: "s1" });
+		expect(r401.status).toBe(401);
+		expect((await r401.json()).error).toBe("invalid_token");
+
+		const r404 = await post({ token: getBridgeToken(), sessionId: "nobody" });
+		expect(r404.status).toBe(404);
+		expect((await r404.json()).error).toBe("unknown_session");
+		expect(takeCalls).toEqual([]); // 未过鉴权/未注册不得消费暂存
+
+		registerBridgeSession("s1", {
+			cwd: "/tmp",
+			handleTool: async () => ({ content: [], details: {} }),
+		});
+		const r200 = await post({ token: getBridgeToken(), sessionId: "s1" });
+		expect(r200.status).toBe(200);
+		expect(await r200.json()).toEqual({ results: ["回写文本"] });
+		expect(takeCalls).toEqual(["s1"]);
+		unregisterBridgeSession("s1");
 	} finally {
 		await server.stop();
 	}

@@ -53,6 +53,10 @@ async function loadTools(transform?: (src: string) => string): Promise<any[]> {
 	const dateContextSrc = join(import.meta.dir, "..", "src", "date-context.ts");
 	copyFileSync(dateContextSrc, dateContextFile);
 	tmpFiles.push(dateContextFile);
+	const bgNotifyFile = join(import.meta.dir, "background-notify.ts");
+	const bgNotifySrc = join(import.meta.dir, "..", "src", "background-notify.ts");
+	copyFileSync(bgNotifySrc, bgNotifyFile);
+	tmpFiles.push(bgNotifyFile);
 	let src = generateBridgeExtension();
 	if (transform) src = transform(src);
 	writeFileSync(file, src, "utf8");
@@ -395,6 +399,10 @@ test("session_start 不再注册 custom() 兜底补丁（内置命令已由 pi �
 	const dateContextSrc = join(import.meta.dir, "..", "src", "date-context.ts");
 	copyFileSync(dateContextSrc, dateContextFile);
 	tmpFiles.push(dateContextFile);
+	const bgNotifyFile = join(import.meta.dir, "background-notify.ts");
+	const bgNotifySrc = join(import.meta.dir, "..", "src", "background-notify.ts");
+	copyFileSync(bgNotifySrc, bgNotifyFile);
+	tmpFiles.push(bgNotifyFile);
 	const src = generateBridgeExtension();
 	writeFileSync(file, src, "utf8");
 	tmpFiles.push(file);
@@ -426,7 +434,9 @@ test("session_start 不再注册 custom() 兜底补丁（内置命令已由 pi �
 
 	// pi 1.2.0：before_agent_start 对 custom run（扩展 triggerTurn 触发）同样触发，
 	// 返回的 message 两类 run 都会注入——日期注入与触发方式无关，故意不判 messageType。
-	const dateMsg = handlers["before_agent_start"]![0]({
+	// 处理器为 async（合并后台任务回写注入）：env 未注入时 takeBackgroundResults
+	// 短路返回 undefined，这里只剩日期消息。
+	const dateMsg = await handlers["before_agent_start"]![0]({
 		messageType: "custom",
 		message: {},
 	});

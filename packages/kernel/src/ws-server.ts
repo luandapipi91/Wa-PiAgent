@@ -71,6 +71,7 @@ import {
 import {
 	handleBridgeRequest,
 	handleBridgeStream,
+	handleBackgroundResultsRequest,
 	isBridgeStreamTool,
 	verifyBridgeToken,
 } from "./bridge-registry";
@@ -1124,6 +1125,24 @@ export class WSServer {
 					const r = await handleBridgeRequest(body, req.signal);
 					if (!r.ok) return Response.json({ error: r.error }, { status: r.status });
 					return Response.json(r.result, { status: 200 });
+				}
+				// 桥接扩展在轮次间隙拉取后台任务暂存回写（定划消息通道的取数端点）
+				if (url.pathname === "/bridge/background-results") {
+					if (req.method !== "POST")
+						return new Response("Method Not Allowed", { status: 405 });
+					let body: unknown;
+					try {
+						body = await req.json();
+					} catch {
+						return Response.json({ error: "invalid_json" }, { status: 400 });
+					}
+					if (!this.opts.backgroundTasks)
+						return Response.json({ error: "not_ready" }, { status: 503 });
+					const r = await handleBackgroundResultsRequest(body, {
+						takeDeliveries: (sid) => this.opts.backgroundTasks!.takeDeliveries(sid),
+					});
+					if (!r.ok) return Response.json({ error: r.error }, { status: r.status });
+					return Response.json({ results: r.results }, { status: 200 });
 				}
 				// pi 进程内 bridge 扩展上报本轮文件修改快照（文件修改清单）
 				if (url.pathname === "/bridge/file-changes") {
