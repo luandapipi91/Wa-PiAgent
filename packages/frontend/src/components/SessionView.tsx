@@ -158,6 +158,10 @@ export const SessionView = memo(function SessionView({
 			});
 		void (async () => {
 			try {
+				// 校准请求发起时刻：响应回来后由 calibrateStatus 与最近终态比对，
+				// 早于终态发出的过期快照（isActive/thinkingSince 是结束前的值）整体丢弃，
+				// 防止把 agent_end 已翻回 idle 的会话重新置 thinking 且永无事件可清。
+				const requestedAt = Date.now();
 				const messagesRes = await api.get(
 					`/api/sessions/${encodeURIComponent(sessionId)}/messages`,
 				);
@@ -176,7 +180,7 @@ export const SessionView = memo(function SessionView({
 				if (res.isActive) {
 					useSessionStore
 						.getState()
-						.setActiveStatus(sessionId, true, res.thinkingSince);
+						.calibrateStatus(sessionId, requestedAt, true, res.thinkingSince);
 				}
 			} finally {
 				useSessionStore.getState().setHistoryLoading(sessionId, false);

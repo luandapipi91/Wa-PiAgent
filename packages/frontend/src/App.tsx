@@ -205,16 +205,20 @@ export function App() {
 			useContactsStore.getState().loadContacts();
 			const sid = useProjectsStore.getState().currentSessionId;
 			if (sid) useSessionStore.getState().setHistoryLoading(sid, true);
-			if (sid)
+			if (sid) {
+				// requestedAt：校准响应由 calibrateStatus 防乱序——早于最近终态发出的过期快照丢弃，
+				// 防止迟到响应把 agent_end 已翻回 idle 的会话重新置 thinking（卡「思考中」bug）
+				const requestedAt = Date.now();
 				void fetch(`/api/sessions/${encodeURIComponent(sid)}/messages`)
 					.then((r) => r.json())
 					.then((body: any) => {
 						useSessionStore.getState().setMessages(sid, body.messages);
 						useSessionStore
 							.getState()
-							.setActiveStatus(sid, body.isActive, body.thinkingSince);
+							.calibrateStatus(sid, requestedAt, body.isActive, body.thinkingSince);
 						useSessionStore.getState().setHistoryLoading(sid, false);
 					});
+			}
 		});
 		const off = onMessage((e) => {
 			const ps = useProjectsStore.getState(); // 每次事件取最新，避免 stale

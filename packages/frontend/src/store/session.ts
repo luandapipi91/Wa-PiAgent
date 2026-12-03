@@ -39,6 +39,11 @@ interface SessionState {
 	// 会话级「开始思考」时间戳（ms）：status 转为 thinking 时记录，agent_end 清空。
 	// 供 SessionView 的计时器按会话独立计算已思考时长（切会话不重置/不沿用）。
 	thinkingSinceBySession: Record<string, number | null>;
+	// 会话级「最近终态」时刻（ms）：agent_end{willRetry:false} / auto_retry_end{success:false}
+	// / failTurn 时记录。calibrateStatus 用它丢弃早于终态发出的校准响应（乱序竞态守卫）——
+	// 迟到的 isActive=true 旧快照若晚于 agent_end 应用，会把已结束会话重新置 thinking
+	// 且永无事件可清（历史 bug：会话卡「思考中」1806s，只能手点停止）。
+	finalizedAtBySession: Record<string, number>;
 	// 未读标记：非当前会话收到「回复完成」（agent_end）时置 true，进入该会话清掉。
 	// 供会话列表 SessionRow 显示 new 角标。
 	unreadBySession: Record<string, boolean>;
@@ -141,6 +146,16 @@ interface SessionState {
 	/** 根据后端 isActive 设置会话 thinking/idle 状态；isActive 缺省（undefined）时不干预 */
 	setActiveStatus: (
 		sessionId: string,
+		isActive: boolean | undefined,
+		thinkingSince?: number | null,
+	) => void;
+	/** 带防乱序守卫的校准入口：/messages 响应必须在请求发出时仍新鲜才应用。
+	 *  requestedAt = fetch 发起时刻；早于该会话最近终态（finalizedAt）的响应一律丢弃——
+	 *  服务端快照生成于终态之前，其 isActive/thinkingSince 是过期值，晚到会覆盖
+	 *  agent_end 已翻转的 idle（SessionView/App 重连两处校准统一走此入口）。 */
+	calibrateStatus: (
+		sessionId: string,
+		requestedAt: number,
 		isActive: boolean | undefined,
 		thinkingSince?: number | null,
 	) => void;
@@ -386,6 +401,7 @@ export const useSessionStore = create<SessionState>((set) => {
 		streamingBySession: {},
 		statusBySession: {},
 		thinkingSinceBySession: {},
+		finalizedAtBySession: {},
 		optimisticEchoBySession: {},
 		historyLoadingBySession: {},
 		pendingBySession: {},
@@ -626,6 +642,15 @@ export const useSessionStore = create<SessionState>((set) => {
 				};
 			}),
 
+		calibrateStatus: (sessionId, requestedAt, isActive, thinkingSince) => {
+			// 乱序守卫：请求发出早于该会话最近终态 → 响应是过期快照，丢弃。
+			const finalizedAt = useSessionStore
+				.getState()
+				.finalizedAtBySession?.[sessionId];
+			if (finalizedAt != null && requestedAt < finalizedAt) return;
+			useSessionStore.getState().setActiveStatus(sessionId, isActive, thinkingSince);
+		},
+
 		setPendingPromptAt: (sessionId, at) =>
 			set((s) => {
 				if (s.pendingPromptAtBySession?.[sessionId] === at) return {};
@@ -690,6 +715,7 @@ export const useSessionStore = create<SessionState>((set) => {
 					streamingBySession: prune(s.streamingBySession),
 					statusBySession: prune(s.statusBySession),
 					thinkingSinceBySession: prune(s.thinkingSinceBySession),
+					finalizedAtBySession: prune(s.finalizedAtBySession),
 					unreadBySession: prune(s.unreadBySession),
 					optimisticEchoBySession: prune(s.optimisticEchoBySession),
 					historyLoadingBySession: prune(s.historyLoadingBySession),
@@ -720,6 +746,7 @@ export const useSessionStore = create<SessionState>((set) => {
 				streamingBySession: {},
 				statusBySession: {},
 				thinkingSinceBySession: {},
+				finalizedAtBySession: {},
 				optimisticEchoBySession: {},
 				historyLoadingBySession: {},
 				pendingPromptAtBySession: {},
@@ -766,6 +793,11 @@ export const useSessionStore = create<SessionState>((set) => {
 				thinkingSinceBySession: {
 					...s.thinkingSinceBySession,
 					[sessionId]: null,
+				},
+				// 兜底复位也是终态：同步更新防乱序时钟，让迟到的旧校准响应失效
+				finalizedAtBySession: {
+					...s.finalizedAtBySession,
+					[sessionId]: Date.now(),
 				},
 				optimisticEchoBySession: {
 					...s.optimisticEchoBySession,
@@ -1358,6 +1390,11 @@ export const useSessionStore = create<SessionState>((set) => {
 								...s.thinkingSinceBySession,
 								[sessionId]: null,
 							},
+							// 终态时刻：防乱序时钟源——早于此发出的 /messages 校准响应作废（calibrateStatus）
+							finalizedAtBySession: {
+								...s.finalizedAtBySession,
+								[sessionId]: Date.now(),
+							},
 							retryBySession,
 							// 合成 agent_end（abort/compact/扩展命令/删会话兜底广播）不含新回复，
 							// 不置未读；仅真实 agent_end 的 away 置位提醒。
@@ -1438,6 +1475,11 @@ export const useSessionStore = create<SessionState>((set) => {
 							thinkingSinceBySession: {
 								...s.thinkingSinceBySession,
 								[sessionId]: null,
+							},
+							// 重试耗尽/中止也是终态：同步防乱序时钟
+							finalizedAtBySession: {
+								...s.finalizedAtBySession,
+								[sessionId]: Date.now(),
 							},
 						};
 					});
