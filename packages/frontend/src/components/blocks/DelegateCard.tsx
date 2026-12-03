@@ -1,7 +1,9 @@
 import { memo, useState } from "react";
 import type {
+	AttachmentRef,
 	SubagentDetails,
 	SubagentProgressEvent,
+	ThinkingLevel,
 	ToolCall,
 	ToolResultMessage,
 	ToolStats,
@@ -11,6 +13,7 @@ import { useAutoCollapse } from "./useAutoCollapse";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Icon } from "../ui/Icon";
 import { Markdown } from "./Markdown";
+import { TaskChips } from "../delegation/TaskChips";
 import { useSessionStore } from "../../store/session";
 import { useUiPrefsStore } from "../../store/ui-prefs";
 import { useLiveElapsed } from "./useLiveElapsed";
@@ -22,6 +25,18 @@ interface Props {
 	toolCall: ToolCall;
 	result?: ToolResultMessage;
 	isStreaming?: boolean;
+	/** 每任务的委派元信息（host 委派卡片透传，按任务序号对齐；undefined 位/缺省 = 无元信息）。
+	 *  存在时任务清单在【agent】后渲染模型/思考/附带 pill，任务文本改用 TaskChips（附件 chips）。
+	 *  delegate 工具卡片 / 旧 fleet 历史记录不传 → 行为与现状完全一致。 */
+	taskMeta?: Array<DelegateTaskMeta | undefined>;
+}
+
+/** 单个任务的委派元信息（与 DelegationSpec 的元信息子集同构） */
+export interface DelegateTaskMeta {
+	model: string | null; // null = 跟随会话委派设置链
+	thinking: ThinkingLevel | null; // null = 跟随主代理
+	attachRounds: number; // 0 = 不附带
+	attachments: AttachmentRef[];
 }
 
 /** kernel 落在 tool result 上的 details。历史上有三种形状，故字段全部可选、按运行时实际形状取：
@@ -113,6 +128,34 @@ function extractAgentReplies(
 	return out as string[];
 }
 
+/** 任务元信息小 pill：模型（跟随主代理 / 型号短名）/ 思考 / 附带（不附带 / 附带 N 轮）。
+ *  口径与输入框样式 C 卡片（delegation/DelegationCard）一致；meta 缺省时不渲染（旧数据兼容）。 */
+function MetaPills({ meta }: { meta?: DelegateTaskMeta }) {
+	const { t } = useTranslation();
+	if (!meta) return null;
+	const modelText = meta.model
+		? (meta.model.split("/").pop() || meta.model)
+		: t("delegation.card.followMain");
+	const thinkingText = meta.thinking ?? t("delegation.card.followMain");
+	const attachText =
+		meta.attachRounds > 0
+			? t("delegation.card.attachRounds", { count: meta.attachRounds })
+			: t("delegation.card.attachNone");
+	return (
+		<span className="mx-1 inline-flex items-center gap-1 align-middle text-[calc(10px*var(--font-scale))] text-secondary">
+			<span className="whitespace-nowrap rounded-full border border-hairline bg-surface px-1.5 py-px">
+				{modelText}
+			</span>
+			<span className="whitespace-nowrap rounded-full border border-hairline bg-surface px-1.5 py-px">
+				{thinkingText}
+			</span>
+			<span className="whitespace-nowrap rounded-full border border-hairline bg-surface px-1.5 py-px">
+				{attachText}
+			</span>
+		</span>
+	);
+}
+
 /** 单个任务的统计行：`任务 N：调用了 X 个工具 成功 Y 失败 Z 执行中 W`。
  *  抽成独立组件以承载 useLiveElapsed（Hooks 不能在循环里调用）。
  *  统计来源：新数据优先 details.subagents[].toolStats（持久化、权威），旧 fleet 实时 progress 优先、
@@ -129,6 +172,7 @@ function DelegateTaskRow({
 	detailStatus,
 	replyText,
 	sessionId,
+	meta,
 	transcriptAgentId,
 	onViewTranscript,
 }: {
@@ -145,6 +189,8 @@ function DelegateTaskRow({
 	detailStatus?: SubagentDetails["subagents"][number]["status"];
 	replyText?: string;
 	sessionId: string;
+	/** 该任务的委派元信息：展开态状态行在 agent 名后渲染模型/思考/附带 pill（host 委派卡片用） */
+	meta?: DelegateTaskMeta;
 	/** 非空 = 该行有可查看的转录实例：整行可点，点击打开转录弹窗 */
 	transcriptAgentId?: string;
 	onViewTranscript?: (agentId: string) => void;
@@ -284,11 +330,12 @@ function DelegateTaskRow({
 							/>
 						</>
 					)}
-					{/* 状态行（agent · 状态 · 秒数）：渲染在回复之后，作为该子任务的尾部状态 */}
+					{/* 状态行（agent · 状态 · 秒数）：渲染在回复之后，作为该子任务的尾部状态；
+					    agent 名后附委派元信息 pill（host 委派卡片传入 meta 时） */}
 					{hasProgress && (
 						<div className="text-[calc(11px*var(--font-scale))] text-tertiary mt-1">
-							<span className="font-semibold">{agent}</span> ·{" "}
-							{statusText} · {seconds}s
+							<span className="font-semibold">{agent}</span>
+							<MetaPills meta={meta} /> · {statusText} · {seconds}s
 						</div>
 					)}
 				</div>
@@ -307,6 +354,7 @@ export const DelegateCard = memo(function DelegateCard({
 	toolCall,
 	result,
 	isStreaming,
+	taskMeta,
 }: Props) {
 	const args = toolCall.arguments as {
 		agent?: string;
@@ -592,7 +640,9 @@ export const DelegateCard = memo(function DelegateCard({
 			>
 				{isMulti ? (
 					<>
-						{/* 任务清单：任务 N：委派【agent】task */}
+						{/* 任务清单：任务 N：委派【agent】task；host 委派卡片（taskMeta 存在时）
+						    在【agent】后附模型/思考/附带 pill，任务文本用 TaskChips 渲染（含附件 chips）。
+						    旧数据（无 taskMeta）不渲染 pill，TaskChips 对纯文本任务仍渲染纯文本。 */}
 						{tasks.length > 0 && (
 							<div className="mb-1 space-y-1">
 								{tasks.map((tk, i) => (
@@ -602,7 +652,12 @@ export const DelegateCard = memo(function DelegateCard({
 										</span>
 										<span>
 											<span className="font-semibold">【{tk.agent}】</span>
-											{tk.task}
+											<MetaPills meta={taskMeta?.[i]} />
+											<TaskChips
+												task={tk.task}
+												attachments={taskMeta?.[i]?.attachments}
+												sessionId={sessionId}
+											/>
 										</span>
 									</div>
 								))}
@@ -647,6 +702,7 @@ export const DelegateCard = memo(function DelegateCard({
 										detailStatus={r.detailStatus}
 										replyText={r.replyText}
 										sessionId={sessionId}
+										meta={taskMeta?.[r.index - 1]}
 										transcriptAgentId={r.transcriptAgentId}
 										onViewTranscript={(agentId) =>
 											openTranscript({

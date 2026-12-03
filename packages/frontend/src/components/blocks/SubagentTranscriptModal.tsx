@@ -10,12 +10,18 @@
 // - **筛选纯前端**：全部 / 正文 / 思考 / 工具只过滤已拉到的段，绝不重新请求。
 // - 位置与尺寸记忆沿用 ui/Modal 的持久化键（对齐 FilePreviewModal）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionMessage, ToolCall, ToolResultMessage } from "@wa-pi/shared";
+import type {
+	AttachmentRef,
+	SessionMessage,
+	ToolCall,
+	ToolResultMessage,
+} from "@wa-pi/shared";
 import { api, ApiError } from "../../api-client";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Modal } from "../ui/Modal";
 import { MODAL_POS_KEYS } from "../ui/modal-position";
 import { MODAL_SIZE_KEYS } from "../ui/modal-size";
+import { TaskChips } from "../delegation/TaskChips";
 import { ThinkingCard } from "./ThinkingCard";
 import { ToolCallCard } from "./ToolCallCard";
 import { Markdown } from "./Markdown";
@@ -44,6 +50,8 @@ export interface TranscriptMeta {
 	taskIndex?: number | null;
 	/** 子代理收到的任务正文 */
 	task?: string;
+	/** 该任务随带的附件引用（host 委派透传；kernel meta 暂无此字段，取不到则只渲染文本 chip） */
+	attachments?: AttachmentRef[];
 	elapsedMs?: number;
 	usage?: {
 		input?: number;
@@ -536,7 +544,12 @@ function TranscriptDialog({
 												{t("blocks.delegate.taskLabel")}
 											</div>
 											<div className="text-secondary whitespace-pre-wrap break-words">
-												{meta.task}
+												{/* 兑底分支同样用 TaskChips 渲染：附件取 meta，取不到则只渲染文本 chip */}
+												<TaskChips
+													task={meta.task}
+													attachments={meta.attachments}
+													sessionId={sessionId}
+												/>
 											</div>
 										</div>
 									)}
@@ -553,7 +566,13 @@ function TranscriptDialog({
 														{t("blocks.delegate.taskLabel")}
 													</div>
 													<div className="text-secondary whitespace-pre-wrap break-words">
-														{s.text}
+														{/* 任务文本用 TaskChips 渲染（/skill 与 #path 变 chip；附件取 meta，
+														    取不到则只渲染文本 chip） */}
+														<TaskChips
+															task={s.text}
+															attachments={meta?.attachments}
+															sessionId={sessionId}
+														/>
 													</div>
 												</div>
 											)}
