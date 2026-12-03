@@ -90,7 +90,8 @@ test("KERNEL_ASSET_FILES: 全部资产真实存在且包含 preview-inspect.js",
   // 压缩守卫已移除（压缩彻底依托 pi 内置机制）：两个源文件不得再进资产清单
   expect(names).not.toContain("compaction-guard.extension.ts");
   expect(names).not.toContain("compaction-guard-core.ts");
-  expect(KERNEL_ASSET_FILES).toHaveLength(13);
+  expect(KERNEL_ASSET_FILES).toHaveLength(14); // 新增 background-notify.ts（回写注入，bridge 扩展相对 import）
+  for (const f of KERNEL_ASSET_FILES) expect(existsSync(f)).toBe(true);
   for (const f of KERNEL_ASSET_FILES) expect(existsSync(f)).toBe(true);
 });
 
@@ -110,6 +111,7 @@ test("stageAssetDir: 返回字面 assets 目录（bun 1.4.0 --asset 按目录名
     // bridge-extension.ts 固定读 __dirname/assets/，故嵌入目录必须字面叫 assets。
     expect(basename(dir)).toBe("assets");
     const expected = [
+      "background-notify.ts",
       "click.ts",
       "date-context.ts",
       "file-snapshot.ts",

@@ -42,6 +42,13 @@ async function loadExtensionHooks(): Promise<
 		dateContextFile,
 	);
 	tmpFiles.push(dateContextFile);
+	// bridge 扩展还 import "./background-notify.ts"（回写注入），同上复制
+	const bgNotifyFile = join(import.meta.dir, "background-notify.ts");
+	copyFileSync(
+		join(import.meta.dir, "..", "src", "background-notify.ts"),
+		bgNotifyFile,
+	);
+	tmpFiles.push(bgNotifyFile);
 
 	const mod = await import(pathToFileURL(extFile).href);
 	const handlers: Record<string, ((...args: any[]) => any)[]> = {};
