@@ -264,6 +264,16 @@ export function Composer({
         },
       )
       .catch((err) => {
+        // HTTP 发送失败（网络等，请求未达 kernel）时 host 批次一并回滚（P-F5）：
+        // 乐观卡片行 + 其前的乐观 user 行移除、卡片草稿还回输入框——否则卡片行
+        // 悬挂恒「执行中」。rollback 按 delegationId 凭据精确匹配，排队/并发下
+        // 过期批次不误还；排队路径无乐观行，仅清凭据并还回 drafts。
+        if (host) {
+          const drafts = useSessionStore
+            .getState()
+            .rollbackHostDelegation(sessionId, host.delegationId);
+          if (drafts) setSessionPrefs(sessionId, { delegations: drafts });
+        }
         console.error("[composer] 发送失败:", err);
         useSessionStore.getState().failTurn(sessionId);
       });

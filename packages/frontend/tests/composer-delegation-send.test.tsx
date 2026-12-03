@@ -30,6 +30,8 @@ import { buildHostDelegationUserText } from "@wa-pi/shared";
 import { expandTokens } from "../src/quick-invoke/tokens";
 
 const sent: { path: string; body?: any }[] = [];
+// P-F5：置位后下一次 api.post 返回 reject（HTTP 请求本身失败，如网络错误）
+let failNextPost = false;
 
 // App mount 的 projects load 会用响应覆盖本地 projects/sessions：
 // 一体化渲染用例把预置数据放进 holder，mock 的 /api/projects 据此返回
@@ -67,6 +69,11 @@ mock.module("../src/api-client", () => ({
 			),
 		post: (path: string, body?: any) => {
 			sent.push({ path, body });
+			// P-F5：failNextPost 置位时模拟 HTTP 请求本身失败（网络错误），测试回滚
+			if (failNextPost) {
+				failNextPost = false;
+				return Promise.reject(new Error("网络错误"));
+			}
 			return Promise.resolve({});
 		},
 		put: () => Promise.resolve({}),
@@ -174,6 +181,7 @@ function pushProvidersFixture() {
 
 beforeEach(() => {
 	sent.length = 0;
+	failNextPost = false;
 	delete projectsFixture.projects;
 	delete projectsFixture.sessions;
 	providersFixture.length = 0;
@@ -610,6 +618,38 @@ test("校验失败回滚：error(session.delegationsInvalid) → 乐观卡片行
 	expect(s.hostEchoBySession["s1"]).toBeUndefined();
 	// 卡片草稿还回输入框（可直接修正后重发）
 	expect(useComposerPrefsStore.getState().bySession["s1"]?.delegations).toEqual([d]);
+});
+
+test("HTTP 发送失败（网络错误）：带卡片时乐观卡片行回滚、卡片草稿还回输入框（P-F5）", async () => {
+	const d = makeDraft();
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		text: "",
+		delegations: [d],
+	};
+	render(<Composer sessionId="s1" agentName="dev" />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	failNextPost = true;
+	fireEvent.click(screen.getByTestId("composer-send"));
+	// 发送先乐观置入 user + custom 两行；HTTP 失败 catch 后全部回滚（卡片行
+	// 不悬挂恒「执行中」）。rollback 没执行时列表停在 2，此处 waitFor 超时告红。
+	await waitFor(() => {
+		const list = useSessionStore.getState().messagesBySession["s1"] ?? [];
+		expect(list.length).toBe(0);
+	});
+	// 卡片草稿还回输入框
+	expect(
+		useComposerPrefsStore.getState().bySession["s1"]?.delegations,
+	).toEqual([d]);
+	// 回滚凭据已清除
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toBeUndefined();
+	// failTurn 照常复位状态
+	expect(useSessionStore.getState().statusBySession["s1"]).toBe("idle");
 });
 
 test("排队分支补写凭据：运行中带卡片发送 → error(带 delegationId) → 卡片回到 prefs 且无乐观卡片行", async () => {
