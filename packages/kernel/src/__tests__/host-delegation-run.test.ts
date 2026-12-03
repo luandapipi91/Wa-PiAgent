@@ -27,7 +27,7 @@ import type { DelegationSpec } from "@wa-pi/shared";
 import type { RpcClient, RpcClientOpts } from "../rpc-client";
 import type { SubagentProgressEvent } from "@wa-pi/shared";
 import { makeFakeMcpAdmin } from "../../tests/helpers/fake-mcp-admin";
-import { pendingFile } from "../pending-messages";
+import { pendingFile, listAll } from "../pending-messages";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -448,4 +448,65 @@ test("中止：注册到 subagentAborts 的 AbortController 触发后，message.
 	expect(m.details.subagents[0].status).toBe("interrupted");
 	// 自己登记的 controller 已从表里移除
 	expect([...handle.subagentAborts]).toHaveLength(0);
+});
+
+test("client.prompt 失败：本批结果从 FIFO 移除（不产孤儿卡片），WAL 条目保留待重投", async () => {
+	const { session, am, fake, handle } = await setup();
+	behaviorFor = async () => ({ text: "ok", isError: false });
+	// 注入 prompt 失败：委派预执行成功（结果已 push FIFO）后 client.prompt 抛错
+	fake.nextPromptError = new Error("rpc 写失败（模拟网络闪断）");
+	let err: unknown;
+	try {
+		await am.prompt(session.id, "已委派：投递会失败的批次", {
+			model: MODEL,
+			delegationId: "host_promptfail",
+			delegations: [spec("Explore", "任务")],
+		});
+	} catch (e) {
+		err = e;
+	}
+	// 错误向上传播（前端回滚乐观行依赖该信号）
+	expect(err).toBeInstanceOf(Error);
+	// runner 已真实执行过（委派确实跑完了）
+	expect(runnerCalls).toHaveLength(1);
+	// 本批结果已被移除：队列空，下一次任意回合不会把它落盘成「孤儿卡片」
+	expect(handle.pendingHostDelegations).toHaveLength(0);
+	// busy 已复位（无孤儿思考态）
+	expect(handle.busy).toBe(false);
+	// WAL 条目保留：与崩溃恢复语义一致，重启后 drain 幂等重投重做委派
+	const all = await listAll(session.id);
+	expect(all).toHaveLength(1);
+	expect(all[0].delegationId).toBe("host_promptfail");
+});
+
+test("client.prompt 失败只移除本批：更早批次因取值失败残留的不受影响，继续等后续投递", async () => {
+	const { session, am, fake, handle } = await setup();
+	const { getBridgeSession } = await import("../bridge-registry");
+	// 批次 1：执行成功且未被扩展取走（模拟 before_agent_start 取值失败），结果留在队列
+	behaviorFor = async () => ({ text: "ok", isError: false });
+	await am.prompt(session.id, "已委派：批次一（残留）", {
+		model: MODEL,
+		delegationId: "host_res1",
+		delegations: [spec("Explore", "任务一")],
+	});
+	// 不清队列，直接断言批次 1 在队
+	expect(handle.pendingHostDelegations.map((m: any) => m.details.toolCallId)).toEqual(["host_res1"]);
+	// 批次 2：push 后 client.prompt 失败
+	fake.nextPromptError = new Error("rpc 写失败");
+	await am
+		.prompt(session.id, "已委派：批次二（失败）", {
+			model: MODEL,
+			delegationId: "host_res2",
+			delegations: [spec("Explore", "任务二")],
+		})
+		.catch(() => {});
+	// 只有本批（host_res2）被移除，批次 1 不被连坐
+	expect(
+		handle.pendingHostDelegations.map((m: any) => m.details.toolCallId),
+	).toEqual(["host_res1"]);
+	// 残留批次仍可被扩展按 id 正常取走
+	const ctx = getBridgeSession(session.id)!;
+	const taken = ctx.takeHostDelegation!("host_res1");
+	expect(taken?.details.toolCallId).toBe("host_res1");
+	expect(handle.pendingHostDelegations).toHaveLength(0);
 });

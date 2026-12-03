@@ -2310,6 +2310,17 @@ export class AgentManager {
 		} catch (err) {
 			handle.busy = false;
 			handle.thinkingSince = null;
+			// @ 委派批次已执行成功但 prompt 发送失败：本轮 prompt 视为未发生（前端已回滚
+			// 乐观行），结果消息无人消费——若留在 FIFO，下一次任意回合的扩展取尽循环会把
+			// 它落盘成「孤儿卡片」（无对应用户消息），且 WAL 重投还会重跑一遍委派造成重复。
+			// 按批次 id（details.toolCallId === delegationId）移除本批结果；更早批次因
+			// before_agent_start 取值失败残留的（toolCallId 不等于本批 id）不受影响，继续
+			// 等后续投递。崩溃恢复语义与此一致：FIFO 随进程消亡清空，WAL 保留重投重做。
+			if (host) {
+				handle.pendingHostDelegations = handle.pendingHostDelegations.filter(
+					(m) => m.details.toolCallId !== host.delegationId,
+				);
+			}
 			throw err;
 		}
 		// RPC resolve = pi 已接收该消息：确认消费，删除 pending WAL 条目。
