@@ -12,7 +12,7 @@ import {
 	BACKGROUND_ERROR_CODES,
 	BACKGROUND_MAX_CONCURRENT,
 	KernelError,
-	type BackgroundTaskRecord,
+	type BackgroundTaskRecord,	BACKGROUND_MAX_PER_SESSION,
 } from "@wa-pi/shared";
 import type { BackgroundTaskManager } from "./background-tasks";
 import type { BridgeToolResult } from "./bridge-registry";
@@ -134,6 +134,8 @@ async function runTool(
 function startErrorZh(code: string, detail?: string): string {
 	if (code === BACKGROUND_ERROR_CODES.concurrencyLimit)
 		return `后台任务已达上限 ${BACKGROUND_MAX_CONCURRENT} 个，请先终止部分任务`;
+	if (code === BACKGROUND_ERROR_CODES.sessionConcurrencyLimit)
+		return `本会话后台任务已达上限 ${BACKGROUND_MAX_PER_SESSION} 个，请先终止部分任务或等待其结束`;
 	if (code === BACKGROUND_ERROR_CODES.spawnFailed)
 		// 同一错误码两种来源：cwd 预检失败 vs shell 不可用，按 detail 区分文案
 		return detail?.includes("工作目录") ? "工作目录不存在" : "未找到可用的 bash";

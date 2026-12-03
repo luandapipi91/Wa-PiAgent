@@ -2164,12 +2164,15 @@ export const BACKGROUND_ERROR_CODES = {
 	taskNotFound: "background.taskNotFound",
 	notRunning: "background.notRunning",
 	concurrencyLimit: "background.concurrencyLimit",
+	sessionConcurrencyLimit: "background.sessionConcurrencyLimit",
 	spawnFailed: "background.spawnFailed",
 	running: "background.running",
 } as const;
 
 /** 全局并发运行的后台任务上限 */
 export const BACKGROUND_MAX_CONCURRENT = 8;
+/** 单会话并发运行上限（同一会话同时最多多少个后台任务运行中） */
+export const BACKGROUND_MAX_PER_SESSION = 3;
 
 /** 任务记录里保留的输出末尾行数上限 */
 export const OUTPUT_TAIL_MAX_LINES = 20;

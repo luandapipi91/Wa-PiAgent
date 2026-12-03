@@ -271,6 +271,20 @@ describe("BackgroundTaskManager", () => {
 		expect(existsSync(join(bgRoot(), "s10"))).toBe(false);
 	});
 
+	test("单会话运行中上限 3：第 4 个被拒 sessionConcurrencyLimit，其他会话仍可启动", async () => {
+		const { m } = newManager();
+		for (let i = 0; i < 3; i++) {
+			await m.start({ sessionId: "s-ps", projectId: "p1", cwd: tmpDir, command: "sleep 31" });
+		}
+		const code = await errorCodeOf(
+			m.start({ sessionId: "s-ps", projectId: "p1", cwd: tmpDir, command: "echo x" }),
+		);
+		expect(code).toBe("background.sessionConcurrencyLimit");
+		// 其他会话不受这个会话的计数影响
+		const other = await m.start({ sessionId: "s-ps-other", projectId: "p1", cwd: tmpDir, command: "sleep 31" });
+		expect(other.status).toBe("running");
+	});
+
 	test("并发上限全局生效：跨会话计数，第 maxConcurrent+1 个被拒", async () => {
 		const { m } = newManager({ maxConcurrent: 2 });
 		await m.start({ sessionId: "s-cc-1", projectId: "p1", cwd: tmpDir, command: "sleep 30" });

@@ -22,6 +22,7 @@ import { join } from "node:path";
 import {
 	WA_PI_DIR,
 	BACKGROUND_MAX_CONCURRENT,
+	BACKGROUND_MAX_PER_SESSION,
 	OUTPUT_TAIL_MAX_LINES,
 	OUTPUT_TAIL_MAX_BYTES,
 	BACKGROUND_ERROR_CODES,
@@ -187,6 +188,14 @@ export class BackgroundTaskManager {
 		for (const e of this.running.values()) if (e.record.status === "running") active++;
 		if (active >= this.maxConcurrent)
 			throw new KernelError(BACKGROUND_ERROR_CODES.concurrencyLimit);
+		// 单会话上限：同一会话同时最多 BACKGROUND_MAX_PER_SESSION 个运行中（防 agent 循环派发挤占单会话）
+		let sessionActive = 0;
+		for (const e of this.running.values())
+			if (e.record.status === "running" && e.record.sessionId === input.sessionId) sessionActive++;
+		if (sessionActive >= BACKGROUND_MAX_PER_SESSION)
+			throw new KernelError(BACKGROUND_ERROR_CODES.sessionConcurrencyLimit, {
+				sessionId: input.sessionId,
+			});
 
 		const shell = this.resolveShell();
 		if (!shell)

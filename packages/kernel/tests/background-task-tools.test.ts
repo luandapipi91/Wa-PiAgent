@@ -378,3 +378,16 @@ describe("handleTool 分发 background_*", () => {
 		expect((r.details as { error?: string }).error).toBe("注册表炸了");
 	});
 });
+
+test("background_run 单会话超 3 → 「本会话后台任务已达上限 3 个」文本（不抛）", async () => {
+	const manager = makeManager();
+	const handler = createBackgroundToolHandler(manager);
+	for (let i = 0; i < 3; i++) {
+		await handler("s-limit", "p1", tmp, "background_run", { command: "sleep 30" });
+	}
+	const r = await handler("s-limit", "p1", tmp, "background_run", { command: "sleep 30" });
+	expect(await textOf(r)).toBe(
+		"无法启动后台任务：本会话后台任务已达上限 3 个，请先终止部分任务或等待其结束",
+	);
+	await manager.cancelAll();
+});

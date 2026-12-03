@@ -461,7 +461,7 @@ export const PreviewOpenParamsSchema = Type.Object({
 // =========================================================================
 
 export const BACKGROUND_RUN_DESCRIPTION =
-  "在后台运行 shell 命令并立即返回。输出实时写入文件，结束后结果自动回写本会话；长任务用它避免阻塞当前轮。";
+  "在后台运行 shell 命令并立即返回。输出实时写入文件，结束后结果自动回写本会话；长任务用它避免阻塞当前轮。同一会话同时最多 3 个运行中。";
 export const BACKGROUND_STATUS_DESCRIPTION =
   "查询本会话后台任务的状态：传 taskId 看单个任务详情（含输出末尾），不传列出全部。";
 export const BACKGROUND_CANCEL_DESCRIPTION =
