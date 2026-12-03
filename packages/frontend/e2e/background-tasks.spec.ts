@@ -226,8 +226,8 @@ test.describe.serial("后台任务", () => {
 		// 3. 卡片显示命令与「运行中」，角标 1（卡片内查询用 locator 链限定）
 		await expect(card).toContainText(COMMAND);
 		await expect(card).toContainText("运行中");
-		// 运行中：卡片提供查看输出（日志实时写入）、不提供停止；按钮区靠右
-		await expect(card.getByTestId("bg-task-open-output")).toBeVisible();
+		// 运行中：卡片只有「详情」（查看输出走详情弹窗），不提供停止
+		await expect(card.getByTestId("bg-task-open-output")).toHaveCount(0);
 		await expect(card.getByTestId("bg-task-stop")).toHaveCount(0);
 		await expect(page.getByTestId("bg-badge")).toHaveText("1");
 
@@ -299,7 +299,7 @@ test.describe.serial("后台任务", () => {
 		await expect(card.getByTestId("bg-task-output-tail")).toContainText(
 			"177 pass",
 		);
-		await expect(card.getByTestId("bg-task-open-output")).toBeVisible();
+		await expect(card.getByTestId("bg-task-open-output")).toHaveCount(0);
 
 		// 详情弹窗：退出码 0、回写「已送达」
 		await card.getByTestId("bg-task-detail").click();

@@ -14,7 +14,6 @@ import { useLiveElapsed } from "./useLiveElapsed";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Icon } from "../ui/Icon";
 import { useBackgroundTasksStore } from "../../store/background-tasks";
-import { openFileOrPreview } from "../../open-file-preview";
 import { BackgroundTaskDetailModal } from "../BackgroundTaskDetailModal";
 
 interface Props {
@@ -99,10 +98,6 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 			)
 			.join("\n") ?? "";
 	const tailLines = task?.outputTail?.slice(-TAIL_MAX_LINES) ?? [];
-	// 查看输出：任何状态都提供（日志实时写文件，运行中打开就是已输出的内容）；停止不放在卡片上（在面板/详情里）
-	// outputFileExists 由 kernel 在 list/get 时按文件实际是否存在给出（undefined = 未知，按存在处理）
-	const hasOpenOutput =
-		!!task?.outputFilePath && !task.outputPrunedAt && task.outputFileExists !== false;
 	// 「详情」只在 taskId 已知时显示（裁决：result.details.taskId 存在才渲染）
 	const hasDetail = !!taskId;
 	const [detailOpen, setDetailOpen] = useState(false);
@@ -148,20 +143,8 @@ export const BackgroundTaskCard = memo(function BackgroundTaskCard({
 							</pre>
 						)
 					)}
-					{(hasOpenOutput || hasDetail) && (
+					{hasDetail && (
 						<div className="mt-2 flex items-center justify-end gap-2">
-							{hasOpenOutput && (
-								<button
-									type="button"
-									data-testid="bg-task-open-output"
-									onClick={() =>
-										openFileOrPreview(task!.outputFilePath, sessionId)
-									}
-									className="px-2 py-0.5 rounded border border-hairline text-[calc(11px*var(--font-scale))] text-secondary hover:text-primary transition-colors"
-								>
-									{t("background.viewOutput")}
-								</button>
-							)}
 							{hasDetail && (
 								<button
 									type="button"

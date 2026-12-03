@@ -82,7 +82,7 @@ beforeEach(() => {
 	useToastStore.setState({ toasts: [] });
 });
 
-test("result.details.taskId 对应运行中任务 → 显示命令、运行中、停止按钮", () => {
+test("result.details.taskId 对应运行中任务 → 显示命令、运行中、只有详情按钮", () => {
 	inject(task({ id: "bt1", status: "running" }));
 	render(
 		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
@@ -90,13 +90,13 @@ test("result.details.taskId 对应运行中任务 → 显示命令、运行中�
 	const card = screen.getByTestId(CARD);
 	expect(card.textContent).toContain("npm run build");
 	expect(card.textContent).toContain("运行中");
-	// 运行中：不提供停止（停止在面板/详情里），提供查看输出（日志实时写入，打开就是当前内容）与详情；按钮区靠右
+	// 运行中：不提供停止（在面板/详情里）、不提供查看输出（统一走详情弹窗），只留详情；按钮区靠右
 	expect(within(card).queryByTestId("bg-task-stop")).toBeNull();
-	expect(within(card).getByTestId("bg-task-open-output")).toBeTruthy();
+	expect(within(card).queryByTestId("bg-task-open-output")).toBeNull();
 	expect(within(card).getByTestId("bg-task-detail").parentElement?.className).toContain("justify-end");
 });
 
-test("success → 绿色 tone、尾部输出可见、查看输出按钮、无停止按钮", () => {
+test("success → 绿色 tone、尾部输出可见、无查看输出与停止按钮", () => {
 	inject(
 		task({
 			id: "bt1",
@@ -120,8 +120,8 @@ test("success → 绿色 tone、尾部输出可见、查看输出按钮、无停
 	const body = screen.getByTestId(`${CARD}-body`);
 	expect(body.textContent).toContain("line-1");
 	expect(body.querySelector("pre")).toBeTruthy();
-	// 查看输出按钮 + 无停止按钮
-	expect(within(card).getByTestId("bg-task-open-output")).toBeTruthy();
+	// 卡片不提供查看输出（统一走详情弹窗）、无停止按钮
+	expect(within(card).queryByTestId("bg-task-open-output")).toBeNull();
 	expect(within(card).queryByTestId("bg-task-stop")).toBeNull();
 });
 
@@ -166,7 +166,7 @@ test("卡片没有停止入口：不渲染 bg-task-stop，也不发 cancel 请�
 	expect(apiCalls.filter((c) => c.path.includes("/cancel"))).toEqual([]);
 });
 
-test("点击查看输出调用 openFileOrPreview(outputFilePath, sessionId)", () => {
+test("卡片没有查看输出入口（统一走详情弹窗）：不触发 openFileOrPreview", () => {
 	inject(
 		task({
 			id: "bt1",
@@ -178,12 +178,10 @@ test("点击查看输出调用 openFileOrPreview(outputFilePath, sessionId)", ()
 	render(
 		<BackgroundTaskCard sessionId="s1" toolCall={call} result={result("bt1")} />,
 	);
-	// 终态默认折叠：先展开，再点查看输出
+	// 终态默认折叠：先展开；卡片没有查看输出（统一走详情弹窗），不触发 openFileOrPreview
 	fireEvent.click(screen.getByTestId(`${CARD}-header`));
-	fireEvent.click(
-		within(screen.getByTestId(CARD)).getByTestId("bg-task-open-output"),
-	);
-	expect(openOutputCalls).toEqual([["/tmp/out.log", "s1"]]);
+	expect(within(screen.getByTestId(CARD)).queryByTestId("bg-task-open-output")).toBeNull();
+	expect(openOutputCalls).toEqual([]);
 });
 
 test("卡片不把源码注释渲染成文本（JSX 子节点里的 // 注释泄漏回归）", () => {
