@@ -77,8 +77,10 @@ export interface SessionPrefs {
 	// delegateModel 不跟随会话主模型自动清理，只由 clearStaleModels 清悬空值
 	delegateModel?: string | null;
 	delegateThinking?: ThinkingLevel | null;
-	// @ 智能体直达委派的卡片草稿：缺省视为 []（IDB 存对象随 SessionPrefs 整体读写，无需迁移）；
-	// 存在时输入框进入「锁定」态（只能继续 @ 智能体，附件/文本输入被拦截）
+	// @ 智能体直达委派的卡片草稿：缺省视为 []（旧记录无字段无需迁移）；
+	// 存在时输入框进入「锁定」态（只能继续 @ 智能体，附件/文本输入被拦截）。
+	// 注意：持久化是显式字段白名单（loadSession 两分支、统一持久化、setSessionPrefs
+	// 各自显式携带），不得依赖「随对象整体读写」——白名单漏键会读回即丢/被覆写抹除
 	delegations?: DelegationDraft[];
 }
 
@@ -277,6 +279,10 @@ export const useComposerPrefsStore = create<ComposerPrefsState>((set, get) => ({
 									//（normalizeThinkingLevel(null) 兜底返回 "default"，会把跟随固化成显式档位）
 									? null
 									: normalizeThinkingLevel(stored.delegateThinking),
+					// 委派卡片草稿：与 attachments 同口径的字段级合并——gap 内显式修改胜出，
+					// 其次以持久层为准，最后保留内存值。缺省 undefined = 无卡片（锁定不生效）
+					delegations:
+						gap?.delegations ?? stored?.delegations ?? existing.delegations,
 				};
 				// gap 写入被守卫拦下未落盘，这里把合并结果统一持久化。
 				// 会话记录的 thinking 字段是结构性必填（ThinkingLevel），会话未显式设置时
@@ -292,6 +298,8 @@ export const useComposerPrefsStore = create<ComposerPrefsState>((set, get) => ({
 					text: merged.text,
 					delegateModel: merged.delegateModel ?? null,
 					delegateThinking: merged.delegateThinking ?? null,
+					// 委派卡片草稿必须在白名单内：否则统一持久化会把 IDB 里已存的卡片整条覆盖抹掉
+					delegations: merged.delegations,
 					updatedAt: Date.now(),
 				});
 				// 保留已有 prefs 的同时，若 defaults 加载延迟则一并更新
@@ -360,6 +368,11 @@ export const useComposerPrefsStore = create<ComposerPrefsState>((set, get) => ({
 									stored.delegateThinking,
 								),
 							}),
+				// 委派卡片草稿：仅持久层有字段时携带（白名单显式字段，缺省 undefined = 无卡片）；
+				// 卡片是会话数据不读 defaults
+				...(stored?.delegations === undefined
+					? {}
+					: { delegations: stored.delegations }),
 			};
 			const next: Partial<ComposerPrefsState> = {
 				...loaded,

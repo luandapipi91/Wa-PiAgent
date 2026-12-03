@@ -455,6 +455,94 @@ describe("composer-prefs store", () => {
 		);
 	});
 
+	// 审查修复（任务 12 第 1 轮）：delegations 是字段白名单持久化——
+	// loadSession 两分支与统一持久化都必须显式携带，否则读回即丢、被其他字段写入抹除
+	const delegationDraftForTest = [
+		{
+			id: "d1",
+			agent: "Explore",
+			agentLabel: "探索者",
+			task: "梳理代码",
+			model: null,
+			thinking: null,
+			attachRounds: 0,
+			attachments: [],
+		},
+	];
+
+	it("delegations 从 IDB 读回：fresh 分支（无内存记录）不丢", async () => {
+		await dbSetDefaults({ model: null, thinkingByModel: {} });
+		await dbSetSessionPrefs({
+			sessionId: "s-del-fresh",
+			model: null,
+			thinking: "disabled",
+			attachments: [],
+			delegations: delegationDraftForTest as any,
+			updatedAt: Date.now(),
+		});
+		await useComposerPrefsStore.getState().loadSession("s-del-fresh");
+		expect(
+			useComposerPrefsStore.getState().bySession["s-del-fresh"].delegations,
+		).toEqual(delegationDraftForTest);
+	});
+
+	it("delegations 读回（existing 分支）且 loadSession 统一持久化不抹掉已存卡片", async () => {
+		await dbSetDefaults({ model: null, thinkingByModel: {} });
+		// 先建内存 existing（模拟同运行期会话曾被加载过）
+		useComposerPrefsStore
+			.getState()
+			.setSessionPrefs("s-del-existing", { model: "m-old" });
+		// 持久层有 delegations（含与内存不同的 model，走 stored 路径）
+		await dbSetSessionPrefs({
+			sessionId: "s-del-existing",
+			model: "m-stored",
+			thinking: "disabled",
+			attachments: [],
+			delegations: delegationDraftForTest as any,
+			updatedAt: Date.now(),
+		});
+		await useComposerPrefsStore.getState().loadSession("s-del-existing");
+		await new Promise((r) => setTimeout(r, 10)); // 等统一持久化（dbSetSessionPrefs）落地
+
+		// 内存：delegations 保留
+		expect(
+			useComposerPrefsStore.getState().bySession["s-del-existing"]
+				.delegations,
+		).toEqual(delegationDraftForTest);
+		// IDB：统一持久化后 delegations 仍在（修复前被白名单覆写抹掉）
+		const stored = await getSessionPrefs("s-del-existing");
+		expect(stored?.delegations).toEqual(delegationDraftForTest);
+	});
+
+	it("gap 期间显式修改的 delegations 在合并中胜出", async () => {
+		await dbSetDefaults({ model: null, thinkingByModel: {} });
+		await dbSetSessionPrefs({
+			sessionId: "s-del-gap",
+			model: null,
+			thinking: "disabled",
+			attachments: [],
+			delegations: [],
+			updatedAt: Date.now(),
+		});
+		const nextDelegation = [{ ...delegationDraftForTest[0], id: "d2" }];
+		const loadPromise = useComposerPrefsStore
+			.getState()
+			.loadSession("s-del-gap");
+		useComposerPrefsStore
+			.getState()
+			.setSessionPrefs("s-del-gap", {
+				delegations: nextDelegation as any,
+			});
+		await loadPromise;
+		await new Promise((r) => setTimeout(r, 10));
+
+		expect(
+			useComposerPrefsStore.getState().bySession["s-del-gap"].delegations,
+		).toEqual(nextDelegation);
+		const stored = await getSessionPrefs("s-del-gap");
+		expect(stored?.delegations).toEqual(nextDelegation);
+	});
+
 	it("gap 期间写入的 text 在 loadSession 合并中胜出", async () => {
 		await dbSetDefaults({ model: null, thinkingByModel: {} });
 		await dbSetSessionPrefs({

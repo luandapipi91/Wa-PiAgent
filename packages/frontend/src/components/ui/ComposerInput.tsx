@@ -582,9 +582,11 @@ export function ComposerInput({
 		}
 	};
 
-	// 委派锁定态（已有卡片）的键盘输入拦截：仅「空框输入 @」放行（弹选择器的唯一入口），
-	// 其余 insertText / 删除 / 换行等 beforeinput 一律 preventDefault，保证卡片存在时
-	// 输入框只能承载 @查询词（选中即清空，见 handleSelect 委派直达分支）。
+	// 委派锁定态（已有卡片）的键盘输入拦截：仅「空框输入 @」与「删除类操作」放行——
+	// 空框 @ 是弹选择器的唯一入口；删除不是输入（否则裸 @ 删不掉），
+	// deleteContent/Word Backward·Forward 一律放行；其余 insertText / 换行等
+	// beforeinput 一律 preventDefault，保证卡片存在时输入框只能承载 @查询词
+	//（选中即清空，见 handleSelect 委派直达分支）。
 	// 走原生 Event（ComposerTextarea 原生监听 beforeinput），而非 React 合成事件
 	const handleBeforeInput = (e: Event) => {
 		if (!delegationLocked) return;
@@ -593,6 +595,13 @@ export function ComposerInput({
 			native.inputType === "insertText" &&
 			native.data === "@" &&
 			text.length === 0
+		)
+			return;
+		if (
+			native.inputType === "deleteContentBackward" ||
+			native.inputType === "deleteContentForward" ||
+			native.inputType === "deleteWordBackward" ||
+			native.inputType === "deleteWordForward"
 		)
 			return;
 		e.preventDefault();
@@ -913,7 +922,9 @@ export function ComposerInput({
 					<div className="flex items-center gap-3">
 						<button
 							onClick={() => void att.handlePickFiles()}
-							disabled={uploading}
+							// 附件与委派卡片互斥（裁定）：锁定态禁用回形针——系统选文件对话框与
+							// 内置文件树选目录入口都走本按钮，禁用即一并拦截
+							disabled={uploading || delegationLocked}
 							className="text-lg inline-flex items-center justify-center text-secondary hover:text-primary disabled:opacity-50"
 							title={t("composer.addAttachment")}
 							data-testid="composer-attach-btn"

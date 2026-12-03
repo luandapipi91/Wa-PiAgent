@@ -172,8 +172,13 @@ function Harness(props: {
 /**
  * 构造 beforeinput 事件并派发（happy-dom 的 InputEvent 不透传 inputType/data，
  * 用 Event + defineProperty 注入；React 合成事件读 nativeEvent 同名字段）。
+ * delete 类 inputType 的 data 为 null。
  */
-function fireBeforeInput(el: Element, inputType: string, data: string): Event {
+function fireBeforeInput(
+	el: Element,
+	inputType: string,
+	data: string | null,
+): Event {
 	const ev = new Event("beforeinput", { bubbles: true, cancelable: true });
 	Object.defineProperty(ev, "inputType", { value: inputType });
 	Object.defineProperty(ev, "data", { value: data });
@@ -305,5 +310,38 @@ test("删除最后一张卡片后文字区恢复可输入", async () => {
 	);
 	expect(editor.getAttribute("data-placeholder") ?? "").not.toContain(
 		"委派卡片",
+	);
+});
+
+test("锁定态删除类 beforeinput 放行：deleteContent/Word Backward·Forward 均不被阻止（删除不是输入，否则裸 @ 删不掉）", () => {
+	render(<Harness initialDelegations={[draft("d1")]} />);
+	const editor = screen.getByRole("textbox");
+	expect(
+		fireBeforeInput(editor, "deleteContentBackward", null).defaultPrevented,
+	).toBe(false);
+	expect(
+		fireBeforeInput(editor, "deleteContentForward", null).defaultPrevented,
+	).toBe(false);
+	expect(
+		fireBeforeInput(editor, "deleteWordBackward", null).defaultPrevented,
+	).toBe(false);
+	expect(
+		fireBeforeInput(editor, "deleteWordForward", null).defaultPrevented,
+	).toBe(false);
+});
+
+test("锁定态回形针按钮禁用（附件与卡片互斥）；删卡片后恢复可用", async () => {
+	render(<Harness initialDelegations={[draft("d1")]} />);
+	const attachBtn = screen.getByTestId(
+		"composer-attach-btn",
+	) as HTMLButtonElement;
+	expect(attachBtn.disabled).toBe(true);
+	// 解锁后恢复可用（文件树选目录入口走同一按钮，一并解除禁用）
+	fireEvent.click(screen.getByTestId("delegation-card-remove"));
+	await waitFor(() =>
+		expect(
+			(screen.getByTestId("composer-attach-btn") as HTMLButtonElement)
+				.disabled,
+		).toBe(false),
 	);
 });

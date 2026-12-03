@@ -15,8 +15,9 @@ interface ComposerSessionRecord {
   // 会话级委派设置（两栏独立）；undefined/null 均表示「跟随」。旧记录无这两个字段。
   delegateModel?: string | null;
   delegateThinking?: ThinkingLevel | null;
-  // @ 智能体直达委派的卡片草稿；旧记录无此字段（缺省视为 []），IDB 存对象随
-  // SessionPrefs 整体读写，无需迁移
+  // @ 智能体直达委派的卡片草稿；旧记录无此字段（缺省视为 []，无需迁移）。
+  // 上层 composer-prefs 的持久化是显式字段白名单：loadSession 读回与统一回写
+  // 都必须显式携带本字段，否则读回即丢 / 被其他字段的写入覆写抹除
   delegations?: DelegationDraft[];
   updatedAt: number;
 }
