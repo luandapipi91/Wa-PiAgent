@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import i18n from "../i18n";
 import { api } from "../api-client";
-import { matchKernelCommand } from "@wa-pi/shared";
+import { matchKernelCommand, HOST_DELEGATION_CUSTOM_TYPE } from "@wa-pi/shared";
 import type {
 	SessionMessage,
 	AgentStatus,
@@ -9,7 +9,9 @@ import type {
 	AttachmentRef,
 	SDKEventEnvelope,
 	SubagentProgressEvent,
+	DelegationSpec,
 } from "@wa-pi/shared";
+import type { DelegationDraft } from "./composer-prefs";
 import { useProjectsStore } from "./projects";
 import { useBrowserStore } from "./browser";
 import { useDiagnosticsStore, extensionNameFromPath } from "./diagnostics";
@@ -44,6 +46,12 @@ interface SessionState {
 	unreadBySession: Record<string, boolean>;
 	// 乐观发送标记：true 表示该 session 有一条待 SDK message_start(user) 回声确认的占位用户消息
 	optimisticEchoBySession: Record<string, boolean>;
+	// @ 智能体直达委派的回滚凭据：乐观发送的委派批次（delegationId + 卡片草稿），
+	// kernel 校验失败（session.delegationsInvalid）时据此删除乐观行、把卡片还回输入框
+	hostEchoBySession: Record<
+		string,
+		{ delegationId: string; drafts: DelegationDraft[] }
+	>;
 	// 历史加载标记：切换会话后已发 session:messages 但未收到响应（首次进入、无消息时用于显示 loading）
 	historyLoadingBySession: Record<string, boolean>;
 	// 新建会话发送 prompt 的时刻戳（Date.now()）：MessageList 据此判断是否显示「会话新建中」加载页。
@@ -150,17 +158,28 @@ interface SessionState {
 	truncate: (sessionId: string, fromIndex: number) => void;
 	/** 乐观发送：立即追加用户消息 + 占位空 assistant streaming + status=thinking，
 	 *  让 UI 在 SDK 回声到达前就显示用户消息与 AI loading。置 optimisticEcho 标记，
-	 *  供 message_start(user) 回声识别并替换占位（同步 timestamp，避免切回会话重复）。 */
+	 *  供 message_start(user) 回声识别并替换占位（同步 timestamp，避免切回会话重复）。
+	 *  host 存在（@ 智能体直达委派）时在 user 行后追加委派卡片行（role=custom），
+	 *  并记录回滚凭据到 hostEchoBySession，供校验失败回滚。 */
 	optimisticSend: (
 		sessionId: string,
 		text: string,
 		agentName: AgentName,
 		attachments?: AttachmentRef[],
+		host?: {
+			delegationId: string;
+			delegations: DelegationSpec[];
+			drafts: DelegationDraft[];
+		},
 	) => void;
 	/** kernel session:echo_user 回声的幂等入口：Composer 已乐观置入则跳过；
 	 *  标志被 message_start/agent_end/failTurn 提前清除后到达（notify 穿插延长冷启动
 	 *  窗口、事件密集致时序非确定），则再查「同内容 user 已存在」避免重复追加。 */
 	echoUser: (sessionId: string, text: string, agentName: AgentName) => void;
+	/** 校验失败回滚（session.delegationsInvalid）：删除该会话末尾匹配 delegationId 的
+	 *  乐观委派卡片行与紧邻的乐观 user 行（已被 SDK 回声替换的 user 行保留），
+	 *  返回卡片草稿供还回输入框并清除记录；无记录时返回 null。 */
+	rollbackHostDelegation: (sessionId: string) => DelegationDraft[] | null;
 	/** 删除会话：从所有 per-session Record 中清除指定会话的数据（消息历史、
 	 *  流式占位、状态、token 统计、子代理进度等），释放内存。调用点：删除会话时。 */
 	removeSession: (sessionId: string) => void;
@@ -387,6 +406,7 @@ export const useSessionStore = create<SessionState>((set) => {
 		statusBySession: {},
 		thinkingSinceBySession: {},
 		optimisticEchoBySession: {},
+		hostEchoBySession: {},
 		historyLoadingBySession: {},
 		pendingBySession: {},
 		pendingPromptAtBySession: {},
@@ -692,6 +712,7 @@ export const useSessionStore = create<SessionState>((set) => {
 					thinkingSinceBySession: prune(s.thinkingSinceBySession),
 					unreadBySession: prune(s.unreadBySession),
 					optimisticEchoBySession: prune(s.optimisticEchoBySession),
+					hostEchoBySession: prune(s.hostEchoBySession),
 					historyLoadingBySession: prune(s.historyLoadingBySession),
 					pendingPromptAtBySession: prune(s.pendingPromptAtBySession),
 					promptErrorBySession: prune(s.promptErrorBySession),
@@ -801,37 +822,65 @@ export const useSessionStore = create<SessionState>((set) => {
 				return { netStatusBySession: next, netMessageBySession: nextMsg };
 			}),
 
-		optimisticSend: (sessionId, text, agentName, attachments) =>
+		optimisticSend: (sessionId, text, agentName, attachments, host) =>
 			set((s) => {
 				const ts = Date.now();
 				const list = s.messagesBySession[sessionId] ?? [];
 				// kernel 拦截的内置命令（/compact）转 RPC 执行、不产生 user 回声，
 				// 不作为用户消息插入聊天列表（清单与匹配规则统一在 shared matchKernelCommand）
 				const isKernelHandled = matchKernelCommand(text) !== null;
+				// host 存在（@ 智能体直达委派）：user 行后追加委派卡片行（role=custom），
+				// 与 kernel 真实落盘的 HostDelegationCustomMessage 同构，校验失败时可整行回滚
+				// as 断言：乐观 user 行的 optimistic 是运行时扩展字段（不在 UserMessage 类型上），
+				// 与内联位置同语义，仅阻止抽变量后的 role 字面量扩宽
+				const appended = isKernelHandled
+					? list
+					: [
+						...list,
+						{
+							// optimistic 标记：SDK user 回声按标记查找替换（不依赖
+							// "列表末尾是 user"），替换时被 SDK 权威版本覆盖、标记随之消失
+							message: {
+								role: "user",
+								content: text,
+								timestamp: ts,
+								optimistic: true,
+							},
+							agentName: undefined,
+							// 附件引用随消息保留：发送失败（请求未达 pi、无回声，
+							// 正文里也没有附件尾段）时，「重新发送」靠它把附件一起重发
+							attachments:
+								attachments && attachments.length > 0 ? attachments : undefined,
+						},
+					] as SessionMessage[];
+				const nextMessages = host
+					? ([
+						...appended,
+						{
+							message: {
+								role: "custom",
+								customType: HOST_DELEGATION_CUSTOM_TYPE,
+								content: "",
+								display: true,
+								timestamp: ts,
+								details: {
+									toolCallId: host.delegationId,
+									delegations: host.delegations,
+									subagents: [],
+									interrupted: false,
+								},
+							},
+							sessionId,
+						},
+					] as SessionMessage[])
+				: appended;
 				return {
 					// 立即追加用户消息（agentName 留空：用户消息不属于具体 agent）
 					messagesBySession: isKernelHandled
 						? s.messagesBySession
 						: {
 								...s.messagesBySession,
-								[sessionId]: [
-									...list,
-									{
-										// optimistic 标记：SDK user 回声按标记查找替换（不依赖
-										// "列表末尾是 user"），替换时被 SDK 权威版本覆盖、标记随之消失
-										message: {
-											role: "user",
-											content: text,
-											timestamp: ts,
-											optimistic: true,
-										},
-										agentName: undefined,
-										// 附件引用随消息保留：发送失败（请求未达 pi、无回声，
-										// 正文里也没有附件尾段）时，「重新发送」靠它把附件一起重发
-										attachments:
-											attachments && attachments.length > 0 ? attachments : undefined,
-									},
-								],
+								[sessionId]: nextMessages,
 							},
 					// 占位空 assistant streaming：让 MessageList 渲染 loading 气泡；首字到达后由 message_update 填充
 					streamingBySession: {
@@ -858,6 +907,15 @@ export const useSessionStore = create<SessionState>((set) => {
 						...s.optimisticEchoBySession,
 						[sessionId]: true,
 					},
+				hostEchoBySession: host
+					? {
+						...s.hostEchoBySession,
+						[sessionId]: {
+							delegationId: host.delegationId,
+							drafts: host.drafts,
+						},
+					}
+					: s.hostEchoBySession,
 				};
 			}),
 
@@ -884,6 +942,40 @@ export const useSessionStore = create<SessionState>((set) => {
 			if (exists) return;
 			// 3. 既无标记也无同内容消息（NewSessionPane 等未乐观置入）→ 正常追加
 			useSessionStore.getState().optimisticSend(sessionId, text, agentName);
+		},
+
+		rollbackHostDelegation: (sessionId): DelegationDraft[] | null => {
+			const rec: { delegationId: string; drafts: DelegationDraft[] } | undefined =
+				useSessionStore.getState().hostEchoBySession[sessionId];
+			if (!rec) return null;
+			const s = useSessionStore.getState();
+			const list = s.messagesBySession[sessionId] ?? [];
+			const next = [...list];
+			// 末尾是匹配 delegationId 的委派卡片行 → 删；其前紧跟的乐观 user 行一并删。
+			// user 行已被 SDK 回声替换（optimistic 标记消失）时保留：错误消息随后照常 append
+			const last = next[next.length - 1];
+			const lastMsg = last?.message as
+				| { role?: string; customType?: string; details?: { toolCallId?: string } }
+				| undefined;
+			if (
+				lastMsg?.role === "custom" &&
+				lastMsg.customType === HOST_DELEGATION_CUSTOM_TYPE &&
+				lastMsg.details?.toolCallId === rec.delegationId
+			) {
+				next.pop();
+				const prevMsg = next[next.length - 1]?.message as
+					| { role?: string; optimistic?: boolean }
+					| undefined;
+				if (prevMsg?.role === "user" && prevMsg.optimistic) next.pop();
+			}
+			// 清除该会话的回滚凭据
+			const hostEchoBySession = { ...s.hostEchoBySession };
+			delete hostEchoBySession[sessionId];
+			useSessionStore.setState({
+				messagesBySession: { ...s.messagesBySession, [sessionId]: next },
+				hostEchoBySession,
+			});
+			return rec.drafts;
 		},
 
 		truncate: (sessionId, fromIndex) =>

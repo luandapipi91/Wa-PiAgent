@@ -636,11 +636,12 @@ export function ComposerInput({
 			}));
 		});
 	}, [providers]);
-	// 附件即可独立成消息：空文字 + 附件可发；纯空格且无附件仍拦截
+	// 附件即可独立成消息：空文字 + 附件可发；纯空格且无附件仍拦截。
+	// 委派卡片也算内容（任务 13）：仅卡片可发送；卡片存在时文字被锁定，二者不共存
 	const canSend =
 		!sendDisabled &&
 		!disabled &&
-		(!!text.trim() || attachments.length > 0) &&
+		(!!text.trim() || attachments.length > 0 || delegationList.length > 0) &&
 		isModelAvailable(model, providers);
 
 	// 选中项处理：生成 chip token 插入 text，替换末尾的触发符 + 查询文本

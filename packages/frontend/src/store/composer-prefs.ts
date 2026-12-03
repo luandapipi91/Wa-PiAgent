@@ -1,10 +1,11 @@
 import { create } from "zustand";
-import type { AttachmentDraft, ThinkingLevel } from "@wa-pi/shared";
+import type { AttachmentDraft, DelegationSpec, ThinkingLevel } from "@wa-pi/shared";
 import {
 	isModelAvailable,
 	normalizeThinkingLevel,
 	type ModelProvider,
 } from "@wa-pi/shared";
+import { expandTokens } from "../quick-invoke/tokens";
 import {
 	getDefaults,
 	getNewSessionIds,
@@ -49,7 +50,9 @@ export function _resetSessionHydration(): void {
 	gapWrites_inferredModel.clear();
 }
 
-/** 委派卡片草稿：弹窗编辑的中间态，发送时映射为 DelegationSpec（任务 12/13 接入持久化与发送） */
+/**
+ * 委派卡片草稿：弹窗编辑的中间态，发送时映射为 DelegationSpec（任务 12/13 接入持久化与发送）
+ */
 export interface DelegationDraft {
 	id: string;
 	/** 智能体标识（agent.id，同 delegate 工具口径） */
@@ -64,6 +67,22 @@ export interface DelegationDraft {
 	/** 0 = 不附带；1–HOST_DELEGATION_MAX_ROUNDS */
 	attachRounds: number;
 	attachments: AttachmentDraft[];
+}
+
+/**
+ * 委派草稿 → 发送规格（任务 13 发送链路）：task 的 chip token 在此展开
+ * （$技能/#文件，与主消息 expandTokens 同规则）；attachments 原样透传
+ * （AttachmentDraft 与 AttachmentRef 同构）；其余字段直拷。
+ */
+export function toDelegationSpec(d: DelegationDraft): DelegationSpec {
+	return {
+		agent: d.agent,
+		task: expandTokens(d.task),
+		model: d.model,
+		thinking: d.thinking,
+		attachRounds: d.attachRounds,
+		attachments: d.attachments,
+	};
 }
 
 export interface SessionPrefs {

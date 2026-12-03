@@ -1,18 +1,30 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import type { AgentName, AttachmentDraft, ThinkingLevel } from "@wa-pi/shared";
-import { isModelAvailable } from "@wa-pi/shared";
+import {
+  buildHostDelegationUserText,
+  isModelAvailable,
+  resolveProviderSlug,
+} from "@wa-pi/shared";
 import { api } from "../api-client";
 import { useProjectsStore } from "../store/projects";
 import { useProvidersStore } from "../store/providers";
+import { useAgentsStore } from "../store/agents";
 import {
   resolveThinking,
+  toDelegationSpec,
   useComposerPrefsStore,
+  type DelegationDraft,
 } from "../store/composer-prefs";
 import { useCommandsStore } from "../store/commands";
 import { useSessionStore } from "../store/session";
 import { useToastStore } from "../store/toast";
 import { expandTokens } from "../quick-invoke/tokens";
 import { ComposerInput } from "./ui/ComposerInput";
+import type { MenuItem } from "./ui/QuickInvokeMenu";
+import { DelegationDialog } from "./delegation/DelegationDialog";
+import {
+  findAgentMenuItem,
+} from "./delegation/agent-menu-item";
 import { useTranslation } from "../i18n/useTranslation";
 
 interface Props {
@@ -128,7 +140,30 @@ export function Composer({
     defaults.thinkingByModel,
   );
   const attachments = prefs?.attachments ?? [];
+  // @ 智能体直达委派卡片（任务 13）：存在时锁定输入框（ComposerInput 内部处理），
+  // 发送时映射为 DelegationSpec 构造本批次 host
+  const delegations = prefs?.delegations ?? [];
   const providers = useProvidersStore((s) => s.providers);
+  // 委派弹窗的模型列表：与 ComposerInput 传给 DelegateSelector 的 delegateModels 同源同形状
+  const delegateModels = useMemo(() => {
+    const slugs: string[] = [];
+    return providers.flatMap((p) => {
+      const slug = resolveProviderSlug(p, slugs);
+      slugs.push(slug);
+      return p.models.map((m) => ({
+        id: `${slug}/${m.id}`,
+        label: `${p.name}/${m.id}`,
+      }));
+    });
+  }, [providers]);
+  // 委派弹窗：agent（@ 菜单选中反查）+ 正在编辑的草稿（null = 新建）
+  const [dlg, setDlg] = useState<{
+    agent: MenuItem;
+    draft: DelegationDraft | null;
+  } | null>(null);
+  const agents = useAgentsStore((s) => s.list);
+  // 弹窗的历史候选：本会话已有消息（用于「附带历史」预览）；NewSessionPane 无历史传 []
+  const history = useSessionStore((s) => s.messagesBySession[sessionId]);
 
   const doSend = (targetAgent: AgentName, expandedText: string) => {
     // 归属硬校验（任务组二 B2）：会话不在列表 = 归属未知（切换竞态/快照滞后），
@@ -154,6 +189,19 @@ export function Composer({
             c.source === "extension" &&
             c.name === trimmed.slice(1).split(/\s/, 1)[0],
         );
+    // @ 智能体直达委派（任务 13）：有卡片时构造本批次 host。
+    // 卡片存在时输入框文本必为空或裸「@」/纯空白（ComposerInput 锁定态保证），一律视为空：
+    // text 用构造的委派消息文本，不把「@」发出去；请求体带 delegationId/delegations。
+    const specs = delegations.map(toDelegationSpec);
+    const host =
+      specs.length > 0
+        ? {
+            delegationId: `host_${crypto.randomUUID()}`,
+            delegations: specs,
+            drafts: delegations,
+          }
+        : undefined;
+    const sendText = host ? buildHostDelegationUserText(specs) : expandedText;
     // 空闲时：乐观 UI 立即显示用户消息 + AI loading，不等 SDK 回声。
     // 运行中：消息发给 kernel 入队（followUp），立即显示在顶部队列面板。
     if (isRunning) {
@@ -166,7 +214,7 @@ export function Composer({
             ...s.queueBySession,
             [sessionId]: {
               steering: cur?.steering ?? [],
-              followUp: cur ? [...cur.followUp, expandedText] : [expandedText],
+              followUp: cur ? [...cur.followUp, sendText] : [sendText],
             },
           },
           optimisticEchoBySession: {
@@ -177,14 +225,16 @@ export function Composer({
       });
     } else if (!isExtCmd) {
       // 附件一并随乐观消息保留：发送失败（请求未达 kernel、无回声）后
-      // 点「重新发送」时靠它把附件重发，否则附件静默丢失
+      // 点「重新发送」时靠它把附件重发，否则附件静默丢失。
+      // host 存在时额外追加委派卡片行（role=custom），校验失败可整行回滚
       useSessionStore
         .getState()
         .optimisticSend(
           sessionId,
-          expandedText,
+          sendText,
           targetAgent,
           attachments.length > 0 ? attachments : undefined,
+          host,
         );
     }
     // 发送消息视为活跃：刷新该会话 lastActivity（点击查看不更新，发消息/收回复才更新）
@@ -194,7 +244,7 @@ export function Composer({
         `/api/agents/${encodeURIComponent(projectId)}/${encodeURIComponent(sessionId)}/prompt`,
         {
           agentName: targetAgent,
-          text: expandedText,
+          text: sendText,
           model: model!,
           thinking,
           // 委派两栏显式携带（undefined 归一为 null=跟随）：会话里改回「跟随」必须
@@ -202,6 +252,9 @@ export function Composer({
           delegateModel: prefs?.delegateModel ?? null,
           delegateThinking: prefs?.delegateThinking ?? null,
           attachments: attachments.length > 0 ? attachments : undefined,
+          // @ 智能体直达委派批次（有卡片时携带）
+          delegationId: host?.delegationId,
+          delegations: host ? host.delegations : undefined,
         },
       )
       .catch((err) => {
@@ -215,6 +268,8 @@ export function Composer({
     setText("");
     setSessionPrefs(sessionId, { text: "" });
     setSessionPrefs(sessionId, { attachments: [] });
+    // 卡片已随消息发出，清空草稿（校验失败时由 App.tsx 回滚还回）
+    setSessionPrefs(sessionId, { delegations: [] });
     setTimeout(() => {
       sendingRef.current = false;
     }, 500);
@@ -224,8 +279,12 @@ export function Composer({
     if (disabled) return;
     // @[xxx] 不剥离，原样保留给主智能体识别（由 WA_PI_DEFAULT_SYSTEM_PROMPT 中的规则触发 delegate）
     const expandedText = expandTokens(text);
-    // 附件即可独立成消息：空文字 + 附件可发（kernel 拼 Attachments 段）；纯空格且无附件仍拦
-    const hasContent = !!expandedText.trim() || attachments.length > 0;
+    // 附件即可独立成消息：空文字 + 附件可发（kernel 拼 Attachments 段）；纯空格且无附件仍拦。
+    // 委派卡片也算内容（任务 13）：仅卡片可发送（有卡片时文字被锁定，二者不共存）
+    const hasContent =
+      !!expandedText.trim() ||
+      attachments.length > 0 ||
+      delegations.length > 0;
     if (
       !hasContent ||
       !isModelAvailable(model, providers) ||
@@ -239,7 +298,10 @@ export function Composer({
   const handleSendSteer = () => {
     if (disabled) return;
     const expandedText = expandTokens(text);
-    const hasContent = !!expandedText.trim() || attachments.length > 0;
+    const hasContent =
+      !!expandedText.trim() ||
+      attachments.length > 0 ||
+      delegations.length > 0;
     if (
       !hasContent ||
       !isModelAvailable(model, providers) ||
@@ -247,6 +309,12 @@ export function Composer({
       !projectId
     )
       return;
+    // 有卡片：直接走 doSend（prompt 排队语义），不走 /steer——
+    // 委派批次必须由 kernel prompt 链路统一处理（校验/落盘/回执）
+    if (delegations.length > 0) {
+      doSend(agentName, expandedText);
+      return;
+    }
     if (!isRunning) {
       // 空闲：等同普通发送（走 doSend 完整清理逻辑）
       doSend(agentName, expandedText);
@@ -348,6 +416,16 @@ export function Composer({
               : updater;
           setSessionPrefs(sessionId, { attachments: next });
         }}
+        delegations={delegations}
+        onDelegationsChange={(next) =>
+          setSessionPrefs(sessionId, { delegations: next })
+        }
+        onAgentMention={(id) =>
+          setDlg({ agent: findAgentMenuItem(agents, id), draft: null })
+        }
+        onEditDelegation={(d) =>
+          setDlg({ agent: findAgentMenuItem(agents, d.agent), draft: d })
+        }
         projectId={projectId}
         sessionId={sessionId}
         onSend={handleSend}
@@ -366,6 +444,39 @@ export function Composer({
         currentAgentName={agentName}
         modelAutoSelectEnabled={prefsLoaded}
       />
+      {/* @ 智能体直达委派弹窗（任务 13）：草稿切换重挂载（key 变化）确保编辑态回填正确。
+        onConfirm：编辑保留原草稿 id（原位替换）；新建分配新 id 后追加 */}
+      {dlg && (
+        <DelegationDialog
+          key={dlg.draft?.id ?? dlg.agent.id}
+          agent={dlg.agent}
+          draft={dlg.draft}
+          defaults={{
+            model: prefs?.delegateModel ?? null,
+            thinking: prefs?.delegateThinking ?? null,
+          }}
+          models={delegateModels}
+          history={history ?? []}
+          isHistoryAvailable={true}
+          projectId={projectId}
+          sessionId={sessionId}
+          onConfirm={(next) => {
+            const confirmed: DelegationDraft = {
+              ...next,
+              id: dlg.draft ? dlg.draft.id : crypto.randomUUID(),
+            };
+            const current =
+              useComposerPrefsStore.getState().bySession[sessionId]
+                ?.delegations ?? [];
+            const replaced = dlg.draft
+              ? current.map((d) => (d.id === dlg.draft!.id ? confirmed : d))
+              : [...current, confirmed];
+            setSessionPrefs(sessionId, { delegations: replaced });
+            setDlg(null);
+          }}
+          onCancel={() => setDlg(null)}
+        />
+      )}
     </div>
   );
 }

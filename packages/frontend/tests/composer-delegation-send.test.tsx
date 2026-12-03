@@ -1,0 +1,529 @@
+// Composer / NewSessionPane 发送链路 × @ 智能体直达委派（任务 13）：
+// 有卡片发送的请求体契约（delegationId host_ 前缀 / delegations 附件原样 / text=构造文本）、
+// 运行中绕过 /steer 直发 prompt、仅卡片可发送（锁定态文字不可共存）、
+// optimisticSend 的乐观卡片行与 rollbackHostDelegation、NewSessionPane 标题与请求体、
+// error(session.delegationsInvalid) 校验失败回滚。
+// 文案断言锁 zh（.env.test 的 WA_PI_LANG）。
+import "./mock-composer-db";
+import { test, expect, mock, beforeEach, afterEach } from "bun:test";
+import {
+	render,
+	screen,
+	fireEvent,
+	waitFor,
+	act,
+	cleanup,
+} from "@testing-library/react";
+import { composerDbDefaults, composerDbSessions, composerDbNewSessionIds } from "./mock-composer-db";
+import { disconnectEvents } from "../src/events";
+import { useProvidersStore } from "../src/store/providers";
+import { useProjectsStore } from "../src/store/projects";
+import { useSkillsStore } from "../src/store/skills";
+import { useCommandsStore } from "../src/store/commands";
+import { useAgentsStore } from "../src/store/agents";
+import { useImageRevisionStore } from "../src/store/image-revision";
+import { useSessionStore } from "../src/store/session";
+import { useComposerPrefsStore } from "../src/store/composer-prefs";
+import type { DelegationDraft } from "../src/store/composer-prefs";
+import type { AgentConfig, DelegationSpec } from "@wa-pi/shared";
+import { buildHostDelegationUserText } from "@wa-pi/shared";
+import { expandTokens } from "../src/quick-invoke/tokens";
+
+const sent: { path: string; body?: any }[] = [];
+
+mock.module("../src/api-client", () => ({
+	api: {
+		get: () => Promise.resolve({}),
+		post: (path: string, body?: any) => {
+			sent.push({ path, body });
+			return Promise.resolve({});
+		},
+		put: () => Promise.resolve({}),
+		del: () => Promise.resolve({}),
+	},
+	ApiError: class extends Error {
+		status: number;
+		constructor(m: string, s: number) {
+			super(m);
+			this.status = s;
+			this.name = "ApiError";
+		}
+	},
+}));
+
+import { Composer } from "../src/components/Composer";
+import { NewSessionPane } from "../src/components/NewSessionPane";
+import { App } from "../src/App";
+import { emitEventForTesting } from "../src/events";
+
+/** 委派附件样例（AttachmentDraft 与 AttachmentRef 同构，发送时原样透传） */
+const delegationFile = {
+	kind: "file" as const,
+	name: "a.txt",
+	path: "/uploads/a.txt",
+	size: 1,
+};
+
+/** 委派卡片草稿样例：agent 用内置类型 Explore，task 带 chip token 验证发送链路展开 */
+const makeDraft = (): DelegationDraft => ({
+	id: "d1",
+	agent: "Explore",
+	agentLabel: "探索子智能体",
+	task: "梳理 $[x] 代码",
+	model: null,
+	thinking: null,
+	attachRounds: 0,
+	attachments: [delegationFile],
+});
+
+/** 草稿 → 发送期 DelegationSpec 的期望值（契约：task 经 expandTokens，其余直拷/透传） */
+const expectedSpec = (d: DelegationDraft): DelegationSpec => ({
+	agent: d.agent,
+	task: expandTokens(d.task),
+	model: d.model,
+	thinking: d.thinking,
+	attachRounds: d.attachRounds,
+	attachments: d.attachments,
+});
+
+/** 把文本写入 contenteditable textbox 并触发 input 事件 */
+function typeIntoComposer(value: string) {
+	const textbox = screen
+		.getByTestId("composer-input")
+		.querySelector('[role="textbox"]') as HTMLElement;
+	textbox.textContent = value;
+	fireEvent.input(textbox);
+	return textbox;
+}
+
+/**
+ * 构造 beforeinput 事件并派发（happy-dom 的 InputEvent 不透传 inputType/data，
+ * 用 Event + defineProperty 注入；React 合成事件读 nativeEvent 同名字段）。
+ */
+/** 把文本写进委派弹窗的任务编辑器（delegation-task-box 内部的 contenteditable） */
+function typeIntoTaskBox(value: string) {
+	const editor = screen
+		.getByTestId("delegation-task-box")
+		.querySelector('[role="textbox"]') as HTMLElement;
+	editor.textContent = value;
+	fireEvent.input(editor);
+}
+
+function fireBeforeInput(el: Element, inputType: string, data: string | null): Event {
+	const ev = new Event("beforeinput", { bubbles: true, cancelable: true });
+	Object.defineProperty(ev, "inputType", { value: inputType });
+	Object.defineProperty(ev, "data", { value: data });
+	fireEvent(el, ev);
+	return ev;
+}
+
+const agentCfg = (displayName: string, askTo: string[] = []): AgentConfig => ({
+	displayName,
+	avatar: "",
+	avatarColor: "",
+	description: "",
+	model: "m",
+	thinking: "default",
+	tools: [],
+	skills: [],
+	mcpServers: [],
+	partners: { askTo },
+});
+
+beforeEach(() => {
+	sent.length = 0;
+	disconnectEvents();
+	composerDbDefaults.model = null;
+	for (const k of Object.keys(composerDbSessions)) delete composerDbSessions[k];
+	for (const k of Object.keys(composerDbNewSessionIds))
+		delete composerDbNewSessionIds[k];
+	useProjectsStore.setState({
+		projects: [{ id: "p1", name: "p1", cwd: "/proj/p1", createdAt: 0 }],
+		sessions: [
+			{
+				id: "s1",
+				projectId: "p1",
+				primaryAgent: "dev",
+				title: "t",
+				createdAt: 0,
+				lastActivity: 0,
+				piSessionFile: "",
+			},
+		],
+		currentProjectId: "p1",
+		currentSessionId: "s1",
+	});
+	useProvidersStore.setState({
+		providers: [
+			{
+				id: "prov-openai",
+				name: "openai",
+				api: "openai-completions",
+				baseUrl: "",
+				apiKey: "",
+				models: [{ id: "gpt-4o", contextWindow: 128000, maxTokens: 4096 }],
+			},
+		],
+	});
+	useComposerPrefsStore.setState({
+		defaults: { model: null, thinkingByModel: {} },
+		bySession: {},
+		loadedBySession: {},
+		newSessionIds: {},
+	});
+	useSessionStore.setState({
+		messagesBySession: {},
+		streamingBySession: {},
+		statusBySession: {},
+		optimisticEchoBySession: {},
+		queueBySession: {},
+	});
+	useCommandsStore.setState({ commands: [], allCommands: [], loading: false });
+	useSkillsStore.setState({
+		skills: [],
+		allSkills: [],
+		dirs: [],
+		disabledSkills: [],
+		builtinDir: "",
+		loading: false,
+		load: () => {},
+		setAll: () => {},
+		toggleSkill: () => {},
+	});
+	useAgentsStore.setState({
+		// askTo 只配内置 general-purpose：避免 named agent 与内置类型同名产生重复候选（既有菜单行为，与本任务无关）
+		list: [agentCfg("dev", ["general-purpose"]), agentCfg("Scout")],
+		configs: {},
+	});
+	useImageRevisionStore.setState({ revisions: {} });
+});
+
+afterEach(() => {
+	cleanup();
+	useSkillsStore.setState(useSkillsStore.getInitialState(), true);
+});
+
+function lastPromptBody() {
+	return sent.filter((s) => s.path.includes("/prompt")).at(-1)?.body;
+}
+
+test("有卡片时发送：请求体含 delegationId(host_ 前缀) 与 delegations（附件 Draft 原样），text 为空串或已有文字；发送后 prefs.text/attachments/delegations 清空", async () => {
+	const d = makeDraft();
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		text: "",
+		delegations: [d],
+	};
+	render(<Composer sessionId="s1" agentName="dev" />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	fireEvent.click(screen.getByTestId("composer-send"));
+	await waitFor(() => expect(lastPromptBody()).toBeTruthy());
+	const body = lastPromptBody()!;
+	const spec = expectedSpec(d);
+	const expectedText = buildHostDelegationUserText([spec]);
+	// text 一律为构造文本（卡片存在时输入框文本视为空）
+	expect(body.text).toBe(expectedText);
+	// delegationId 带 host_ 前缀
+	expect(body.delegationId).toMatch(/^host_/);
+	// delegations：task 已展开、附件 Draft 原样透传
+	expect(body.delegations).toEqual([spec]);
+	// 发送后清空
+	const prefs = useComposerPrefsStore.getState().bySession["s1"]!;
+	expect(prefs.text).toBe("");
+	expect(prefs.attachments).toEqual([]);
+	expect(prefs.delegations).toEqual([]);
+
+	// 变体：输入框残留裸「@」（锁定态可能遗留）→ 一律视为空，仍发构造文本
+	sent.length = 0;
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		text: "@",
+		delegations: [d],
+	};
+	cleanup();
+	render(<Composer sessionId="s1" agentName="dev" />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	fireEvent.click(screen.getByTestId("composer-send"));
+	await waitFor(() => expect(lastPromptBody()).toBeTruthy());
+	expect(lastPromptBody()!.text).toBe(expectedText);
+	expect(lastPromptBody()!.text).not.toBe("@");
+});
+
+test("有卡片且会话运行中：走 prompt 端点而不是 /steer（不调用 steer 的 api.post）", async () => {
+	const d = makeDraft();
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		delegations: [d],
+	};
+	render(<Composer sessionId="s1" agentName="dev" isRunning />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	// Ctrl+Enter 触发 handleSendSteer：有卡片时必须直发 prompt，不走 /steer
+	const textbox = screen
+		.getByTestId("composer-input")
+		.querySelector('[role="textbox"]') as HTMLElement;
+	fireEvent.keyDown(textbox, { key: "Enter", ctrlKey: true });
+	await waitFor(() => expect(lastPromptBody()).toBeTruthy());
+	// 无 /steer 调用
+	expect(sent.some((s) => s.path.includes("/steer"))).toBe(false);
+	const body = lastPromptBody()!;
+	expect(body.delegationId).toMatch(/^host_/);
+	expect(body.delegations).toEqual([expectedSpec(d)]);
+	// 运行中：乐观排队文本与请求体一致（构造文本）
+	expect(useSessionStore.getState().queueBySession["s1"]?.followUp).toEqual([
+		buildHostDelegationUserText([expectedSpec(d)]),
+	]);
+	// 发送后清空
+	expect(useComposerPrefsStore.getState().bySession["s1"]?.delegations).toEqual([]);
+});
+
+test("hasContent：仅卡片 → 可发送；文字与卡片同时存在不可能（卡片存在时文字被锁定）", async () => {
+	const d = makeDraft();
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		delegations: [d],
+	};
+	render(<Composer sessionId="s1" agentName="dev" />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	// 仅卡片（无文字无附件）：发送按钮可用
+	const sendBtn = screen.getByTestId("composer-send") as HTMLButtonElement;
+	expect(sendBtn.disabled).toBe(false);
+	// 锁定：非 @ 文字输入被 beforeinput 阻止（文字与卡片不可能共存）
+	const editor = screen
+		.getByTestId("composer-input")
+		.querySelector('[role="textbox"]') as HTMLElement;
+	expect(fireBeforeInput(editor, "insertText", "x").defaultPrevented).toBe(true);
+});
+
+test("optimisticSend 带 host：store 立即出现 user 消息与 role=custom(wa-pi-delegation) 消息（details.toolCallId = delegationId，subagents=[]）", () => {
+	const d = makeDraft();
+	const delegationId = "host_x1";
+	const delegations = [expectedSpec(d)];
+	act(() => {
+		useSessionStore.getState().optimisticSend("s1", "已委派：探索子智能体", "dev", undefined, {
+			delegationId,
+			delegations,
+			drafts: [d],
+		});
+	});
+	const msgs = useSessionStore.getState().messagesBySession["s1"]!;
+	expect(msgs.length).toBe(2);
+	const user = msgs[0]!.message;
+	expect(user.role).toBe("user");
+	expect((user as any).content).toBe("已委派：探索子智能体");
+	expect((user as any).optimistic).toBe(true);
+	const custom = msgs[1]!.message as any;
+	expect(custom.role).toBe("custom");
+	expect(custom.customType).toBe("wa-pi-delegation");
+	expect(custom.content).toBe("");
+	expect(custom.display).toBe(true);
+	expect(custom.details.toolCallId).toBe("host_x1");
+	expect(custom.details.delegations).toEqual(delegations);
+	expect(custom.details.subagents).toEqual([]);
+	expect(custom.details.interrupted).toBe(false);
+	// 回滚凭据已记录
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toEqual({
+		delegationId: "host_x1",
+		drafts: [d],
+	});
+});
+
+test("rollbackHostDelegation：删除末尾匹配的乐观 user+custom 行、返回 drafts 并清除记录；无记录返回 null；user 已被回声替换时只删 custom 行", () => {
+	const d = makeDraft();
+	act(() => {
+		useSessionStore.getState().optimisticSend("s1", "已委派：探索子智能体", "dev", undefined, {
+			delegationId: "host_x1",
+			delegations: [expectedSpec(d)],
+			drafts: [d],
+		});
+	});
+	const drafts = useSessionStore.getState().rollbackHostDelegation("s1");
+	// 返回卡片草稿供还回输入框
+	expect(drafts).toEqual([d]);
+	// 两条乐观行都被删掉
+	expect(useSessionStore.getState().messagesBySession["s1"]).toEqual([]);
+	// 记录清除：重复回滚返回 null
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toBeUndefined();
+	expect(useSessionStore.getState().rollbackHostDelegation("s1")).toBeNull();
+
+	// 防御边界：SDK 回声已替换乐观 user 行（optimistic 标记消失）→ 只删 custom，user 保留
+	act(() => {
+		useSessionStore.setState({
+			messagesBySession: {
+				s1: [
+					{
+						message: {
+							role: "user",
+							content: "已委派：探索子智能体",
+							timestamp: 1,
+						},
+						sessionId: "s1",
+					},
+					{
+						message: {
+							role: "custom",
+							customType: "wa-pi-delegation",
+							content: "",
+							display: true,
+							timestamp: 2,
+							details: {
+								toolCallId: "host_x2",
+								delegations: [],
+								subagents: [],
+								interrupted: false,
+							},
+						},
+						sessionId: "s1",
+					},
+				],
+			},
+			hostEchoBySession: { s1: { delegationId: "host_x2", drafts: [d] } },
+		});
+	});
+	const drafts2 = useSessionStore.getState().rollbackHostDelegation("s1");
+	expect(drafts2).toEqual([d]);
+	const remain = useSessionStore.getState().messagesBySession["s1"]!;
+	expect(remain.length).toBe(1);
+	expect(remain[0]!.message.role).toBe("user");
+});
+
+test("NewSessionPane：仅卡片发送时标题取 buildHostDelegationUserText 前 20 字；请求体同样带 delegations", async () => {
+	composerDbNewSessionIds["p1"] = "draft-s1";
+	const d = makeDraft();
+	composerDbSessions["draft-s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		delegations: [d],
+	};
+	render(<NewSessionPane />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["draft-s1"]?.delegations
+				?.length,
+		).toBe(1),
+	);
+	fireEvent.click(screen.getByTestId("composer-send"));
+	await waitFor(() => expect(lastPromptBody()).toBeTruthy());
+	const spec = expectedSpec(d);
+	const expectedText = buildHostDelegationUserText([spec]);
+	const body = lastPromptBody()!;
+	expect(body.text).toBe(expectedText);
+	expect(body.delegationId).toMatch(/^host_/);
+	expect(body.delegations).toEqual([spec]);
+	// 标题取构造文本前 20 字
+	const session = useProjectsStore.getState().sessions.at(-1)!;
+	expect(session.title).toBe(expectedText.slice(0, 20));
+	// 草稿 prefs 清空
+	expect(
+		useComposerPrefsStore.getState().bySession["draft-s1"]?.delegations,
+	).toEqual([]);
+});
+
+test("弹窗接线：空框 @ 选中内置类型 → 打开 DelegationDialog；确认新建卡片（新 id）；点卡片编辑确认后保留原 id", async () => {
+	composerDbSessions["s1"] = { model: "openai/gpt-4o", attachments: [] };
+	render(<Composer sessionId="s1" agentName="dev" />);
+	// 空框输入 @ → 弹候选 → 选中「探索子智能体」
+	const editor = typeIntoComposer("@");
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	fireEvent.click(screen.getByText("探索子智能体"));
+	// onAgentMention → 打开委派弹窗
+	await waitFor(() =>
+		expect(screen.getByTestId("delegation-dialog")).toBeTruthy(),
+	);
+	// task 必填：填入后才能确认
+	// 文本要写进 task-box 内部的 ComposerTextarea（fireEvent 不向下传播）
+	typeIntoTaskBox("梳理代码");
+	fireEvent.click(screen.getByTestId("delegation-confirm"));
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	const created = useComposerPrefsStore.getState().bySession["s1"]!
+		.delegations![0]!;
+	expect(created.agent).toBe("Explore");
+	expect(created.agentLabel).toBe("探索子智能体");
+	expect(created.task).toBe("梳理代码");
+	// 新建：id 不应复用任何草稿 id（非固定值）
+	expect(created.id.length).toBeGreaterThan(10);
+	// 编辑：点卡片主体 → 弹窗回填 → 确认后 id 保留
+	fireEvent.click(screen.getByTestId("delegation-card"));
+	await waitFor(() =>
+		expect(screen.getByTestId("delegation-dialog")).toBeTruthy(),
+	);
+	typeIntoTaskBox("梳理架构");
+	fireEvent.click(screen.getByTestId("delegation-confirm"));
+	await waitFor(() => {
+		const list = useComposerPrefsStore.getState().bySession["s1"]!.delegations!;
+		expect(list.length).toBe(1);
+		expect(list[0]!.task).toBe("梳理架构");
+	});
+	const edited = useComposerPrefsStore.getState().bySession["s1"]!.delegations![0]!;
+	expect(edited.id).toBe(created.id);
+});
+
+test("校验失败回滚：error(session.delegationsInvalid) → 乐观卡片行移除、卡片草稿还回输入框、错误消息照常 append", async () => {
+	const d = makeDraft();
+	// 空项目态渲染 App：仅注册事件监听，不渲染 SessionView（避免历史拉取干扰）；
+	// 事件自带 sessionId 精确路由到 s1，无需 currentSessionId
+	useProjectsStore.setState({
+		projects: [],
+		sessions: [],
+		currentProjectId: null,
+		currentSessionId: null,
+	});
+	useSessionStore.getState().clear();
+	await act(async () => {
+		render(<App />);
+		await new Promise((r) => setTimeout(r, 0));
+	});
+	// 模拟发送：乐观置入 user + custom 两行（卡片暂不在输入框）
+	act(() => {
+		useSessionStore.getState().optimisticSend("s1", "已委派：探索子智能体", "dev", undefined, {
+			delegationId: "host_x1",
+			delegations: [expectedSpec(d)],
+			drafts: [d],
+		});
+	});
+	expect(useSessionStore.getState().messagesBySession["s1"]!.length).toBe(2);
+	// kernel 校验失败广播
+	act(() => {
+		emitEventForTesting({
+			type: "error",
+			code: "session.delegationsInvalid",
+			message: "delegations invalid",
+			sessionId: "s1",
+			agentName: "dev",
+		} as any);
+	});
+	const s = useSessionStore.getState();
+	const msgs = s.messagesBySession["s1"]!;
+	// 只剩错误 assistant 消息（乐观 user + custom 都被回滚）
+	expect(msgs.length).toBe(1);
+	expect((msgs[0]!.message as any).role).toBe("assistant");
+	expect((msgs[0]!.message as any).stopReason).toBe("error");
+	// 状态复位 + 记录清除
+	expect(s.statusBySession["s1"]).toBe("idle");
+	expect(s.hostEchoBySession["s1"]).toBeUndefined();
+	// 卡片草稿还回输入框（可直接修正后重发）
+	expect(useComposerPrefsStore.getState().bySession["s1"]?.delegations).toEqual([d]);
+});

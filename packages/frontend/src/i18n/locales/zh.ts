@@ -1431,6 +1431,7 @@ const zh = {
 		"session.agentStartFailed": "agent 启动失败",
 		"session.steerFailed": "引导失败",
 		"session.executeFailed": "立即执行失败",
+		"session.delegationsInvalid": "委派参数无效",
 		"session.noValidLines": "会话文件没有有效内容，无法读取历史",
 		"model.notSelected": "未选择模型，请先在模型选择器中选择一个模型",
 		"model.parseFailed": "无法识别模型 {{pattern}}，请使用 provider/modelId 形式",

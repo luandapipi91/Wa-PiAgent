@@ -1488,6 +1488,7 @@ const en = {
 		"session.agentStartFailed": "Failed to start agent",
 		"session.steerFailed": "Failed to steer the session",
 		"session.executeFailed": "Failed to run immediately",
+		"session.delegationsInvalid": "Invalid delegation request",
 		"session.noValidLines":
 			"The session file has no valid content; history cannot be read",
 		"model.notSelected":
