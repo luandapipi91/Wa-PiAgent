@@ -1510,6 +1510,21 @@ const zh = {
 		"scheduler.taskAlreadyRunning": "任务正在执行中，请等它结束或先取消再执行",
 		"scheduler.taskNotFound": "任务不存在（{{taskId}}）",
 	},
+	// @ 智能体直达委派（任务编辑弹窗）
+	delegation: {
+		dialog: {
+			title: "委派给 · {{agent}}",
+			taskPlaceholder: "描述这个智能体要完成的任务…  可继续用 $技能  #文件",
+			attachLabel: "附带会话记录",
+			attachRounds: "最近 {{count}} 轮",
+			attachEstimate: "预计 ≈ {{tokens}} tokens",
+			attachNoHistory: "新会话暂无历史记录",
+			attachPreviewUser: "用户",
+			attachPreviewAssistant: "助手",
+			confirm: "确认插入卡片",
+			cancel: "取消",
+		},
+	},
 };
 
 export default zh;

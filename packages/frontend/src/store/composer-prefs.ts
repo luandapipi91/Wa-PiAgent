@@ -49,6 +49,23 @@ export function _resetSessionHydration(): void {
 	gapWrites_inferredModel.clear();
 }
 
+/** 委派卡片草稿：弹窗编辑的中间态，发送时映射为 DelegationSpec（任务 12/13 接入持久化与发送） */
+export interface DelegationDraft {
+	id: string;
+	/** 智能体标识（agent.id，同 delegate 工具口径） */
+	agent: string;
+	/** 展示名（agent.name） */
+	agentLabel: string;
+	/** 任务文本；确认时已按 expandTokens 展开为纯文本引用（/skill:x、#path:x） */
+	task: string;
+	/** null = 跟随会话委派设置链 */
+	model: string | null;
+	thinking: ThinkingLevel | null;
+	/** 0 = 不附带；1–HOST_DELEGATION_MAX_ROUNDS */
+	attachRounds: number;
+	attachments: AttachmentDraft[];
+}
+
 export interface SessionPrefs {
 	model: string | null;
 	// thinking 可选：undefined 表示用户未在此会话显式设置过，组件读取时用 resolveThinking()

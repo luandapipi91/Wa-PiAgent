@@ -1595,6 +1595,21 @@ const en = {
 			"This task is already running. Wait for it to finish or cancel it first",
 		"scheduler.taskNotFound": "Task not found ({{taskId}})",
 	},
+	// @ agent direct delegation (task edit dialog)
+	delegation: {
+		dialog: {
+			title: "Delegate to · {{agent}}",
+			taskPlaceholder: "Describe the task for this agent…  Keep using $skills  #files",
+			attachLabel: "Attach session history",
+			attachRounds: "Last {{count}} rounds",
+			attachEstimate: "≈ {{tokens}} tokens",
+			attachNoHistory: "No history in a new session",
+			attachPreviewUser: "User",
+			attachPreviewAssistant: "Assistant",
+			confirm: "Insert card",
+			cancel: "Cancel",
+		},
+	},
 };
 
 export default en;
