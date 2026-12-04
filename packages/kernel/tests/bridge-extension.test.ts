@@ -954,3 +954,143 @@ describe("交互类工具 exposure", () => {
 		}
 	});
 });
+
+// ─── before_agent_start 宿主委派投递循环：sendMessage 抛错不卡死 agent 启动 ───
+
+/** 加载扩展并返回 before_agent_start handler（pi stub 收集 handler + 记录 sendMessage）。 */
+async function loadExtensionHandler(): Promise<{
+	beforeAgentStart: (...args: any[]) => Promise<any>;
+	sent: any[];
+	/** 设置后指定批次 id 的 sendMessage 抛错（先设后调） */
+	setNextSendError: (id: string | null) => void;
+}> {
+	const file = join(
+		import.meta.dir,
+		`.tmp-bridge-ext-handler-${Math.random().toString(36).slice(2)}.ts`,
+	);
+	const schemasFile = join(import.meta.dir, "tool-schemas.ts");
+	copyFileSync(
+		join(import.meta.dir, "..", "..", "shared", "src", "tool-schemas.ts"),
+		schemasFile,
+	);
+	tmpFiles.push(schemasFile);
+	const snapshotFile = join(import.meta.dir, "file-snapshot.ts");
+	copyFileSync(join(import.meta.dir, "..", "src", "file-snapshot.ts"), snapshotFile);
+	tmpFiles.push(snapshotFile);
+	const dateContextFile = join(import.meta.dir, "date-context.ts");
+	copyFileSync(join(import.meta.dir, "..", "src", "date-context.ts"), dateContextFile);
+	tmpFiles.push(dateContextFile);
+	writeFileSync(file, generateBridgeExtension(), "utf8");
+	tmpFiles.push(file);
+	const mod = await import(pathToFileURL(file).href);
+	let beforeAgentStart!: (...args: any[]) => Promise<any>;
+	const sent: any[] = [];
+	/** 指定批次 id 的 sendMessage 抛错（模拟 pi 内部 API 异常） */
+	let failOnToolCallId: string | null = null;
+	mod.default({
+		registerTool: () => {},
+		registerCommand: () => {},
+		on: (event: string, handler: (...args: any[]) => any) => {
+			if (event === "before_agent_start") beforeAgentStart = handler;
+		},
+		getAllTools: () => [],
+		getToolDefinition: () => undefined,
+		sendMessage: async (msg: any, _opts: any) => {
+			sent.push(msg);
+			if (failOnToolCallId !== null && msg.details?.toolCallId === failOnToolCallId) {
+				failOnToolCallId = null;
+				throw new Error("pi 内部 API 异常");
+			}
+		},
+	});
+	return {
+		beforeAgentStart,
+		sent,
+		/** 设置后指定批次 id 的 sendMessage 抛错（先设后调） */
+		setNextSendError: (id: string | null) => {
+			failOnToolCallId = id;
+		},
+	};
+}
+
+/** 构造一条宿主委派结果消息（形状与 kernel runHostDelegations 返回一致）。 */
+function hostMsg(id: string) {
+	return {
+		customType: "wa-pi-delegation",
+		content: `【委派结果】${id}`,
+		display: true,
+		details: {
+			toolCallId: id,
+			delegations: [],
+			subagents: [],
+			interrupted: false,
+		},
+	};
+}
+
+/** mock fetch 只接管 /bridge/host-delegation（按序返回队列里的响应），其余走原 fetch。 */
+function mockHostDelegationFetch(queue: Array<{ ok: boolean; message: any }>): {
+	calls: string[];
+	restore: () => void;
+} {
+	const orig = globalThis.fetch;
+	const calls: string[] = [];
+	globalThis.fetch = (async (input: any) => {
+		const url = String(input);
+		if (url.includes("/bridge/host-delegation")) {
+			calls.push(url);
+			const next = queue.shift() ?? { ok: true, message: null };
+			return { ok: next.ok, status: next.ok ? 200 : 500, json: async () => next };
+		}
+		return orig(input as any);
+	}) as any;
+	return { calls, restore: () => (globalThis.fetch = orig) };
+}
+
+function injectBridgeEnvForDelegation() {
+	process.env.WA_PI_BRIDGE_URL = "http://kernel.test";
+	process.env.WA_PI_BRIDGE_TOKEN = "tok";
+	process.env.WA_PI_SESSION_ID = "s-del";
+}
+
+test("before_agent_start：sendMessage 成功时多批次逐条 steer 投尽（FIFO 队首到队尾）", async () => {
+	injectBridgeEnvForDelegation();
+	const { beforeAgentStart, sent } = await loadExtensionHandler();
+	const { calls, restore } = mockHostDelegationFetch([
+		{ ok: true, message: hostMsg("del-a") },
+		{ ok: true, message: hostMsg("del-b") },
+		{ ok: true, message: null },
+	]);
+	try {
+		await beforeAgentStart({ messageType: "custom", message: {} });
+		// 两批都投出，顺序与 FIFO 一致；取空后停止拉取
+		expect(sent.map((m) => m.details.toolCallId)).toEqual(["del-a", "del-b"]);
+		expect(calls).toHaveLength(3);
+	} finally {
+		restore();
+	}
+});
+
+test("before_agent_start：sendMessage 抛错时 handler 不 reject、console.warn 后 break（剩余批次留下轮）", async () => {
+	injectBridgeEnvForDelegation();
+	const { beforeAgentStart, sent, setNextSendError } = await loadExtensionHandler();
+	// 批次 a 投出后批次 b 抛错；队列里还押着批次 c（break 后不得再取走）
+	const { calls, restore } = mockHostDelegationFetch([
+		{ ok: true, message: hostMsg("del-a") },
+		{ ok: true, message: hostMsg("del-b") },
+		{ ok: true, message: hostMsg("del-c") },
+		{ ok: true, message: null },
+	]);
+	try {
+		setNextSendError("del-b");
+		// 不抛错：agent 启动不被 handler 异常中断（错误的那条已取走无法归还，属可接受窗口）。
+		// 返回值是日期注入消息（模块实例首次调用必注入），与 break 行为无关，不在此断言。
+		const ret = await beforeAgentStart({ messageType: "custom", message: {} });
+		expect(ret?.message?.customType).not.toBe("wa-pi-delegation");
+		// a 成功、b 失败后 break：c 不再被取走（fetch 只调了 2 次）
+		expect(sent.map((m) => m.details.toolCallId)).toEqual(["del-a", "del-b"]);
+		expect(calls).toHaveLength(2);
+	} finally {
+		restore();
+	}
+});

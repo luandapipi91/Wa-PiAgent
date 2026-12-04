@@ -828,18 +828,31 @@ export default function (pi: ExtensionAPI) {
 		// kernel 侧 pending 是 FIFO 队列（最终审查 P-K1）：上轮取值失败留下的批次也在
 		// 队列里，这里每轮循环从队首取一条，直到取空，历史批次不会被丢在内核里永不落盘。
 		// 上限 10：防端点异常持续返回非空时死循环卡住 agent 启动（正常远小于此）。
+		// sendMessage 包 try/catch：fetch 已全路径安全，但 pi 内部 API 若抛错会
+		// reject 本 handler（agent 启动是否被中断取决于 pi 对 handler 异常的处理），
+		// 且抛错的那条批次已被一次性取走无法归还——必须 break 防止后续批次也被
+		// 取走后同样丢失；剩余批次留在 FIFO，下轮 before_agent_start 再取（与
+		// fetch 失败路径同一自愈语义）。
 		for (let i = 0; i < 10; i++) {
 			const host = await fetchHostDelegation();
 			if (!host) break;
-			await pi.sendMessage(
-				{
-					customType: host.customType,
-					content: host.content,
-					display: host.display,
-					details: host.details,
-				},
-				{ deliverAs: "steer" },
-			);
+			try {
+				await pi.sendMessage(
+					{
+						customType: host.customType,
+						content: host.content,
+						display: host.display,
+						details: host.details,
+					},
+					{ deliverAs: "steer" },
+				);
+			} catch (err) {
+				console.warn(
+					`[wa-pi-bridge] 投递宿主委派结果失败（批次已取走，剩余批次留下轮再取）:`,
+					err,
+				);
+				break;
+			}
 		}
 		const message = takeDateMessage();
 		return message ? { message } : undefined;
