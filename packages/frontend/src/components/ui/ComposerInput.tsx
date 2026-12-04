@@ -39,10 +39,10 @@ import {
 	isModelAvailable,
 	resolveProviderSlug,
 	SUBAGENT_TYPES,
+	HOST_DELEGATION_MAX,
 } from "@wa-pi/shared";
 import { useTranslation } from "../../i18n/useTranslation";
-import { uploadFile, copyToUploads, searchFilesStream, pathToUploadUrl } from "../../fs-client";
-import { formatKernelError } from "../../util/kernel-error";
+import { searchFilesStream, pathToUploadUrl } from "../../fs-client";
 import { useProjectsStore } from "../../store/projects";
 import { useProvidersStore } from "../../store/providers";
 import {
@@ -51,17 +51,19 @@ import {
 } from "../../store/skills";
 import { useCommandsStore } from "../../store/commands";
 import { useAgentsStore } from "../../store/agents";
-import { useToastStore } from "../../store/toast";
+import type { DelegationDraft } from "../../store/composer-prefs";
+import { DelegationCard } from "../delegation/DelegationCard";
 import { MainAgentSelector } from "./MainAgentSelector";
 import { DelegateSelector } from "./DelegateSelector";
 import { AttachmentChip } from "./AttachmentChip";
 import { imageOrdinals } from "./attachment-labels";
-import { FilePicker, type FilePickerSelection } from "./FilePicker";
+import { FilePicker } from "./FilePicker";
 import { Icon } from "./Icon";
 import { RecordButton } from "./RecordButton";
 import { ComposerTextarea } from "./ComposerTextarea";
 import { ComposerResizeHandle } from "./ComposerResizeHandle";
 import { useComposerHeight } from "./useComposerHeight";
+import { useAttachmentInput } from "./use-attachment-input";
 import { QuickInvokeMenu, type MenuItem } from "./QuickInvokeMenu";
 import {
 	detectTrigger,
@@ -116,6 +118,12 @@ interface Props {
 		model?: string | null;
 		thinking?: ThinkingLevel | null;
 	}) => void;
+	/** @ 智能体直达委派的卡片草稿（存在时输入框锁定 + 托盘渲染卡片）；缺省视为 [] */
+	delegations?: DelegationDraft[];
+	/** 委派卡片增删回调（删卡片时透传过滤后列表；持久化由调用方负责）；未传时删除静默 */
+	onDelegationsChange?: (next: DelegationDraft[]) => void;
+	/** 点卡片「编辑」回调（由 Composer 传入打开委派弹窗；托盘不自行改列表，任务 13 接线） */
+	onEditDelegation?: (draft: DelegationDraft) => void;
 }
 
 /** 未传 onDelegateChange 时的静默 fallback（保持 DelegateSelector onChange 必填契约） */
@@ -145,6 +153,9 @@ export function ComposerInput({
 	delegateModel,
 	delegateThinking,
 	onDelegateChange,
+	delegations,
+	onDelegationsChange,
+	onEditDelegation,
 }: Props) {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const textareaRef = useRef<HTMLDivElement | null>(null);
@@ -156,13 +167,26 @@ export function ComposerInput({
 		setHeight: setComposerHeight,
 		resetHeight,
 	} = useComposerHeight();
-	const [pendingUploads, setPendingUploads] = useState(0);
-	const [uploadError, setUploadError] = useState<string | null>(null);
-	const addToast = useToastStore((s) => s.add);
-	const [pickerOpen, setPickerOpen] = useState(false);
+	// 附件输入（回形针选择/拖入/粘贴/文件树）逻辑已抽入 useAttachmentInput 共用 hook，
+	// 行为与抽取前一致；委派弹窗后续复用同一 hook
+	const att = useAttachmentInput({
+		projectId,
+		sessionId,
+		attachments,
+		setAttachments,
+	});
 	const [sendImOpen, setSendImOpen] = useState(false);
-	const uploading = pendingUploads > 0;
+	const uploading = att.pendingUploads > 0;
 	const { t } = useTranslation();
+
+	// === @ 智能体直达委派（任务 12）：锁定态 / 满额态 / 触发阻断提示 ===
+	const delegationList = delegations ?? [];
+	// 锁定：已有委派卡片 → 只能继续 @ 智能体，文本/附件输入一律拦截
+	const delegationLocked = delegationList.length > 0;
+	// 满额：达到 HOST_DELEGATION_MAX → @ 不再弹选择器
+	const delegationAtMax = delegationList.length >= HOST_DELEGATION_MAX;
+	// 锁定态下拖入/粘贴文件的冲突提示（渲染条件叠加 locked：删除卡片解锁后提示随之消失）
+	const [delegateAttachmentBlocked, setDelegateAttachmentBlocked] = useState(false);
 	// 图片序号（仅图片计数）：剪贴板图片都被命名为 image.png，展示层用「图片1/图片2」区分
 	const imageOrdinalList = useMemo(() => imageOrdinals(attachments), [attachments]);
 	// 标注保存后 revision 变化 → 缩略图换 URL，避开浏览器对同路径图片的缓存
@@ -207,11 +231,31 @@ export function ComposerInput({
 		void useContactsStore.getState().loadContacts();
 	}, []);
 
-	// 检测当前 text 的触发状态
+	// 检测当前 text 的触发状态。
+	// @ 智能体触发（委派直达规则，任务 12）仅当「整框只有 @查询词且无附件」时生效：
+	// - 附件存在同样算「有内容」（发附件的普通消息流程，不允许混入委派卡片）
+	// - 已有委派卡片且达到 HOST_DELEGATION_MAX 时 @ 不再弹选择器（显示 delegateMaxHint）
+	// 其余情况若末尾仍是 @查询词（前面有文字/附件），触发被阻断并显示 delegateBlockedHint
+	// （由下方 agentTriggerBlocked 派生；@ 被删掉或补上空格后提示自然消失）
 	const trigger: TriggerResult | null = useMemo(
-		() => detectTrigger(text),
-		[text],
+		() => {
+			const detected = detectTrigger(text);
+			if (detected?.type !== "agent") return detected;
+			if (delegationAtMax) return null;
+			if (/^@\S*$/.test(text) && attachments.length === 0) return detected;
+			return null;
+		},
+		[text, attachments.length, delegationAtMax],
 	);
+
+	// @ 触发被内容阻断：末尾是 @查询词但触发未生效（@ 前有文字，或有附件）。
+	// 满额态优先显示 delegateMaxHint（两者互斥，不叠双重提示）
+	const agentTriggerBlocked = useMemo(() => {
+		if (!/@\S*$/.test(text)) return false;
+		return trigger?.type !== "agent";
+	}, [text, trigger]);
+	// 满额态：@ 在末尾（正在尝试 @）→ 显示 delegateMaxHint，不弹选择器
+	const delegationMaxHintShown = delegationAtMax && /@\S*$/.test(text);
 
 	// 触发类型
 	const triggerType = trigger?.type ?? null;
@@ -508,238 +552,86 @@ export function ComposerInput({
 			);
 	}, [text, setText]);
 
-	const isImageName = (name: string) =>
-		/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(name);
-
-	const addAttachment = (draft: AttachmentDraft) => {
-		setAttachments((prev) => [...prev, draft]);
-	};
-
-	const handlePick = async (selections: FilePickerSelection[]) => {
-		if (!projectId || selections.length === 0) return;
-		setUploadError(null);
-		setPendingUploads((n) => n + selections.length);
-		for (const sel of selections) {
-			try {
-				const { path } = await copyToUploads(projectId, sel.path, sessionId);
-				const kind = sel.isDir
-					? "folder"
-					: isImageName(sel.name)
-						? "image"
-						: "file";
-				addAttachment({
-					kind,
-					name: sel.name,
-					path,
-					size: 0,
-				} as AttachmentDraft);
-			} catch (err) {
-				setUploadError(
-					err instanceof Error ? err.message : t("composer.addAttachmentFailed"),
-				);
-			} finally {
-				setPendingUploads((n) => n - 1);
-			}
-		}
-		setPickerOpen(false);
-	};
-
-	// 附件「选择要发送的文件」：Electron 下用系统多选文件对话框，浏览器回退到内置文件树
-	const handlePickFiles = async () => {
-		if (!projectId) return;
-		const show = window.waPiApp?.showOpenFileDialog;
-		if (!show) {
-			setPickerOpen(true);
-			return;
-		}
-		const paths = await show();
-		if (!paths || paths.length === 0) return;
-		const selections: FilePickerSelection[] = paths.map((p) => ({
-			path: p,
-			isDir: false,
-			name: p.split(/[\\/]/).pop() || p,
-		}));
-		await handlePick(selections);
-	};
-
-	const uploadFiles = async (files: FileList | File[] | null) => {
-		if (!files || files.length === 0 || !projectId) return;
-		const MAX_MB = 50;
-		const MAX_BYTES = MAX_MB * 1024 * 1024;
-		const list = Array.from(files);
-		// 前端预检：超大文件分流——Electron 下能拿到真实路径则降级为路径引用（不上传内容），
-		// 非 Electron（浏览器）无法获取路径则提示超限。
-		const oversized = list.filter((f) => f.size > MAX_BYTES);
-		const normal = list.filter((f) => f.size <= MAX_BYTES);
-		if (oversized.length > 0) {
-			const getPathForFile = window.waPiApp?.getPathForFile;
-			if (getPathForFile) {
-				// Electron：超大文件降级为路径引用（与本地文件选择器 handlePick 一致，走 @路径 引用）
-				setPendingUploads((n) => n + oversized.length);
-				for (const file of oversized) {
-					try {
-						const path = getPathForFile(file);
-						const kind = file.type.startsWith("image/") ? "image" : "file";
-						setAttachments((prev) => [
-							...prev,
-							{ kind, name: file.name, path, size: file.size },
-						]);
-					} catch {
-						setUploadError(t("composer.getPathFailed", { name: file.name }));
-					} finally {
-						setPendingUploads((n) => n - 1);
-					}
-				}
-			} else {
-				// 浏览器：无法获取真实路径，维持超限提示
-				const names = oversized
-					.map((f) => `"${f.name}" (${(f.size / 1024 / 1024).toFixed(0)}MB)`)
-					.join("、");
-				setUploadError(t("composer.oversized", { max: MAX_MB, names }));
-			}
-		} else {
-			setUploadError(null);
-		}
-		if (normal.length === 0) return;
-		setPendingUploads((n) => n + normal.length);
-		for (const file of normal) {
-			try {
-				const { path } = await uploadFile(projectId, file.name, file, sessionId);
-				const kind = file.type.startsWith("image/") ? "image" : "file";
-				setAttachments((prev) => [
-					...prev,
-					{ kind, name: file.name, path, size: file.size },
-				]);
-			} catch (err) {
-				// 上传失败：KernelError（attachment.tooLarge）按 kernelMsg 字典渲染；
-				// 纯 Error（无 code）沿 message 原样展示，行为不变
-				setUploadError(
-					formatKernelError(err as { message?: string }).main ||
-						t("composer.uploadFailed"),
-				);
-			} finally {
-				setPendingUploads((n) => n - 1);
-			}
-		}
-	};
-
-	const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-		void uploadFiles(e.target.files);
-		e.target.value = "";
-	};
-
+	// 粘贴入口：文件 / 超 30 行长文本由 hook 的 handlePaste 处理（返回 true = 已处理，
+	// 内部已 preventDefault），跳过文本粘贴逻辑；富文本粘贴净化仍留在此处——
+	// 它要把 textToHtml 产物插到编辑器光标处，依赖组件内光标状态，无法搬进 hook。
 	const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-		const files = e.clipboardData.files;
-		if (files.length > 0) {
+		// 委派锁定态（已有卡片）：粘贴一律拦截——含文件 → 阻止 + 附件冲突提示；
+		// 纯文本 → 仅阻止（锁定语义：卡片存在时只允许 @ 触发进入）
+		if (delegationLocked) {
 			e.preventDefault();
-			void uploadFiles(files);
+			if (e.clipboardData.files.length > 0) {
+				setDelegateAttachmentBlocked(true);
+			}
 			return;
 		}
-		const getData = (type: string) =>
-			typeof e.clipboardData.getData === "function"
-				? e.clipboardData.getData(type)
-				: "";
-		const plainText = getData("text/plain");
-		// 超过 30 行的文本 → 转为 .txt 文件附件上传，避免撑爆输入框
-		if (plainText && plainText.split("\n").length > 30) {
-			e.preventDefault();
-			const file = new File([plainText], "pasted-text.txt", {
-				type: "text/plain",
-			});
-			void uploadFiles([file]);
-			return;
-		}
+		if (att.handlePaste(e)) return;
 		// 富文本粘贴净化：contenteditable 默认会把剪贴板 HTML（带网页样式）插入 DOM。
 		// 这里拦截，改为在光标处原生插入 textToHtml 渲染产物（token 立即 chip 化、源样式丢弃），
 		// 而非拼接 text 走 setText 全量重写——重写会把光标强推到输入框末尾，
 		// 且清空原生 undo 栈。原生插入后光标自然停在粘贴内容之后，粘贴可 Ctrl+Z 撤销；
 		// 后续 input 事件照常经 extractText 同步 state。
+		const getData = (type: string) =>
+			typeof e.clipboardData.getData === "function"
+				? e.clipboardData.getData(type)
+				: "";
+		const plainText = getData("text/plain");
 		if (getData("text/html")) {
 			e.preventDefault();
 			document.execCommand("insertHTML", false, textToHtml(plainText));
 		}
 	};
 
-	// 拖入的文件夹：与文件树选择器 handlePick 同款——走 /api/fs/copy 路径引用
-	// （kernel 对目录直接回源路径，不上传内容），生成 folder 附件 chip。
-	const addFolderRefs = async (dirs: { path: string; name: string }[]) => {
-		if (!projectId || dirs.length === 0) return;
-		setPendingUploads((n) => n + dirs.length);
-		for (const dir of dirs) {
-			try {
-				const { path } = await copyToUploads(projectId, dir.path, sessionId);
-				addAttachment({
-					kind: "folder",
-					name: dir.name,
-					path,
-					size: 0,
-				} as AttachmentDraft);
-			} catch (err) {
-				setUploadError(
-					err instanceof Error
-						? err.message
-						: t("composer.addAttachmentFailed"),
-				);
-			} finally {
-				setPendingUploads((n) => n - 1);
-			}
-		}
-	};
-
-	const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+	// 委派锁定态（已有卡片）的键盘输入拦截：仅「空框输入 @」与「删除类操作」放行——
+	// 空框 @ 是弹选择器的唯一入口；删除不是输入（否则裸 @ 删不掉），
+	// deleteContent/Word Backward·Forward 一律放行；其余 insertText / 换行等
+	// beforeinput 一律 preventDefault，保证卡片存在时输入框只能承载 @查询词
+	//（选中即清空，见 handleSelect 委派直达分支）。
+	// 走原生 Event（ComposerTextarea 原生监听 beforeinput），而非 React 合成事件
+	const handleBeforeInput = (e: Event) => {
+		if (!delegationLocked) return;
+		const native = e as InputEvent;
+		if (
+			native.inputType === "insertText" &&
+			native.data === "@" &&
+			text.length === 0
+		)
+			return;
+		// @ 之后继续打查询词放行（最终审查 P-F2）：text 处于 /^@\S*$/ 形态时，
+		// insertText 只会积累查询词字符（裸 @/查询词被发送守卫视为空，语义自洽），
+		// 不破坏锁定态——否则第 2–5 张卡片无法打字过滤，只能裸 @ 滚列表。
+		// insertCompositionText 一并放行（审查建议修改 3）：中文 IME 组词期间的
+		// beforeinput inputType 是 insertCompositionText（≠ insertText），本产品
+		// 主用户群用 IME 打拼音过滤中文 displayName，不放行则 P-F2 只修了一半
+		//（preventDefault 对 composition 事件的效果跨浏览器不一致，Chromium 可能真拦）。
+		// 敲过空格（如 "@E x"）形态已破坏，选择器已关，仍拦截（含 IME）。
+		if (
+			(native.inputType === "insertText" ||
+				native.inputType === "insertCompositionText") &&
+			/^@\S*$/.test(text)
+		)
+			return;
+		if (
+			native.inputType === "deleteContentBackward" ||
+			native.inputType === "deleteContentForward" ||
+			native.inputType === "deleteWordBackward" ||
+			native.inputType === "deleteWordForward"
+		)
+			return;
 		e.preventDefault();
-		const dt = e.dataTransfer;
-		// DataTransferItemList 只在 drop 事件的同步阶段有效（await 后读会得到空列表），
-		// 故此处同步取完「目录路径 + 待上传文件」再交给异步流程。
-		const dirs: { path: string; name: string }[] = [];
-		const files: File[] = [];
-		const pathErrors: string[] = [];
-		const items = dt?.items;
-		if (items && items.length > 0) {
-			const getPathForFile = window.waPiApp?.getPathForFile;
-			for (const item of Array.from(items)) {
-				if (item.kind !== "file") continue;
-				const entry =
-					typeof item.webkitGetAsEntry === "function"
-						? (item.webkitGetAsEntry() as FileSystemDirectoryEntry | null)
-						: null;
-				const file = item.getAsFile();
-				// 目录不能走内容上传：目录型 File 读不出内容，fetch 序列化 multipart
-				// 请求体时会 reject TypeError: Failed to fetch（无 code，UI 原样展示英文）。
-				if (entry?.isDirectory) {
-					// 浏览器（无 Electron 桥）拿不到真实路径，目录无法走路径引用：
-					// 用 toast 弹窗提示「不支持操作」，不暴露「无法获取文件路径」这类内部细节
-					if (!getPathForFile) {
-						addToast(t("composer.folderUnsupported"));
-						continue;
-					}
-					try {
-						if (!file) throw new Error("no-path");
-						dirs.push({
-							path: getPathForFile(file),
-							name: entry.name || file.name,
-						});
-					} catch {
-						pathErrors.push(
-							t("composer.getPathFailed", { name: entry.name }),
-						);
-					}
-				} else if (file) {
-					files.push(file);
-				}
-			}
-		} else if (dt?.files) {
-			// 无 items（含浏览器/测试兜底）：沿用按文件列表处理的既有行为
-			files.push(...Array.from(dt.files));
-		}
-		void addFolderRefs(dirs);
-		void uploadFiles(files);
-		// 放在 uploadFiles 之后设置：uploadFiles 前段会 setUploadError(null) 清空提示
-		if (pathErrors.length > 0) setUploadError(pathErrors.join("；"));
 	};
 
-	const removeAttachment = (idx: number) => {
-		setAttachments((prev) => prev.filter((_, i) => i !== idx));
+	// 委派锁定态的拖放拦截：含文件 → 阻止 + 附件冲突提示（提示与粘贴共用）；
+	// 无文件拖放同样阻止（防止文本拖入破坏锁定态），但不弹提示
+	const handleDropLocked = (e: React.DragEvent<HTMLDivElement>) => {
+		if (!delegationLocked) {
+			att.handleDrop(e);
+			return;
+		}
+		e.preventDefault();
+		if ((e.dataTransfer?.files?.length ?? 0) > 0) {
+			setDelegateAttachmentBlocked(true);
+		}
 	};
 
 	// model 必须真实存在于当前 providers 中：prefs 里可能残留已删除 provider 的过期 model，
@@ -758,11 +650,12 @@ export function ComposerInput({
 			}));
 		});
 	}, [providers]);
-	// 附件即可独立成消息：空文字 + 附件可发；纯空格且无附件仍拦截
+	// 附件即可独立成消息：空文字 + 附件可发；纯空格且无附件仍拦截。
+	// 委派卡片也算内容（任务 13）：仅卡片可发送；卡片存在时文字被锁定，二者不共存
 	const canSend =
 		!sendDisabled &&
 		!disabled &&
-		(!!text.trim() || attachments.length > 0) &&
+		(!!text.trim() || attachments.length > 0 || delegationList.length > 0) &&
 		isModelAvailable(model, providers);
 
 	// 选中项处理：生成 chip token 插入 text，替换末尾的触发符 + 查询文本
@@ -838,6 +731,14 @@ export function ComposerInput({
 						detail: { text: `/${cmdName}` },
 					}),
 				);
+				return;
+			}
+			// @ 智能体 + 已传 onAgentMention：委派直达模式（任务 12）——
+			// 不插 @[id] token，清空输入框，回调上层（由 Composer 打开委派弹窗）；
+			// 未传时走下方原有路径（插入 token，普通 @提及流程不变）
+			if (triggerType === "agent" && onAgentMention) {
+				onAgentMention(item.id);
+				setText("");
 				return;
 			}
 			const token =
@@ -958,13 +859,19 @@ export function ComposerInput({
 		],
 	);
 
+	// 锁定占位覆盖（裁定 3）：有委派卡片时输入框提示改为「只能继续 @ 智能体」
+	const effectivePlaceholder = delegationLocked
+		? t("composer.delegateLockedPlaceholder", { count: delegationList.length })
+		: placeholder;
+
 	return (
 		<div
 			className="w-full max-w-[860px] mx-auto relative"
 			data-testid="composer-input"
-			// 拖放监听挂根容器而非圆角盒：手柄/菜单也在容器内，拖文件到这些区域同样触发上传
+			// 拖放监听挂根容器而非圆角盒：手柄/菜单也在容器内，拖文件到这些区域同样触发上传；
+			// 委派锁定态由 handleDropLocked 拦截（含文件 → 提示附件冲突）
 			onDragOver={(e) => e.preventDefault()}
-			onDrop={handleDrop}
+			onDrop={handleDropLocked}
 		>
 			{menuOpen && (
 				<QuickInvokeMenu
@@ -998,16 +905,41 @@ export function ComposerInput({
 					onTextChange={setText}
 					onKeyDown={handleKeyDown}
 					onPaste={handlePaste}
-					placeholder={placeholder}
+					onBeforeInput={handleBeforeInput}
+					placeholder={effectivePlaceholder}
 					disabled={disabled}
 					height={composerHeight}
 					rootElRef={textareaRef}
 				/>
+				{/* 委派卡片托盘（任务 12）：文字区下方、工具栏上方，垂直堆叠间距 6px。
+					onEdit 不改列表，只回调 onEditDelegation（由 Composer 打开弹窗，任务 13 接线）；
+					点 × 从列表移除（onDelegationsChange 未传时静默） */}
+				{delegationList.length > 0 && (
+					<div
+						className="flex flex-col gap-[6px] px-3 pb-2"
+						data-testid="delegation-tray"
+					>
+						{delegationList.map((d) => (
+							<DelegationCard
+								key={d.id}
+								draft={d}
+								onEdit={() => onEditDelegation?.(d)}
+								onRemove={() =>
+									onDelegationsChange?.(
+										delegationList.filter((x) => x.id !== d.id),
+									)
+								}
+							/>
+						))}
+					</div>
+				)}
 				<div className="flex items-center justify-between px-3 py-2 border-t border-hairline">
 					<div className="flex items-center gap-3">
 						<button
-							onClick={() => void handlePickFiles()}
-							disabled={uploading}
+							onClick={() => void att.handlePickFiles()}
+							// 附件与委派卡片互斥（裁定）：锁定态禁用回形针——系统选文件对话框与
+							// 内置文件树选目录入口都走本按钮，禁用即一并拦截
+							disabled={uploading || delegationLocked}
 							className="text-lg inline-flex items-center justify-center text-secondary hover:text-primary disabled:opacity-50"
 							title={t("composer.addAttachment")}
 							data-testid="composer-attach-btn"
@@ -1019,12 +951,12 @@ export function ComposerInput({
 							ref={fileInputRef}
 							type="file"
 							className="hidden"
-							onChange={handleFileSelect}
+							onChange={att.handleFileSelect}
 						/>
-						{pickerOpen && projectId && (
+						{att.pickerOpen && projectId && (
 							<FilePicker
-								onPick={handlePick}
-								onCancel={() => setPickerOpen(false)}
+								onPick={att.handlePick}
+								onCancel={() => att.setPickerOpen(false)}
 								multiSelect
 								defaultPath={projectCwd}
 							/>
@@ -1072,9 +1004,31 @@ export function ComposerInput({
 					</button>
 				</div>
 			</div>
-			{uploadError && (
+			{att.uploadError && (
 				<div className="text-xs text-danger mt-2 px-1" data-testid="upload-error">
-					{uploadError}
+					{att.uploadError}
+				</div>
+			)}
+			{/* 委派触发/锁定提示（互斥）：满额 max 优先于内容 blocked；锁定态附件冲突提示独立展示 */}
+			{delegationMaxHintShown && (
+				<div className="text-xs text-danger mt-2 px-1" data-testid="delegate-max-hint">
+					{t("composer.delegateMaxHint")}
+				</div>
+			)}
+			{!delegationMaxHintShown && agentTriggerBlocked && (
+				<div
+					className="text-xs text-danger mt-2 px-1"
+					data-testid="delegate-blocked-hint"
+				>
+					{t("composer.delegateBlockedHint")}
+				</div>
+			)}
+			{delegationLocked && delegateAttachmentBlocked && (
+				<div
+					className="text-xs text-danger mt-2 px-1"
+					data-testid="delegate-attachment-blocked-hint"
+				>
+					{t("composer.delegateAttachmentBlockedHint")}
 				</div>
 			)}
 			{attachments.length > 0 && (
@@ -1097,7 +1051,7 @@ export function ComposerInput({
 										)
 									: undefined
 							}
-							onRemove={() => removeAttachment(i)}
+							onRemove={() => att.removeAttachment(i)}
 							onClick={
 								a.kind !== "snippet" && a.path
 									? () =>

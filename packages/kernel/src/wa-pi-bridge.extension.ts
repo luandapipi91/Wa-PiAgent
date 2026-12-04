@@ -51,6 +51,7 @@ import {
 	BackgroundStatusParamsSchema,
 	BackgroundCancelParamsSchema,
 } from "./tool-schemas.ts";
+import type { HostDelegationCustomMessage } from "./tool-schemas.ts";
 import {
 	applySizeLimit,
 	markMissingFiles,
@@ -857,7 +858,63 @@ export default function (pi: ExtensionAPI) {
 		};
 	};
 
+	// ———— @ 宿主委派结果投递（kernel 预执行 → 本扩展在 agent 启动前注入）————
+	// kernel 在发 prompt 前已并发跑完委派批次并把结果消息挂在 bridge ctx
+	// （handle.pendingHostDelegation）。本扩展在 before_agent_start 经
+	// GET /bridge/host-delegation 拉取（一次性消费：取走即清），经 steer
+	// 通道投递，让主 LLM 在本轮就看到子代理结果，不再重复委派。
+	// 任何失败（bridge 未配置/网络/非 ok）都返回 null：投递是增强而非前置条件。
+	const fetchHostDelegation = async (): Promise<HostDelegationCustomMessage | null> => {
+		if (!BRIDGE_URL || !BRIDGE_TOKEN || !BRIDGE_SESSION_ID) return null;
+		try {
+			const url = `${BRIDGE_URL}/bridge/host-delegation?sessionId=${encodeURIComponent(BRIDGE_SESSION_ID)}`;
+			const res = await fetch(url, {
+				headers: { "x-bridge-token": BRIDGE_TOKEN },
+				signal: AbortSignal.timeout(10_000), // 本地请求，10s 足够；失败即放弃本轮投递
+			});
+			if (!res.ok) return null;
+			const data = (await res.json()) as {
+				ok: boolean;
+				message: HostDelegationCustomMessage | null;
+			};
+			return data.ok && data.message ? data.message : null;
+		} catch {
+			return null;
+		}
+	};
+
 	pi.on("before_agent_start", async () => {
+		// 宿主委派结果优先：循环取尽后逐批 steer 投递（卡片渲染 + 进本轮上下文）。
+		// kernel 侧 pending 是 FIFO 队列（最终审查 P-K1）：上轮取值失败留下的批次也在
+		// 队列里，这里每轮循环从队首取一条，直到取空，历史批次不会被丢在内核里永不落盘。
+		// 上限 10：防端点异常持续返回非空时死循环卡住 agent 启动（正常远小于此）。
+		// sendMessage 包 try/catch：fetch 已全路径安全，但 pi 内部 API 若抛错会
+		// reject 本 handler（agent 启动是否被中断取决于 pi 对 handler 异常的处理），
+		// 且抛错的那条批次已被一次性取走无法归还——必须 break 防止后续批次也被
+		// 取走后同样丢失；剩余批次留在 FIFO，下轮 before_agent_start 再取（与
+		// fetch 失败路径同一自愈语义）。
+		for (let i = 0; i < 10; i++) {
+			const host = await fetchHostDelegation();
+			if (!host) break;
+			try {
+				await pi.sendMessage(
+					{
+						customType: host.customType,
+						content: host.content,
+						display: host.display,
+						details: host.details,
+					},
+					{ deliverAs: "steer" },
+				);
+			} catch (err) {
+				console.warn(
+					`[wa-pi-bridge] 投递宿主委派结果失败（批次已取走，剩余批次留下轮再取）:`,
+					err,
+				);
+				break;
+			}
+		}
+
 		// 日期提示（主通道）与后台任务回写（兵底）合并在同一个处理器：
 		// 两条都要注入时 content 用空行拼成一条，只占一个定制消息槽。
 		const dateMessage = takeDateMessage();

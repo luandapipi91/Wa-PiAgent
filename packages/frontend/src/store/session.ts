@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import i18n from "../i18n";
 import { api } from "../api-client";
-import { matchKernelCommand } from "@wa-pi/shared";
+import { matchKernelCommand, HOST_DELEGATION_CUSTOM_TYPE } from "@wa-pi/shared";
 import type {
 	SessionMessage,
 	AgentStatus,
@@ -9,7 +9,9 @@ import type {
 	AttachmentRef,
 	SDKEventEnvelope,
 	SubagentProgressEvent,
+	DelegationSpec,
 } from "@wa-pi/shared";
+import type { DelegationDraft } from "./composer-prefs";
 import { useProjectsStore } from "./projects";
 import { useBrowserStore } from "./browser";
 import { useDiagnosticsStore, extensionNameFromPath } from "./diagnostics";
@@ -49,6 +51,14 @@ interface SessionState {
 	unreadBySession: Record<string, boolean>;
 	// 乐观发送标记：true 表示该 session 有一条待 SDK message_start(user) 回声确认的占位用户消息
 	optimisticEchoBySession: Record<string, boolean>;
+	// @ 智能体直达委派的回滚凭据：乐观发送/排队的委派批次（delegationId → 卡片草稿），
+	// kernel 校验失败（session.delegationsInvalid）时据此删除乐观行、把卡片还回输入框。
+	// 多槽（审查建议修改 4）：按批次 id 分键，busy 排队连发多条时各批次凭据互不覆盖，
+	// 先发批次校验失败也能精确还回自己的卡片。键插入序即写入序（最新写入在末位）。
+	hostEchoBySession: Record<
+		string,
+		Record<string, DelegationDraft[]>
+	>;
 	// 历史加载标记：切换会话后已发 session:messages 但未收到响应（首次进入、无消息时用于显示 loading）
 	historyLoadingBySession: Record<string, boolean>;
 	// 新建会话发送 prompt 的时刻戳（Date.now()）：MessageList 据此判断是否显示「会话新建中」加载页。
@@ -165,17 +175,41 @@ interface SessionState {
 	truncate: (sessionId: string, fromIndex: number) => void;
 	/** 乐观发送：立即追加用户消息 + 占位空 assistant streaming + status=thinking，
 	 *  让 UI 在 SDK 回声到达前就显示用户消息与 AI loading。置 optimisticEcho 标记，
-	 *  供 message_start(user) 回声识别并替换占位（同步 timestamp，避免切回会话重复）。 */
+	 *  供 message_start(user) 回声识别并替换占位（同步 timestamp，避免切回会话重复）。
+	 *  host 存在（@ 智能体直达委派）时在 user 行后追加委派卡片行（role=custom），
+	 *  并记录回滚凭据到 hostEchoBySession，供校验失败回滚。 */
 	optimisticSend: (
 		sessionId: string,
 		text: string,
 		agentName: AgentName,
 		attachments?: AttachmentRef[],
+		host?: {
+			delegationId: string;
+			delegations: DelegationSpec[];
+			drafts: DelegationDraft[];
+		},
 	) => void;
 	/** kernel session:echo_user 回声的幂等入口：Composer 已乐观置入则跳过；
 	 *  标志被 message_start/agent_end/failTurn 提前清除后到达（notify 穿插延长冷启动
 	 *  窗口、事件密集致时序非确定），则再查「同内容 user 已存在」避免重复追加。 */
 	echoUser: (sessionId: string, text: string, agentName: AgentName) => void;
+	/** 校验失败回滚（session.delegationsInvalid）：删除该会话中匹配 delegationId 的
+	 *  乐观委派卡片行与紧邻的乐观 user 行（已被 SDK 回声替换的 user 行保留），
+	 *  返回卡片草稿供还回输入框并清除该键记录；无记录时返回 null。
+	 *  expectedDelegationId 传入（kernel 广播错误时携带）→ 只回滚该键；键不存在
+	 *  （已被消费/从未记录）→ 返回 null 不动消息行，防过期批次误还旧卡片。
+	 *  未传 → 回滚最新写入的一条（键插入序末位，保留兼容旧调用形状）。 */
+	rollbackHostDelegation: (
+		sessionId: string,
+		expectedDelegationId?: string,
+	) => DelegationDraft[] | null;
+	/** 仅补写回滚凭据（不追加乐观消息行）：NewSessionPane 不走 optimisticSend、
+	 *  运行中排队分支也不落 optimistic 行，发送前记录凭据供校验失败还卡片。 */
+	recordHostDelegationEcho: (
+		sessionId: string,
+		delegationId: string,
+		drafts: DelegationDraft[],
+	) => void;
 	/** 删除会话：从所有 per-session Record 中清除指定会话的数据（消息历史、
 	 *  流式占位、状态、token 统计、子代理进度等），释放内存。调用点：删除会话时。 */
 	removeSession: (sessionId: string) => void;
@@ -403,6 +437,7 @@ export const useSessionStore = create<SessionState>((set) => {
 		thinkingSinceBySession: {},
 		finalizedAtBySession: {},
 		optimisticEchoBySession: {},
+		hostEchoBySession: {},
 		historyLoadingBySession: {},
 		pendingBySession: {},
 		pendingPromptAtBySession: {},
@@ -718,6 +753,7 @@ export const useSessionStore = create<SessionState>((set) => {
 					finalizedAtBySession: prune(s.finalizedAtBySession),
 					unreadBySession: prune(s.unreadBySession),
 					optimisticEchoBySession: prune(s.optimisticEchoBySession),
+					hostEchoBySession: prune(s.hostEchoBySession),
 					historyLoadingBySession: prune(s.historyLoadingBySession),
 					pendingPromptAtBySession: prune(s.pendingPromptAtBySession),
 					promptErrorBySession: prune(s.promptErrorBySession),
@@ -833,37 +869,65 @@ export const useSessionStore = create<SessionState>((set) => {
 				return { netStatusBySession: next, netMessageBySession: nextMsg };
 			}),
 
-		optimisticSend: (sessionId, text, agentName, attachments) =>
+		optimisticSend: (sessionId, text, agentName, attachments, host) =>
 			set((s) => {
 				const ts = Date.now();
 				const list = s.messagesBySession[sessionId] ?? [];
 				// kernel 拦截的内置命令（/compact）转 RPC 执行、不产生 user 回声，
 				// 不作为用户消息插入聊天列表（清单与匹配规则统一在 shared matchKernelCommand）
 				const isKernelHandled = matchKernelCommand(text) !== null;
+				// host 存在（@ 智能体直达委派）：user 行后追加委派卡片行（role=custom），
+				// 与 kernel 真实落盘的 HostDelegationCustomMessage 同构，校验失败时可整行回滚
+				// as 断言：乐观 user 行的 optimistic 是运行时扩展字段（不在 UserMessage 类型上），
+				// 与内联位置同语义，仅阻止抽变量后的 role 字面量扩宽
+				const appended = isKernelHandled
+					? list
+					: [
+						...list,
+						{
+							// optimistic 标记：SDK user 回声按标记查找替换（不依赖
+							// "列表末尾是 user"），替换时被 SDK 权威版本覆盖、标记随之消失
+							message: {
+								role: "user",
+								content: text,
+								timestamp: ts,
+								optimistic: true,
+							},
+							agentName: undefined,
+							// 附件引用随消息保留：发送失败（请求未达 pi、无回声，
+							// 正文里也没有附件尾段）时，「重新发送」靠它把附件一起重发
+							attachments:
+								attachments && attachments.length > 0 ? attachments : undefined,
+						},
+					] as SessionMessage[];
+				const nextMessages = host
+					? ([
+						...appended,
+						{
+							message: {
+								role: "custom",
+								customType: HOST_DELEGATION_CUSTOM_TYPE,
+								content: "",
+								display: true,
+								timestamp: ts,
+								details: {
+									toolCallId: host.delegationId,
+									delegations: host.delegations,
+									subagents: [],
+									interrupted: false,
+								},
+							},
+							sessionId,
+						},
+					] as SessionMessage[])
+				: appended;
 				return {
 					// 立即追加用户消息（agentName 留空：用户消息不属于具体 agent）
 					messagesBySession: isKernelHandled
 						? s.messagesBySession
 						: {
 								...s.messagesBySession,
-								[sessionId]: [
-									...list,
-									{
-										// optimistic 标记：SDK user 回声按标记查找替换（不依赖
-										// "列表末尾是 user"），替换时被 SDK 权威版本覆盖、标记随之消失
-										message: {
-											role: "user",
-											content: text,
-											timestamp: ts,
-											optimistic: true,
-										},
-										agentName: undefined,
-										// 附件引用随消息保留：发送失败（请求未达 pi、无回声，
-										// 正文里也没有附件尾段）时，「重新发送」靠它把附件一起重发
-										attachments:
-											attachments && attachments.length > 0 ? attachments : undefined,
-									},
-								],
+								[sessionId]: nextMessages,
 							},
 					// 占位空 assistant streaming：让 MessageList 渲染 loading 气泡；首字到达后由 message_update 填充
 					streamingBySession: {
@@ -890,6 +954,17 @@ export const useSessionStore = create<SessionState>((set) => {
 						...s.optimisticEchoBySession,
 						[sessionId]: true,
 					},
+				hostEchoBySession: host
+					? {
+						...s.hostEchoBySession,
+						// 按批次 id 分键写入（多槽）：同键重写时先删再插，维持「最新写入在末位」
+						[sessionId]: (() => {
+							const prev = { ...s.hostEchoBySession[sessionId] };
+							delete prev[host.delegationId];
+							return { ...prev, [host.delegationId]: host.drafts };
+						})(),
+					}
+					: s.hostEchoBySession,
 				};
 			}),
 
@@ -916,6 +991,76 @@ export const useSessionStore = create<SessionState>((set) => {
 			if (exists) return;
 			// 3. 既无标记也无同内容消息（NewSessionPane 等未乐观置入）→ 正常追加
 			useSessionStore.getState().optimisticSend(sessionId, text, agentName);
+		},
+
+		rollbackHostDelegation: (sessionId, expectedDelegationId): DelegationDraft[] | null => {
+			const byId = useSessionStore.getState().hostEchoBySession[sessionId];
+			if (!byId) return null;
+			// 选定目标批次：传 id 只回滚该键（键不存在 → 已被消费/从未记录，不动消息行）；
+			// 未传（兼容旧调用形状）取键插入序末位（最新写入的一条）
+			let targetId: string;
+			if (expectedDelegationId !== undefined) {
+				if (!(expectedDelegationId in byId)) return null;
+				targetId = expectedDelegationId;
+			} else {
+				const ids = Object.keys(byId);
+				if (ids.length === 0) return null;
+				targetId = ids[ids.length - 1]!;
+			}
+			const drafts = byId[targetId]!;
+			const s = useSessionStore.getState();
+			const list = s.messagesBySession[sessionId] ?? [];
+			const next = [...list];
+			// 从末尾向前找匹配 targetId 的委派卡片行 → 删；其前紧跟的乐观 user 行一并删。
+			// user 行已被 SDK 回声替换（optimistic 标记消失）时保留：错误消息随后照常 append。
+			// 并发/排队下后发批次的行可能在该批次行之后，从末尾找保证命中本批次的行。
+			let idx = -1;
+			for (let i = next.length - 1; i >= 0; i--) {
+				const m = next[i]!.message as
+					| { role?: string; customType?: string; details?: { toolCallId?: string } }
+					| undefined;
+				if (
+					m?.role === "custom" &&
+					m.customType === HOST_DELEGATION_CUSTOM_TYPE &&
+					m.details?.toolCallId === targetId
+				) {
+					idx = i;
+					break;
+				}
+			}
+			if (idx >= 0) {
+				next.splice(idx, 1);
+				const prevMsg = next[idx - 1]?.message as
+					| { role?: string; optimistic?: boolean }
+					| undefined;
+				if (prevMsg?.role === "user" && prevMsg.optimistic) next.splice(idx - 1, 1);
+			}
+			// 只清除本批次键，其余批次凭据保留
+			const inner = { ...s.hostEchoBySession[sessionId] };
+			delete inner[targetId];
+			const hostEchoBySession = { ...s.hostEchoBySession };
+			if (Object.keys(inner).length === 0) delete hostEchoBySession[sessionId];
+			else hostEchoBySession[sessionId] = inner;
+			useSessionStore.setState({
+				messagesBySession: { ...s.messagesBySession, [sessionId]: next },
+				hostEchoBySession,
+			});
+			return drafts;
+		},
+
+		recordHostDelegationEcho: (sessionId, delegationId, drafts) => {
+			// 只记录凭据不追加消息行：NewSessionPane / 运行中排队路径的校验失败回滚依据。
+			// 按批次 id 分键（多槽）：同键重写时先删再插，维持「最新写入在末位」。
+			useSessionStore.setState((s) => ({
+				hostEchoBySession: {
+					...s.hostEchoBySession,
+					[sessionId]: (() => {
+						const prev = { ...s.hostEchoBySession[sessionId] };
+						delete prev[delegationId];
+						return { ...prev, [delegationId]: drafts };
+					})(),
+				},
+			}));
 		},
 
 		truncate: (sessionId, fromIndex) =>
@@ -1751,6 +1896,65 @@ export const useSessionStore = create<SessionState>((set) => {
 							},
 						};
 					});
+					// @ 委派卡片终态兜底（最终审查 P-F1）：权威 custom_message 无实时事件通道，
+					// 乐观行（subagents=[]）的 isStreaming 恒 true，卡片在同一会话内永远「执行中」，
+					// 只有进会话/刷新时经 /messages 重拉才见到权威行。本轮结束即委派批次已落盘，
+					// 此处静默重拉一次历史让权威行替换乐观行（复用压缩回合结束的 refreshTokenTotals
+					// 先例），完成后清除回滚凭据，避免之后无关的错误事件误回滚已完成的批次。
+					// 独立于 set 之外执行：用户停止路径下 status 已被 abort 结算复位（set 内条件
+					// 不满足），但乐观卡片行仍需重拉。
+					{
+						const settled = useSessionStore.getState();
+						const settledList = settled.messagesBySession[sessionId] ?? [];
+						const hasOptimisticHost = settledList.some((m) => {
+							const mm = (m.message as any) ?? {};
+							return (
+								mm.role === "custom" &&
+								mm.customType === HOST_DELEGATION_CUSTOM_TYPE &&
+								(mm.details?.subagents?.length ?? 0) === 0
+							);
+						});
+						if (hasOptimisticHost || settled.hostEchoBySession[sessionId]) {
+							void useSessionStore
+								.getState()
+								.refreshTokenTotals(sessionId)
+								.finally(() => {
+									const cur = useSessionStore.getState();
+									const byId = cur.hostEchoBySession[sessionId];
+									if (!byId) return;
+									const list = cur.messagesBySession[sessionId] ?? [];
+									// 只清除「其 custom 行已不再是乐观行（subagents 非空）」的键：
+									// 权威行已落盘，校验失败窗口已过，无关错误事件不应再回滚已完成批次。
+									// 其余键（仍是乐观行 / 行尚未出现——如重拉在途时新写入的凭据）保留：
+									// 同时关闭「清凭据毫秒级竞态」（重拉窗口内的新批次凭据不被误清）。
+									const remaining: Record<string, DelegationDraft[]> = {};
+									for (const [id, drafts] of Object.entries(byId)) {
+										let done = false;
+										for (let i = list.length - 1; i >= 0; i--) {
+											const mm = (list[i]!.message as any) ?? {};
+											if (
+												mm.role === "custom" &&
+												mm.customType === HOST_DELEGATION_CUSTOM_TYPE &&
+												mm.details?.toolCallId === id
+											) {
+												done = (mm.details?.subagents?.length ?? 0) > 0;
+												break;
+											}
+										}
+										if (!done) remaining[id] = drafts;
+									}
+									if (
+										Object.keys(remaining).length === Object.keys(byId).length
+									)
+										return; // 无键被清：不 set（避免无意义渲染）
+									const hostEchoBySession = { ...cur.hostEchoBySession };
+									if (Object.keys(remaining).length === 0)
+										delete hostEchoBySession[sessionId];
+									else hostEchoBySession[sessionId] = remaining;
+									useSessionStore.setState({ hostEchoBySession });
+								});
+						}
+					}
 					break;
 				// turn_start/turn_end：turn 粒度事件（一次 assistant 响应 + 工具调用）。
 				// 暂无 UI 消费（roadmap Later：turn 粒度遥测），显式忽略；

@@ -81,6 +81,12 @@ const zh = {
 		getPathFailed: "无法获取文件路径: {{name}}",
 		folderUnsupported: "不支持操作",
 		oversized: "附件超过 {{max}}MB 上限: {{names}}",
+		// @ 智能体直达委派：触发/锁定提示与锁定占位（任务 12）
+		delegateBlockedHint: "输入框有内容时不能 @ 智能体：清空后才能添加委派卡片",
+		delegateLockedPlaceholder:
+			"已添加 {{count}} 张委派卡片 · 发送后并行执行 · 只能继续 @ 智能体",
+		delegateMaxHint: "最多 5 个委派",
+		delegateAttachmentBlockedHint: "附件不能与委派卡片同时发送",
 	},
 	sendIm: {
 		dialogTitle: "我的通讯录（{{count}}）",
@@ -1491,6 +1497,7 @@ const zh = {
 		"session.agentStartFailed": "agent 启动失败",
 		"session.steerFailed": "引导失败",
 		"session.executeFailed": "立即执行失败",
+		"session.delegationsInvalid": "委派参数无效",
 		"session.noValidLines": "会话文件没有有效内容，无法读取历史",
 		"model.notSelected": "未选择模型，请先在模型选择器中选择一个模型",
 		"model.parseFailed": "无法识别模型 {{pattern}}，请使用 provider/modelId 形式",
@@ -1575,6 +1582,30 @@ const zh = {
 		"scheduler.taskInterrupted": "任务已中断",
 		"scheduler.taskAlreadyRunning": "任务正在执行中，请等它结束或先取消再执行",
 		"scheduler.taskNotFound": "任务不存在（{{taskId}}）",
+	},
+	// @ 智能体直达委派（任务编辑弹窗 + 卡片）
+	delegation: {
+		dialog: {
+			title: "委派给 · {{agent}}",
+			taskPlaceholder: "描述这个智能体要完成的任务…  可继续用 $技能  #文件",
+			attachLabel: "附带会话记录",
+			attachRounds: "最近 {{count}} 轮",
+			attachEstimate: "预计 ≈ {{tokens}} tokens",
+			attachNoHistory: "新会话暂无历史记录",
+			attachPreviewUser: "用户",
+			attachPreviewAssistant: "助手",
+			confirm: "确认插入卡片",
+			cancel: "取消",
+		},
+		// 委派卡片（样式 C，输入框托盘内）
+		card: {
+			followMain: "跟随主代理",
+			attachNone: "不附带",
+			attachRounds: "附带 {{count}} 轮",
+			attachments: "📎 {{count}}",
+			edit: "点击编辑",
+			remove: "删除",
+		},
 	},
 };
 

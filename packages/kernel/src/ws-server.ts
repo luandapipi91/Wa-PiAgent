@@ -11,6 +11,7 @@ import {
 	sanitizeOpenEnv,
 	WA_PI_DIR,
 	toKernelPayload,
+	validateDelegationRequest,
 } from "@wa-pi/shared";
 import type { DirEntry } from "@wa-pi/shared";
 import type { ConfigStore } from "./config-store";
@@ -69,6 +70,7 @@ import {
 	type TuiHostFrame,
 } from "./tui-host-registry";
 import {
+	getBridgeSession,
 	handleBridgeRequest,
 	handleBridgeStream,
 	handleBackgroundResultsRequest,
@@ -1023,6 +1025,37 @@ export class WSServer {
 				if (url.pathname.startsWith("/api/")) {
 					const res = await this.router.handle(req);
 					return res ?? Response.json({ error: "not_found" }, { status: 404 });
+				}
+				// pi 进程内 bridge 扩展在 before_agent_start 拉取宿主委派结果（一次性消费：取走即清）。
+				// GET /bridge/host-delegation?sessionId=<id>[&toolCallId=<id>]，头 x-bridge-token：<token>
+				//   坏 token → 401 { ok:false, error:"bad_token" }；会话未注册 → 404 { ok:false, error:"unknown_session" }
+				//   成功 → { ok:true, message: HostDelegationCustomMessage | null }（无挂起时 message 为 null）
+				if (url.pathname === "/bridge/host-delegation") {
+					if (req.method !== "GET")
+						return new Response("Method Not Allowed", { status: 405 });
+					const token = req.headers.get("x-bridge-token") ?? "";
+					if (!verifyBridgeToken(token))
+						return Response.json(
+							{ ok: false, error: "bad_token" },
+							{ status: 401 },
+						);
+					const sessionId = url.searchParams.get("sessionId") ?? "";
+					if (typeof sessionId !== "string" || !sessionId)
+						return Response.json(
+							{ ok: false, error: "invalid_body" },
+							{ status: 400 },
+						);
+					const ctx = getBridgeSession(sessionId);
+					if (!ctx)
+						return Response.json(
+							{ ok: false, error: "unknown_session" },
+							{ status: 404 },
+						);
+					// toolCallId 可选：传了则必须与 pending.details.toolCallId 相等才返回
+					const toolCallId = url.searchParams.get("toolCallId") ?? undefined;
+					const message =
+						ctx.takeHostDelegation?.(toolCallId ?? undefined) ?? null;
+					return Response.json({ ok: true, message }, { status: 200 });
 				}
 				// pi 进程内 bridge 扩展的宿主工具回调（RPC 架构下 customTools 的替代）
 				if (url.pathname === "/bridge/tool") {
@@ -2005,6 +2038,42 @@ export class WSServer {
 				// 此时 isStreaming=false 误走直发而非 followUp 入队，与 steer:promote 配合导致
 				// 消息重复发送（session s-e34af47e 日志确证）。错误走 catch 广播。
 				if (promptReady) {
+					// @ 委派批次错误广播（本地辅助：校验与归一两处复用同一广播形状）。
+					// delegationId 随错误下发：前端回滚凭据按它精确匹配，过期批次不误还卡片
+					const broadcastDelegationInvalid = (detail: string, delegationId?: string) => {
+						this.broadcast({
+							type: "error",
+							message: "委派参数无效",
+							code: "session.delegationsInvalid",
+							detail,
+							delegationId,
+							agentName: event.agentName,
+							sessionId: event.sessionId,
+						});
+					};
+					// @ 委派批次校验（结构 + 名单）：失败广播错误并拦截，不投递。
+					// 此刻 ensureStarted 已完成，handle 在场 → 名单校验生效
+					//（与 delegate 工具同一谓词，两处名单口径一致）。
+					const delegationErr =
+						this.opts.agentManager.validateHostDelegations(
+							event.sessionId,
+							event.delegationId,
+							event.delegations,
+						);
+					if (delegationErr !== null) {
+						broadcastDelegationInvalid(delegationErr, event.delegationId);
+						return;
+					}
+					// 名单已过：宽松归一（缺省字段补默认值）后透传给 prompt
+					const dv = validateDelegationRequest({
+						delegationId: event.delegationId,
+						delegations: event.delegations,
+					});
+					if (!dv.ok) {
+						// 理论不可达（上方 validateHostDelegations 已含同一结构校验）：防御性兜底
+						broadcastDelegationInvalid(dv.error, event.delegationId);
+						return;
+					}
 					this.opts.agentManager
 						.prompt(event.sessionId, event.text, {
 							model: event.model,
@@ -2012,6 +2081,8 @@ export class WSServer {
 							delegateModel: event.delegateModel,
 							delegateThinking: event.delegateThinking,
 							attachments: event.attachments,
+							delegationId: dv.delegationId,
+							delegations: dv.delegations,
 						})
 						.catch((err) => {
 							this.broadcast({

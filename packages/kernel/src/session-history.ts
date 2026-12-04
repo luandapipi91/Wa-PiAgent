@@ -14,7 +14,10 @@
 import { readFile } from "node:fs/promises";
 import { reconcileDanglingAsks } from "./ask-tool";
 import { isTransientErrorMessage } from "./sdk-errors";
-import type { AgentMessage } from "@wa-pi/shared";
+import {
+	type AgentMessage,
+	HOST_DELEGATION_CUSTOM_TYPE,
+} from "@wa-pi/shared";
 import { KernelError } from "./kernel-error";
 
 interface SessionLogEntry {
@@ -23,6 +26,11 @@ interface SessionLogEntry {
 	parentId?: string | null;
 	timestamp?: string;
 	message?: unknown;
+	/** custom_message 条目（扩展注入的 custom 消息，pi 落盘形态） */
+	customType?: string;
+	content?: unknown;
+	display?: boolean;
+	details?: unknown;
 	/** compaction 节点：压缩后保留的第一条 entry id（与 pi buildContextEntries 语义对齐） */
 	firstKeptEntryId?: string;
 	/** compaction 节点：压缩摘要文本 */
@@ -216,20 +224,47 @@ export async function readSessionHistory(
 		}
 
 		const msgs = visible
+			// custom_message 仅放行宿主委派结果（wa-pi-delegation）；agent_switch /
+			// intercom_message 等其他 custom_message 与顶层 type:"custom" 条目此前不进
+			// 历史，收窄后也不进（保持改动前的前端可见面）。message 条目照旧，仅剔除
+			// pi 0.86+ 持久化的 role:"system" 系统提示条目（不是对话内容，不进聊天历史、
+			// 不下发前端，前端另有兜底防御）。
 			.filter(
-				(e): e is SessionLogEntry & { message: any; timestamp?: string } =>
-					e.type === "message" &&
-					e.message != null &&
-					// pi 0.86+ 会把系统提示（sections+toolsAdded/Removed）持久化为 role:"system" 条目，
-					// 它不是对话内容：不进聊天历史、不下发前端（前端另有兜底防御）
-					(e.message as { role?: unknown }).role !== "system",
+				(e): e is SessionLogEntry & { timestamp?: string } => {
+					if (
+						e.type === "custom_message" &&
+						e.customType === HOST_DELEGATION_CUSTOM_TYPE
+					)
+						return true;
+					return (
+						e.type === "message" &&
+						e.message != null &&
+						(e.message as { role?: unknown }).role !== "system"
+					);
+				},
 			)
 			// 浅拷贝 + 附加行级落盘时刻（Pi 单块轮 assistant 消息在 prompt 时预创建，
 			// message.timestamp 不可靠 ≈ user 时刻；真实耗时在 jsonl 每行的落盘 timestamp）
-			.map((e) => ({
-				...(e.message as any),
-				_lineTs: e.timestamp ? Date.parse(e.timestamp) : undefined,
-			}));
+			.map((e) => {
+				if (e.type === "custom_message") {
+					// Date.parse 无效/缺失时兜底为当前时刻（简报 timestamp: Date.parse(??) 的
+					// 意图实现——NaN 不是 nullish，?? 不会兜底，需显式 isFinite 判断）
+					const ts = e.timestamp ? Date.parse(e.timestamp) : NaN;
+					return {
+						role: "custom" as const,
+						customType: e.customType as string,
+						content: e.content,
+						display: e.display,
+						details: e.details,
+						timestamp: Number.isFinite(ts) ? ts : Date.now(),
+						_lineTs: Number.isFinite(ts) ? ts : undefined,
+					};
+				}
+				return {
+					...(e.message as any),
+					_lineTs: e.timestamp ? Date.parse(e.timestamp) : undefined,
+				};
+			});
 		// 压缩节点转摘要消息（与 pi createCompactionSummaryMessage 对齐：role=compactionSummary）
 		if (compaction && typeof (compaction as any).summary === "string") {
 			const c = compaction as any;

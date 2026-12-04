@@ -805,6 +805,9 @@ export interface PromptEvent {
 	/** 会话级委派覆盖 thinking 档位：undefined=不变更句柄记录，null=显式重置为跟随 */
 	delegateThinking?: ThinkingLevel | null;
 	attachments?: AttachmentRef[];
+	/** "host_" + uuid，整条消息一个；有 delegations 时必填 */
+	delegationId?: string;
+	delegations?: DelegationSpec[];
 }
 
 export type AttachmentRef =
@@ -819,6 +822,40 @@ export type AttachmentRef =
 	  }
 	| { kind: "folder"; name: string; path: string }
 	| { kind: "snippet"; name: string; content: string };
+
+// ===== @ 智能体直达委派 =====
+
+export const HOST_DELEGATION_CUSTOM_TYPE = "wa-pi-delegation" as const;
+export const HOST_DELEGATION_MAX = 5;
+export const HOST_DELEGATION_MAX_ROUNDS = 10;
+
+/** 单个委派任务的规格（前端发起 → kernel 执行 → 结果回填共用） */
+export interface DelegationSpec {
+	agent: string; // 与 delegate 工具 agent 参数同口径
+	task: string; // 已展开 $技能 / #文件（与主消息 expandTokens 同规则）
+	model: string | null; // null = 跟随会话委派设置链
+	thinking: ThinkingLevel | null;
+	attachRounds: number; // 0 = 不附带；1–10
+	attachments: AttachmentRef[]; // 该任务自己的附件
+}
+
+/** host 委派消息 details：工具调用与子代理结果的原样关联 */
+export interface HostDelegationDetails {
+	toolCallId: string; // = delegationId
+	delegations: DelegationSpec[];
+	subagents: SubagentDetails["subagents"];
+	interrupted: boolean;
+}
+
+/** 委派完成后的展示消息（role=custom，customType 固定） */
+export interface HostDelegationCustomMessage {
+	role: "custom";
+	customType: typeof HOST_DELEGATION_CUSTOM_TYPE;
+	content: string;
+	display: true;
+	details: HostDelegationDetails;
+	timestamp: number;
+}
 
 // 附件草稿：composer 本地状态/IndexedDB 中使用的附件元数据，结构与 AttachmentRef 相同
 export type AttachmentDraft =
@@ -1530,6 +1567,8 @@ export interface ErrorEvent {
 	code?: string;
 	params?: Record<string, string | number>;
 	detail?: string;
+	/** 委派批次校验失败（session.delegationsInvalid）时携带：前端回滚凭据按它精确匹配（过期批次不误还卡片） */
+	delegationId?: string;
 	agentName?: AgentName;
 	sessionId?: string; // 真正出错的会话；前端据此精确路由，缺省回落 currentSessionId
 	status?: number; // REST 适配层（callApi）映射的 HTTP 状态码提示，缺省 400；如 Bot ID 冲突 → 409

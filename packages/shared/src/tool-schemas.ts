@@ -9,6 +9,10 @@
 import { Type } from "typebox";
 import type { KbSearchMode, KbSearchProfile } from "./types";
 
+// @ 宿主委派结果消息：bridge 扩展经本文件引用类型（必须 type-only——本文件被复制到
+// GENERATED_DIR 后 ./types 不存在，运行时 re-export 会在 pi 进程内解析失败）
+export type { HostDelegationCustomMessage } from "./types";
+
 // =========================================================================
 // ask_user_question
 // =========================================================================

@@ -9,7 +9,7 @@
  *   agentConfig.thinking（不回退 currentThinking，钉住现状不回归）。
  * delegate 为 null 的行是任务 1「null=重置为跟随」写入路径的消费面。
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it, test } from "bun:test";
 import type { ThinkingLevel } from "@wa-pi/shared";
 import { resolveSpawnTargets } from "../agent-manager";
 
@@ -159,6 +159,22 @@ describe("resolveSpawnTargets 命名 agent 分支", () => {
 				agentConfig: { thinking: "max" },
 			}).thinking,
 		).toBe("high");
+	});
+});
+
+describe("resolveSpawnTargets 卡片级 taskModel/taskThinking（最高优先）", () => {
+	// 简报用例逐字保留，仅为 ThinkingLevel 字面量补类型上下文（与文件头部 baseInput 同一风格）
+	type SpawnTargetsInput = Parameters<typeof resolveSpawnTargets>[0];
+
+	it("卡片显式 model/thinking 优先于会话 delegateModel/Thinking 与智能体配置", () => {
+		const r = resolveSpawnTargets({ isNamedAgent: true, agentConfig: { model: "cfg/m", thinking: "high" }, currentModel: "main/m", currentThinking: "default", delegateModel: "sess/m", delegateThinking: "max", taskModel: "card/m", taskThinking: "disabled" } as SpawnTargetsInput);
+		expect(r).toEqual({ model: "card/m", thinking: "disabled" });
+	});
+	it("taskModel 为 null/undefined 时行为与现状完全一致（会话 > 配置 > 主；命名 agent thinking 不回退主）", () => {
+		const base = { isNamedAgent: true, agentConfig: { model: "cfg/m", thinking: "high" }, currentModel: "main/m", currentThinking: "default", delegateModel: null, delegateThinking: null } as SpawnTargetsInput;
+		expect(resolveSpawnTargets({ ...base, taskModel: null, taskThinking: null })).toEqual({ model: "cfg/m", thinking: "high" });
+		expect(resolveSpawnTargets({ ...base })).toEqual({ model: "cfg/m", thinking: "high" });
+		expect(resolveSpawnTargets({ ...base, agentConfig: null })).toEqual({ model: "main/m", thinking: null });
 	});
 });
 

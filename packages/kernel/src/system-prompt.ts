@@ -219,12 +219,15 @@ export function composeSubagentPrompt(systemPrompt: string): string {
 /** 默认 delegate-mechanism 段（委托机制入口：只留调用语法 + 示例 + @ 语法）。
  * 2026-10-02：去掉「代码任务一律派发再行动」总则——总则写作一律派发会吃掉小活
  * （eval-delegate-trigger 的 simple/edit-small 类别期望不派）。判据/派几项/任务写法全部收敛到
- * DELEGATE_DESCRIPTION 工具层（维持分层，不新增第三处重复），四部分合计 ≤600 tok 预算。 */
+ * DELEGATE_DESCRIPTION 工具层（维持分层，不新增第三处重复），四部分合计 ≤600 tok 预算。
+ * 2026-12-03：末尾追加 @ 宿主直达委派的结果处理规则——runHostDelegations 预执行后
+ * 结果以 customType wa-pi-delegation 的 custom 消息注入上下文，模型应直接续跑不再重复委派。 */
 export const DEFAULT_DELEGATE_MECHANISM_PROMPT =
 	"## Delegation Mechanism\n\n" +
 	"派不派、怎么派看 `delegate` 工具描述；这里只记语法：一次 `delegate(tasks=[{ agent, task }, …])`，1..6 项，超出拒绝不排队。\n" +
 	'用户：找出所有引用 X 的文件 → delegate(tasks=[{agent:"Explore", task:"全仓库搜索 X 并说明用途"}])\n' +
-	"@agentName → 立即 delegate（不存在则告知；多个依次派发）。";
+	"@agentName → 立即 delegate（不存在则告知；多个依次派发）。\n" +
+	"当上下文出现【委派结果】开头的消息（customType `wa-pi-delegation`）时，视为你已完成的 delegate 调用：直接基于其中的结果继续当前任务，不要对同一任务再次委派。";
 
 /** v29 迁移用的旧「通用优先」判据指纹与专项优先替换文案。仅命中旧指纹才替换；
  *  用户自定义内容不含指纹 → 原样保留；修复后不再命中 → 幂等。 */

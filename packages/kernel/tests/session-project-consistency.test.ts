@@ -23,6 +23,8 @@ function makeServer(opts: {
 		},
 		configStore: { getAgent: async () => ({ displayName: "dev" }) },
 		agentManager: {
+			// 任务 4 的 agent:prompt 路径会调 validateHostDelegations：无委派返回 null（与真实语义一致）
+			validateHostDelegations: () => null,
 			ensureStarted: async (projectId: string, agentName: string, sessionId: string) => {
 				opts.ensureStartedCalls.push([projectId, agentName, sessionId]);
 			},

@@ -24,6 +24,9 @@ export const registerChatRoutes: RouteRegistrar = (
         delegateModel: b.delegateModel,
         delegateThinking: b.delegateThinking,
         attachments: b.attachments,
+        // @ 委派批次透传：同上未携带时为 undefined，校验/归一在 ws-server 与 agentManager 层
+        delegationId: b.delegationId,
+        delegations: b.delegations,
       },
       { responseTypes: ["error"] },
     );

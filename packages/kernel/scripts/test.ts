@@ -44,6 +44,11 @@ const INTEGRATION_TESTS = [
 	// 后台任务 REST 接口（真实 HTTP）：startKernel 进程内起内核 + spawn 真实 shell 子进程，
 	// 同属启动完整 kernel 的 WA_PI_DIR 快照类
 	"tests/background-tasks-routes.integration.test.ts",
+	// @ 宿主委派路由集成（任务 8）：真实 WSServer/AgentManager + 真 pi 子进程（主会话 +
+	// Explore 子代理），并行负载下 spawn/探活/整轮时长不可控且 WA_PI_DIR 快照类，串行补跑
+	"src/__tests__/host-delegation-routes.integration.test.ts",
+	// @ 宿主委派投递时序集成（任务 6）：同上 spawn 完整 kernel/pi，同批需单独进程
+	"src/__tests__/host-delegation-delivery.integration.test.ts",
 	// 打包形态冒烟：真编译内核二进制 + 真启动等端口就绪。源码/dev 形态不复现的
 	// 「编译产物启动即静默退出」只能靠它拦住（本轮 P0 就是这么漏出去的）
 ];

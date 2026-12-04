@@ -18,6 +18,7 @@
 
 import type {
 	AgentName,
+	AgentMessage,
 	AttachmentRef,
 	ThinkingLevel,
 	MemoryConfig,
@@ -25,6 +26,8 @@ import type {
 	CommandInfo,
 	SubagentProgressEvent,
 	CodemodeLevel,
+	DelegationSpec,
+	HostDelegationCustomMessage,
 } from "@wa-pi/shared";
 import { BACKGROUND_TOOL_NAMES } from "@wa-pi/shared";
 import {
@@ -42,6 +45,10 @@ import {
 	SYSTEM_PROJECT_CWD,
 	matchKernelCommand,
 	BUILTIN_TOOL_DESCRIPTIONS,
+	validateDelegationRequest,
+	HOST_DELEGATION_CUSTOM_TYPE,
+	buildContextExcerpt,
+	buildHostDelegationResultText,
 } from "@wa-pi/shared";
 import type { ProjectStore } from "./project-store";
 import type { ConfigStore } from "./config-store";
@@ -80,6 +87,7 @@ import {
 import { reconcileDanglingAsks } from "./ask-tool";
 import {
 	makeDelegateTool,
+	makeCanInvoke,
 	buildDelegateRoster,
 	makeSpawnFn,
 } from "./delegate-tool";
@@ -287,6 +295,10 @@ interface SessionHandle {
 		text: string;
 		images?: ImageContent[];
 		pendingId?: string;
+		/** @ 委派批次 id（与 pending WAL 条目同形；无委派时缺省） */
+		delegationId?: string;
+		/** @ 委派批次规格：drain 读回传给 _sendPromptNow（与 WAL 条目字段一致） */
+		delegations?: DelegationSpec[];
 	}>;
 	/** 引导消息列表（优先级高于 followUpList，agent_settled 时优先 drain；images 随条目透传；pendingId 同上） */
 	steerList: Array<{
@@ -333,11 +345,29 @@ interface SessionHandle {
 	 *  排队队列本身保留（用户随时可「立即」/「清空」）；用户下一次发送
 	 *  （prompt / 引导 / 立即，统一经 _sendPromptNow）自动解除。 */
 	queuePaused: boolean;
+	/** @ 智能体直达委派的名单谓词（makeCanInvoke(askTo)：askTo 名单 + 内置 subagent 类型）。
+	 *  validateHostDelegations 用它校验请求里的 agent 是否可调起，与 delegate 工具同一份
+	 *  askToTargets，两处名单口径一致。 */
+	canInvokeAgent: (name: string) => boolean;
 	/** 崩溃自动接力计数（当前任务周期内）：用户主动发消息时清零（熔断参数） */
 	autoResumeCount: number;
 	/** 最近一次活跃时间戳（ms）：prompt / message_end / steer / 打开会话时刷新。
 	 *  供 reapIdleSessions 判断是否回收该会话子进程，避免每轮读盘。 */
 	lastActiveAt: number;
+	/** @ 宿主委派执行结果（任务 5，最终审查 P-K1 改 FIFO 队列）：本轮 prompt 发出前由
+	 *  runHostDelegations 预执行挂入（push），pi 侧扩展在 before_agent_start 经
+	 *  bridgeCtx.takeHostDelegation 从队首逐批取走；扩展取走失败时结果留在队列，
+	 *  下批投递只追加不覆盖，等待下轮 before_agent_start 继续取。 */
+	pendingHostDelegations: HostDelegationCustomMessage[];
+	/** @ 宿主委派执行器（_createSession 闭包，绑定本会话的 delegateTool/subagentAborts/进度槽位）：
+	 *  每任务构造摘录与附件后经 delegate 通道并发执行。返回 message（结果消息）与 userAborted
+	 *  （「用户停止」事实：闭包内 controller.signal.aborted，只有 abort/teardown 级联触发；
+	 *  runner 的 crash/探活超时兑底也标 interrupted 但不代表用户停止，不能用作判定）。 */
+	runHostDelegations: (
+		delegationId: string,
+		delegations: DelegationSpec[],
+		history: AgentMessage[],
+	) => Promise<{ message: HostDelegationCustomMessage; userAborted: boolean }>;
 }
 
 /** abort RPC 无响应的默认兜底超时（ms）：pi agent loop 卡死时强杀进程，保证停止生效 */
@@ -1110,8 +1140,10 @@ export class AgentManager {
 
 		// resolveSpawnConfig：从 ConfigStore 读 WaPi 配置（用户在 UI 设置的 model/thinking/tools/skills），
 		// 内置 subagent 类型不在 store 里——从 SUBAGENT_TYPES 常量读元信息 + ~/.pi/agent/agents/*.md 读系统提示词。
+		// task：本次委派的卡片级显式覆盖（@ 智能体直达委派），空/缺省=不覆盖，走会话/配置链
 		const resolveSpawnConfig = async (
 			agentName: string,
+			task?: { model?: string | null; thinking?: ThinkingLevel | null },
 		): Promise<WaPiSpawnConfig | null> => {
 			// 内置 subagent 类型：从 SUBAGENT_TYPES 元信息 + agents/*.md 读定义（用户可覆盖）
 			if (isSubagentType(agentName)) {
@@ -1133,7 +1165,7 @@ export class AgentManager {
 						);
 						model = null;
 					}
-					// 取值优先级链抽纯函数（规格 §6.3）：delegate（会话级委派覆盖）→ override → current → null
+					// 取值优先级链抽纯函数（规格 §6.3）：task（卡片级）→ delegate（会话级委派覆盖）→ override → current → null
 					const session = this.sessions.get(sessionId);
 					const targets = resolveSpawnTargets({
 						isNamedAgent: false,
@@ -1142,6 +1174,8 @@ export class AgentManager {
 						currentThinking: session?.currentThinking ?? null,
 						delegateModel: session?.currentDelegateModel ?? null,
 						delegateThinking: session?.currentDelegateThinking ?? null,
+						taskModel: task?.model ?? null,
+						taskThinking: task?.thinking ?? null,
 					});
 					return {
 						name: builtin.name,
@@ -1177,7 +1211,7 @@ export class AgentManager {
 				);
 				cfgModel = null;
 			}
-			// 取值优先级链抽纯函数（规格 §6.3）：delegate → cfg → currentModel；
+			// 取值优先级链抽纯函数（规格 §6.3）：task（卡片级）→ delegate → cfg → currentModel；
 			// thinking 不回退 currentThinking（resolveSpawnTargets 命名分支钉住）
 			const session = this.sessions.get(sessionId);
 			const targets = resolveSpawnTargets({
@@ -1187,6 +1221,8 @@ export class AgentManager {
 				currentThinking: session?.currentThinking ?? null,
 				delegateModel: session?.currentDelegateModel ?? null,
 				delegateThinking: session?.currentDelegateThinking ?? null,
+				taskModel: task?.model ?? null,
+				taskThinking: task?.thinking ?? null,
 			});
 			return {
 				name: cfg.displayName,
@@ -1357,6 +1393,101 @@ export class AgentManager {
 		// 回填进度转发：spawnFn onProgress → 工具进度采集（中止占位快照的 toolStats 来源）
 		toolProgressTap = (toolCallId, event) => {
 			delegateTool.notifyProgress(toolCallId, event);
+		};
+
+		// @ 宿主委派执行器（任务 5）：闭包绑定本会话的 delegateTool/subagentAborts/进度槽位。
+		// 在 _sendPromptNow 发 prompt 前调用：并发跑完委派批次，结果消息由调用方 push 进
+		// handle.pendingHostDelegations（FIFO 队列），pi 侧扩展经 bridgeCtx.takeHostDelegation
+		// 从队首逐批取走。
+		// 返回 userAborted：「用户停止」事实，以本闭包的 controller.signal.aborted 为准——
+		// 只有 abort()/teardown 级联会触发它；runner 的 crash/探活超时兑底同样把批次标为
+		// interrupted，但不代表用户停止（失败不连坐，不能据此中止主回合）。
+		const runHostDelegations = async (
+			delegationId: string,
+			delegations: DelegationSpec[],
+			history: AgentMessage[],
+		): Promise<{ message: HostDelegationCustomMessage; userAborted: boolean }> => {
+			// 中止登记：与 delegate 派发同一张表——用户点停止时 abort()/_teardownSession 对全表 abort；
+			// 下面的 currentCallSignal 让 delegateTool.execute 经 getCallSignal 拿到本信号，
+			// 既有中止级联（中止占位快照 + 子代理优雅中止）原样生效。
+			const controller = new AbortController();
+			subagentAborts.add(controller);
+			try {
+				// 开始前每个任务先发一条 running 进度：卡片立即出现，不必等子进程首帧
+				delegations.forEach((d, taskIndex) => {
+					this.opts.onSubagentProgress?.(sessionId, delegationId, {
+						agent: d.agent,
+						status: "running",
+						output: "",
+						tools: [],
+						elapsedMs: 0,
+						taskIndex,
+					});
+				});
+				// 每任务构造 execute 入参：attachRounds>0 时附父会话摘录（history 为空 → 摘录空串，
+				// 不报错）；附件经 buildPromptContent（snippet 内联 / 图片读为 ImageContent / 文件路径引用）。
+				// promptText 随子代理 prompt 发送，meta.task 仍为原文（delegate 内层保证）。
+				const tasks = await Promise.all(
+					delegations.map(async (d) => {
+						const excerpt =
+							d.attachRounds > 0
+								? buildContextExcerpt(history, d.attachRounds)
+								: "";
+						const { text, images } = await buildPromptContent(
+							excerpt ? `${excerpt}\n\n${d.task}` : d.task,
+							d.attachments,
+						);
+						return {
+							agent: d.agent,
+							task: d.task,
+							thinking: d.thinking ?? undefined,
+							model: d.model,
+							promptText: text,
+							images,
+						};
+					}),
+				);
+				// 填充调用级信号：执行期间子代理经 getCallSignal 拿到中止信号。
+				// 进度不设 currentSubagentOnProgress（保持 undefined）：spawnFn onProgress 三路分发里
+				// 已有 this.opts.onSubagentProgress 直发（toolCallId=delegationId），若槽位再指向同一
+				// 出口每条进度会从 SSE 发两次；toolProgressTap（中止快照采集）不在槽位上，不受影响。
+				currentCallSignal = controller.signal;
+				try {
+					// 经 delegate 通道并发执行：单任务失败/异常由 execute 结构化返回（不连坐、不抛）；
+					// 本函数自身异常向上抛（_sendPromptNow 的 catch 复位 busy 并 rethrow）
+					const r = await delegateTool.execute(delegationId, { tasks });
+					// 「用户停止」事实：在 execute 返回后、finally 清理前读取——只有 abort()/
+					// teardown 级联触发本 controller；批次 interrupted 的其它来源（runner crash/
+					// 探活超时兑底）不改变它，避免子代理崩溃被误判为用户停止
+					const userAborted = controller.signal.aborted;
+					// 组装结果消息（shared 定稿形状）：content 按 delegations 对齐各结果块
+					return {
+						message: {
+							role: "custom",
+							customType: HOST_DELEGATION_CUSTOM_TYPE,
+							display: true,
+							timestamp: Date.now(),
+							content: buildHostDelegationResultText(
+								delegations,
+								r.content.map((c) => c.text),
+							),
+							details: {
+								toolCallId: delegationId,
+								delegations,
+								subagents: r.details?.subagents ?? [],
+								interrupted: r.details?.interrupted ?? false,
+							},
+						},
+						userAborted,
+					};
+				} finally {
+					// 调用级信号清空，避免泄漏到下次工具调用（宿主路径未设进度槽位，不重复清）
+					currentCallSignal = undefined;
+				}
+			} finally {
+				// 无论成败都移除登记，防泄漏（abort() clear 前已触发的 abort 不受影响）
+				subagentAborts.delete(controller);
+			}
 		};
 
 		// bridge 会话上下文：ask/memory 走默认工厂，delegate 接宿主实现；
@@ -1545,6 +1676,17 @@ export class AgentManager {
 				}
 				return defaultCtx.handleTool(tool, toolCallId, params, signal);
 			},
+			// @ 宿主委派结果取走（任务 5，任务 6 的 pi 扩展在 before_agent_start 调用；
+			// 最终审查 P-K1：pending 改 FIFO 队列，扩展每轮循环逐批取尽）：
+			// 缺省 id 从队首取走一条；传 id 则必须与队首 details.toolCallId 相等才取走，
+			// 不匹配返回 null 且不动队列（防止误取非目标批次）。一次性消费。
+			takeHostDelegation: (id?: string) => {
+				const m = handle.pendingHostDelegations[0];
+				if (!m) return null;
+				if (id !== undefined && m.details.toolCallId !== id) return null;
+				handle.pendingHostDelegations.shift();
+				return m;
+			},
 		};
 
 		// 组合系统提示词并写入临时文件（pi 的 --system-prompt 支持文件路径，规避命令行长度限制）。
@@ -1722,7 +1864,12 @@ export class AgentManager {
 			messagesStale: false,
 			netDegraded: false,
 			queuePaused: false,
+			// @ 委派名单谓词：与 delegate 工具同一份 askToTargets，口径一致
+			canInvokeAgent: makeCanInvoke(askToTargets),
 			lastActiveAt: Date.now(),
+			// @ 宿主委派：结果消息队列（FIFO，pi 扩展经 bridgeCtx.takeHostDelegation 从队首逐批取走）
+			pendingHostDelegations: [],
+			runHostDelegations,
 		};
 		const client = createClient({
 			cliPath: resolvePiCliPath(),
@@ -1828,6 +1975,9 @@ export class AgentManager {
 						text: p.text,
 						images: p.images,
 						pendingId: p.id,
+						// @ 委派批次随条目读回（旧条目/普通消息无此字段，为 undefined 不影响）
+						delegationId: p.delegationId,
+						delegations: p.delegations,
 					})),
 				);
 				console.log(
@@ -1840,6 +1990,13 @@ export class AgentManager {
 					first.text,
 					first.images,
 					first.pendingId,
+					// @ 委派批次随重投透传：delegations 在场时 delegationId 必非空（validateDelegationRequest 保证）
+					first.delegations
+						? {
+								delegationId: first.delegationId!,
+								delegations: first.delegations,
+							}
+						: undefined,
 				).catch((err) => {
 					console.error(`[kernel] session ${sessionId} pending 重投失败:`, err);
 					// 投递失败不丢：放回队头等下一次 agent_settled 重试，WAL 条目保留
@@ -1970,6 +2127,13 @@ export class AgentManager {
 						entry.text,
 						entry.images,
 						entry.pendingId,
+						// @ 委派批次随排队条目读回透传（steer 条目无此字段，不传）
+						entry.delegations
+							? {
+									delegationId: entry.delegationId!,
+									delegations: entry.delegations,
+								}
+							: undefined,
 					).catch((err) => {
 						console.error(`[kernel] session ${sessionId} followUp drain 失败:`, err);
 						// 投递失败不丢消息：条目放回队头等下一次 agent_settled 重试，
@@ -2132,6 +2296,9 @@ export class AgentManager {
 		text: string,
 		images?: ImageContent[],
 		pendingId?: string,
+		/** @ 智能体直达委派批次（任务 4 只透传登记，不做任何执行；任务 5 接入）：
+		 *  随本轮 prompt 到位后由 delegate 通道执行。无委派时为 undefined。 */
+		host?: { delegationId: string; delegations: DelegationSpec[] },
 	): Promise<void> {
 		// pi RPC 模式不解析内置斜杠命令（仅交互模式解析，见 pi.dev/docs/latest/rpc：
 		// builtin TUI 命令不会通过 prompt 执行），文本若按普通 prompt 发出会被当作
@@ -2150,13 +2317,56 @@ export class AgentManager {
 		// 用户重发触发直接 prompt：网络已恢复，清除 transient degraded 标记，恢复 drain。
 		if (handle.netDegraded) handle.netDegraded = false;
 		try {
+			// @ 宿主委派预执行（任务 5）：本轮 prompt 发出前并发跑完委派批次，
+			// 结果消息挂 handle 待 pi 扩展在 before_agent_start 取走注入本轮上下文。
+			// 异常向上抛：下方 catch 复位 busy 并 rethrow（与 prompt 失败同路径，
+			// WAL 条目保留待重投）。
+			// hostAborted：「用户停止」事实，来自 runHostDelegations 闭包内 controller.signal.aborted
+			//（只有 abort/teardown 级联触发；批次 interrupted 另有 runner crash/探活超时兑底来源，
+			// 不代表用户停止，子代理崩溃不连坐、不中止主回合）。
+			let hostAborted = false;
+			if (host) {
+				const run = await handle.runHostDelegations(
+					host.delegationId,
+					host.delegations,
+					handle.messages,
+				);
+				// P-K1：追加而非覆盖——上批结果若未被扩展取走（before_agent_start 取值失败
+				// 留在队列），本批 push 到队尾，两批都等后续 before_agent_start 循环取尽落盘。
+				handle.pendingHostDelegations.push(run.message);
+				hostAborted = run.userAborted;
+			}
 			await handle.client.prompt(
 				text,
 				images && images.length > 0 ? { images } : undefined,
 			);
+			// @ 委派批次执行期间用户点了停止（hostAborted）：主消息仍发出（落盘 +
+			// pi 扩展 before_agent_start 投递结果，任务 6 机制），但主回合立即中止——
+			// 用户已喊停，LLM 不继续跑。不用 handle.userAborted 判定：abort() 的结算清位
+			// 发生在其自身 await 链内（pi 空闲时 RPC 立即返回），委派返回前已被清位。
+			// 复用既有 abort()：置 userAborted（被中止轮 agent_end 标 synthetic 不播音效）
+			// → abort RPC（含 5s 超时强杀兑底）→ 暂停队列 → 结算复位 + 合成 agent_end。
+			// 之后的 WAL ack 等逻辑不变（消息已投递，应 ack）。
+			if (hostAborted) {
+				console.log(
+					`[agent-manager] 委派执行期间被停止，中止本轮主回合 session=${sessionId}`,
+				);
+				await this.abort(sessionId);
+			}
 		} catch (err) {
 			handle.busy = false;
 			handle.thinkingSince = null;
+			// @ 委派批次已执行成功但 prompt 发送失败：本轮 prompt 视为未发生（前端已回滚
+			// 乐观行），结果消息无人消费——若留在 FIFO，下一次任意回合的扩展取尽循环会把
+			// 它落盘成「孤儿卡片」（无对应用户消息），且 WAL 重投还会重跑一遍委派造成重复。
+			// 按批次 id（details.toolCallId === delegationId）移除本批结果；更早批次因
+			// before_agent_start 取值失败残留的（toolCallId 不等于本批 id）不受影响，继续
+			// 等后续投递。崩溃恢复语义与此一致：FIFO 随进程消亡清空，WAL 保留重投重做。
+			if (host) {
+				handle.pendingHostDelegations = handle.pendingHostDelegations.filter(
+					(m) => m.details.toolCallId !== host.delegationId,
+				);
+			}
 			throw err;
 		}
 		// RPC resolve = pi 已接收该消息：确认消费，删除 pending WAL 条目。
@@ -2352,6 +2562,32 @@ export class AgentManager {
 		});
 	}
 
+	/**
+	 * 校验 @ 智能体直达委派请求（结构 + 名单）：返回 null=合法，否则为中文错误文案（带「第 N 项」）。
+	 * 先走 shared validateDelegationRequest（宽松归一 + 结构校验），再逐项过 handle.canInvokeAgent
+	 * 名单（makeCanInvoke(askTo)，与 delegate 工具同一谓词，两处口径一致）。
+	 * handle 缺失（冷启动/重建中）时名单校验跳过：留到任务 5 执行时由 delegate 内层拒绝。
+	 */
+	validateHostDelegations(
+		sessionId: string,
+		delegationId: string | undefined,
+		delegations: unknown,
+	): string | null {
+		const v = validateDelegationRequest({ delegationId, delegations });
+		if (!v.ok) return v.error;
+		if (!v.delegations) return null; // 无委派批次 = 普通消息，合法
+		const handle = this.sessions.get(sessionId);
+		// handle 缺失：canInvokeAgent 不可用，名单校验留给执行时（delegate 内层）
+		if (!handle) return null;
+		for (let i = 0; i < v.delegations.length; i++) {
+			const spec = v.delegations[i];
+			if (!handle.canInvokeAgent(spec.agent)) {
+				return `第 ${i + 1} 项的智能体「${spec.agent}」不在可调起列表中`;
+			}
+		}
+		return null;
+	}
+
 	/** 发送用户输入。agent 运行中时进本地排队列表；空闲时直接 prompt。 */
 	async prompt(
 		sessionId: string,
@@ -2364,6 +2600,10 @@ export class AgentManager {
 			/** 会话级委派覆盖：undefined=不变更句柄记录，null=显式重置为跟随 */
 			delegateThinking?: ThinkingLevel | null;
 			attachments?: AttachmentRef[];
+			/** @ 委派批次 id（"host_" + uuid，与 delegations 成对） */
+			delegationId?: string;
+			/** @ 委派批次规格（宽松归一后由 validateDelegationRequest 保证结构合法） */
+			delegations?: DelegationSpec[];
 		},
 	): Promise<void> {
 		// 全链路日志（任务 4）：desktop.log 此前对消息收发零记录，排障无痕
@@ -2371,6 +2611,30 @@ export class AgentManager {
 			`[agent-manager] prompt session=${sessionId} len=${text.length} images=${opts?.attachments?.length ?? 0}`,
 		);
 		const handle = this.sessions.get(sessionId);
+
+		// @ 委派批次校验（双保险：ws-server 已拦截，这里兜住 REST/IM 等直调方）。
+		// 先结构校验 + 宽松归一；handle 在场时 validateHostDelegations 再过名单——
+		// 它内部对 handle 缺失自动跳过名单校验（冷启动 WAL 只做结构校验，
+		// 名单留到任务 5 执行时由 delegate 内层拒绝）。
+		const dv = validateDelegationRequest({
+			delegationId: opts?.delegationId,
+			delegations: opts?.delegations,
+		});
+		if (!dv.ok) {
+			throw new KernelError("session.delegationsInvalid", undefined, dv.error);
+		}
+		const delegationErr = this.validateHostDelegations(
+			sessionId,
+			dv.delegationId,
+			dv.delegations,
+		);
+		if (delegationErr !== null) {
+			throw new KernelError(
+				"session.delegationsInvalid",
+				undefined,
+				delegationErr,
+			);
+		}
 		// handle 不存在（冷启动进行中 / 进程已被回收待重建）：先落 pending WAL，
 		// 进程 ready 后由 _createSession 末尾的 drain 自动重投。
 		// 修复交接窗口静默丢消息（2026-10-08 事故）：此前此处直接 throw，上层仅
@@ -2385,7 +2649,13 @@ export class AgentManager {
 				text,
 				opts?.attachments ?? [],
 			);
-			await enqueuePending(sessionId, { text: finalText, images });
+			await enqueuePending(sessionId, {
+				text: finalText,
+				images,
+				// @ 委派批次随条目落盘：drain 重投时读回传 _sendPromptNow（卡片不丢）
+				delegationId: dv.delegationId,
+				delegations: dv.delegations,
+			});
 			// 排队回执：WAL 落盘即广播 pending_update（前端队列面板三态「待投递」消费）。
 			// handle 未就绪无 meta，projectId/agentName 传空串：事件沿 sdk:event 信封走
 			// 既有 onEvent 通道，前端按信封的 sessionId 路由，不依赖这两个字段。
@@ -2449,6 +2719,9 @@ export class AgentManager {
 		const pendingEntry = await enqueuePending(sessionId, {
 			text: finalText,
 			images,
+			// @ 委派批次随条目落盘：busy 排队/重试都以此为账本
+			delegationId: dv.delegationId,
+			delegations: dv.delegations,
 		});
 
 		if (handle.busy) {
@@ -2457,6 +2730,9 @@ export class AgentManager {
 				text: finalText,
 				images,
 				pendingId: pendingEntry.id,
+				// @ 委派批次随条目排队：drain 读回传 _sendPromptNow
+				delegationId: dv.delegationId,
+				delegations: dv.delegations,
 			});
 			this._emitLocalQueueUpdate(sessionId, handle);
 			return;
@@ -2471,6 +2747,13 @@ export class AgentManager {
 			finalText,
 			images,
 			pendingEntry.id,
+			// @ 委派批次直发透传：delegations 在场时 delegationId 必非空（validateDelegationRequest 保证）
+			dv.delegations
+				? {
+						delegationId: dv.delegationId!,
+						delegations: dv.delegations,
+					}
+				: undefined,
 		);
 		this._emitLocalQueueUpdate(sessionId, handle);
 	}
@@ -3258,13 +3541,14 @@ export class AgentManager {
 
 /**
  * spawn 取值优先级链（规格 §6.3）：决定委派 spawn 子代理时使用的 model/thinking。
- * 会话级委派覆盖（delegateModel/delegateThinking）有值时最高优先；null=跟随
- * （未设置/显式重置，任务 1 的 prompt 写入路径保证句柄上只有 null 或具体值）。
- * - 内置 subagent：model/thinking 依次 delegate → override → current → null；
- * - 命名 agent：model 走 delegate → agentConfig.model → currentModel → null；
- *   thinking 只走 delegate → agentConfig.thinking → null（不回退 currentThinking，
+ * 卡片级显式覆盖（taskModel/taskThinking，@ 智能体直达委派）最高优先；其次是
+ * 会话级委派覆盖（delegateModel/delegateThinking）；null=跟随（未设置/显式重置，
+ * 任务 1 的 prompt 写入路径保证句柄上只有 null 或具体值）。
+ * - 内置 subagent：model/thinking 依次 task → delegate → override → current → null；
+ * - 命名 agent：model 走 task → delegate → agentConfig.model → currentModel → null；
+ *   thinking 只走 task → delegate → agentConfig.thinking → null（不回退 currentThinking，
  *   与改造前 cfg.thinking 单值行为一致，见规格 §6.3 行为变更标注）。
- * 调用级 tasks[].thinking 在 makeSpawnFn 中最终覆盖，优先级仍高于本函数结果。
+ * 调用级 tasks[].thinking/model 已统一作为本函数入参走链，不再另行后置覆盖。
  */
 export function resolveSpawnTargets(input: {
 	isNamedAgent: boolean;
@@ -3274,6 +3558,8 @@ export function resolveSpawnTargets(input: {
 	currentThinking: ThinkingLevel | null;
 	delegateModel: string | null; // 会话级委派覆盖，null=跟随
 	delegateThinking: ThinkingLevel | null;
+	taskModel?: string | null; // 卡片级显式 model（最高优先），null/缺省=不覆盖
+	taskThinking?: ThinkingLevel | null; // 卡片级显式 thinking（最高优先），null/缺省=不覆盖
 }): { model: string | null; thinking: ThinkingLevel | null } {
 	const {
 		isNamedAgent,
@@ -3283,18 +3569,24 @@ export function resolveSpawnTargets(input: {
 		currentThinking,
 		delegateModel,
 		delegateThinking,
+		taskModel,
+		taskThinking,
 	} = input;
 	if (isNamedAgent) {
 		// 命名 agent：thinking 不回退 currentThinking（钉住现状，不回归）
 		return {
-			model: delegateModel ?? agentConfig?.model ?? currentModel ?? null,
-			thinking: delegateThinking ?? agentConfig?.thinking ?? null,
+			model:
+				taskModel ?? delegateModel ?? agentConfig?.model ?? currentModel ?? null,
+			thinking:
+				taskThinking ?? delegateThinking ?? agentConfig?.thinking ?? null,
 		};
 	}
 	// 内置 subagent：无 override 时跟随主会话当前 model/thinking
 	return {
-		model: delegateModel ?? override?.model ?? currentModel ?? null,
-		thinking: delegateThinking ?? override?.thinking ?? currentThinking ?? null,
+		model:
+			taskModel ?? delegateModel ?? override?.model ?? currentModel ?? null,
+		thinking:
+			taskThinking ?? delegateThinking ?? override?.thinking ?? currentThinking ?? null,
 	};
 }
 

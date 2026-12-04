@@ -278,6 +278,20 @@ export function App() {
 					if (e.message === "agent_missing" && e.sessionId)
 						setAgentMissingSessionId(e.sessionId);
 					if (sid) {
+						// @ 智能体直达委派校验失败（session.delegationsInvalid）：先回滚乐观渲染的
+						// 委派卡片行（user + custom 两行），并把卡片草稿还回输入框——
+						// 用户可直接修正后重发；错误消息照常 append（红色提示）
+						if (e.code === "session.delegationsInvalid") {
+							// 按错误携带的 delegationId 精确匹配凭据：过期批次/并发覆盖时不误还旧卡片
+							const drafts =
+								useSessionStore
+									.getState()
+									.rollbackHostDelegation(sid, e.delegationId);
+							if (drafts && drafts.length > 0)
+								useComposerPrefsStore
+									.getState()
+									.setSessionPrefs(sid, { delegations: drafts });
+						}
 						// agent 启动失败（如 No API key）：agent 从未启动、不会有 agent_end，
 						// 必须手动复位 thinking 状态，否则会话永远卡在「思考中」且停止按钮无效
 						useSessionStore.getState().failTurn(sid);
