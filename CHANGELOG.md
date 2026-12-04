@@ -1,6 +1,6 @@
 ## 2026-12-04
 - fix(scripts): 发版前新增 Windows 清单独立复核 guardWinManifest——0.12.0 实测打包侧 verifyWindowsRelease 误报「一致」（afterAllArtifactBuild 二次签名改了安装包字节，latest.yml 仍记签名前 sha512 且 size 恰好相同），错误清单上线会让 electron-updater 校验失败即 Windows OTA 断更；publish-oss 上传前用同一实现对就地校正、校正不了就拒绝上传，3 条单测（失配修正/已一致不动/mac-only 跳过）
-- chore(release): 0.12.0 发版——随包收入 @ 直达委派（v0.11.0 后 90+ 提交主体）、会话目录设置、pi 1.8.0 升级与委派交互全套修复；发布说明按实际改动写（新增 2 / 改进 3 / 修复 4）
+- chore(release): 0.12.0 发版——随包收入 @ 直达委派（v0.11.0 后 90+ 提交主体）、会话目录设置、pi 1.8.0 升级与委派交互全套修复；发布说明按实际改动写（新增 2 / 改进 3 / 修复 4）；mac zip 208926414 / win exe 188232680
 - feat(frontend): 设置→通用「会话目录」改为只读组合控件——点输入框开目录树、内嵌 × 恢复默认目录，不再允许手改路径；补单测与 E2E
 - fix(frontend): 委派弹窗确认按钮改名「插入任务」；派遣按钮/「+」卡片的智能体列表改用与主智能体切换器共用的带搜索框选择面板（抽出 AgentPickerPanel，AgentDropdown 同步复用）
 - feat(settings): 会话目录改用目录选择器（Electron 原生对话框 / 浏览器回退目录树）+ 左右布局；文案由「新会话目录」简化为「会话目录」（en: Session directory）
