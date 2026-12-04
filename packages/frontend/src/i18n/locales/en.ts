@@ -1153,7 +1153,6 @@ const en = {
 				placeholder: "Empty = default directory",
 				browse: "Browse…",
 				clear: "Reset to default directory",
-				hint: "Must be an absolute path; takes effect for new sessions immediately after saving",
 			},
 			retry: {
 				label: "Auto retry",

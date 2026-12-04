@@ -330,9 +330,6 @@ export function GeneralSection() {
 					<span className="text-xs text-tertiary">
 						{t("settings.general.sessionDir.desc")}
 					</span>
-					<span className="text-xs text-secondary">
-						{t("settings.general.sessionDir.hint")}
-					</span>
 				</div>
 				<div
 					className="flex items-center w-80 shrink-0 rounded-sm border border-hairline bg-surface cursor-pointer"

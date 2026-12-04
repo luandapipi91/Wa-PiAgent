@@ -1117,7 +1117,6 @@ const zh = {
 				placeholder: "留空 = 默认目录",
 				browse: "浏览…",
 				clear: "恢复默认目录",
-				hint: "必须是绝对路径；保存后立即对新建会话生效",
 			},
 			retry: {
 				label: "自动重试",
