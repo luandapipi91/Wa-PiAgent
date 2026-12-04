@@ -132,6 +132,24 @@ describe("BackgroundTaskManager", () => {
 		expect(final.exitCode).toBe(3);
 	});
 
+	// 回归（Windows）：日志 fd 曾用追加模式打开，Git Bash（MSYS2）对这种句柄 write() 报 EBADF——
+	// bash 内建 / coreutils 一写即退出码 1、日志 0 字节，只有原生 exe 写得出；表现为
+	// 「xxx | tail」型命令一律假失败且查不到输出。此用例把三种写入方放进同一条命令。
+	test("bash 内建 / coreutils / 原生 exe 混合输出都进日志且顺序正确", async () => {
+		const { m } = newManager();
+		const t = await m.start({
+			sessionId: "s-msys",
+			projectId: "p1",
+			cwd: tmpDir,
+			command: `bun -e "console.log('native-out')" > inner.log 2>&1; echo "full exit=$?"; tail -n 1 inner.log | cut -c1-20`,
+		});
+		const final = await waitForSettled(m, t.id, 15000);
+		expect(final.status).toBe("success");
+		expect(final.exitCode).toBe(0);
+		expect(final.outputTail).toEqual(["full exit=0", "native-out"]);
+		expect(final.outputBytes).toBeGreaterThan(0);
+	});
+
 	test("timeout 到点杀进程 → timeout 且进程已退出", async () => {
 		const { m } = newManager();
 		const t = await m.start({

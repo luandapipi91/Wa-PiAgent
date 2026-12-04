@@ -77,7 +77,9 @@ async function presetOnDisk(rec: BackgroundTaskRecord): Promise<void> {
 async function waitForSettled(
 	m: BackgroundTaskManager,
 	taskId: string,
-	timeoutMs = 5000,
+	// 默认 15s：全量套件并行跑时 Windows 上 spawn→close 可能超过 5s（实测 taskkill/进程树收尾慢），
+	// 正常用例 <1s 即 settle，抬上限只影响负载下的天花板
+	timeoutMs = 15000,
 ): Promise<BackgroundTaskRecord> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {

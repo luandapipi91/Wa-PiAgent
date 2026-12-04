@@ -11,7 +11,7 @@
 // 文件系统断言用 shared 的 WA_PI_DIR 即可。
 import { test, expect, afterAll } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer } from "node:net";
 
@@ -154,6 +154,37 @@ test("start 后 GET 列表含运行中任务；POST cancel → 200 cancelled(use
 	);
 	expect(c2.status).toBe(409);
 	expect((await c2.json()).failure.code).toBe(BACKGROUND_ERROR_CODES.notRunning);
+});
+
+// 回归（Windows）：日志 fd 曾用追加模式打开 → Git Bash 内建/coreutils 写入 EBADF，输出丢失且假失败。
+// 真实 spawn + 真实 HTTP：三种写入方（bun / echo / tail）的输出都要经 GET 列表可见。
+test("真实任务结束：bash 内建 / coreutils / 原生 exe 输出经 GET 列表可见，状态 success", async () => {
+	const sessionId = (
+		await store.createSession({
+			projectId: project!.id,
+			primaryAgent: "general-purpose",
+			title: "bg-it 输出用例",
+		})
+	).id;
+	const rec = await kernel!.backgroundTasks.start({
+		sessionId,
+		projectId: project!.id,
+		cwd: project!.cwd,
+		command: `bun -e "console.log('native-out')" > inner.log 2>&1; echo "full exit=$?"; tail -n 1 inner.log`,
+	});
+	let settled: any;
+	await until(async () => {
+		const list = await (
+			await fetch(`${base}/api/sessions/${sessionId}/background-tasks`)
+		).json();
+		settled = list.tasks.find((t: any) => t.id === rec.id);
+		return settled && settled.status !== "running";
+	}, 15000);
+	expect(settled.status).toBe("success");
+	expect(settled.exitCode).toBe(0);
+	expect(settled.outputTail).toEqual(["full exit=0", "native-out"]);
+	expect(settled.outputFileExists).toBe(true);
+	expect(await readFile(settled.outputFilePath, "utf8")).toBe("full exit=0\nnative-out\n");
 });
 
 test("DELETE 运行中 → 409 background.running；终态后 → 200 且 .json 与 .log 均删", async () => {

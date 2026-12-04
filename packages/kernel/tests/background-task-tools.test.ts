@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBackgroundToolHandler } from "../src/background-task-tools";
 import { BackgroundTaskManager } from "../src/background-tasks";
+import { detectBash } from "../src/shell-detect";
 import type { BridgeToolResult } from "../src/bridge-registry";
 
 // ── 临时目录：任务的 spawn cwd ──
@@ -19,11 +20,16 @@ const root = mkdtempSync(join(tmpdir(), "wa-pi-background-tools-"));
 const tmp = join(root, "cwd");
 mkdirSync(tmp, { recursive: true });
 
-/** 测试用 manager：注入 /bin/bash 免 detectBash 扫描；broadcast 空实现 */
+/** 测试用 shell：POSIX 直接 /bin/bash；Windows 没有该路径（原硬编码在 Windows 上全部 spawnFailed），
+ *  改用探测到的 Git Bash（模块级算一次，免每个 manager 都扫；探不到则保留 /bin/bash → 与原行为一致） */
+const TEST_SHELL =
+	process.platform === "win32" ? (detectBash() ?? "/bin/bash") : "/bin/bash";
+
+/** 测试用 manager：注入 TEST_SHELL；broadcast 空实现 */
 function makeManager(maxConcurrent?: number) {
 	return new BackgroundTaskManager({
 		broadcast: () => {},
-		resolveShell: () => "/bin/bash",
+		resolveShell: () => TEST_SHELL,
 		...(maxConcurrent !== undefined ? { maxConcurrent } : {}),
 	});
 }

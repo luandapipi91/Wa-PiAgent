@@ -14,8 +14,12 @@ mock.module("../src/api-client", () => ({
 		del: delMock,
 	},
 }));
-// composer-prefs 的 removeSessionSession 在删除时被调用，mock 掉避免触碰 IndexedDB
+// composer-prefs 的 removeSessionPrefs 在删除时被调用，mock 掉避免触碰 IndexedDB；
+// 其余导出（如 Composer 链路用到的 toDelegationSpec）保留真实实现——整模块替换后缺导出会让
+// 依赖链上的 import 直接 SyntaxError（真实模块无顶层副作用，先 import 再覆盖是安全的）
+const actualComposerPrefs = await import("../src/store/composer-prefs");
 mock.module("../src/store/composer-prefs", () => ({
+	...actualComposerPrefs,
 	useComposerPrefsStore: { getState: () => ({ removeSessionPrefs: () => {} }) },
 }));
 

@@ -97,8 +97,9 @@ test("createSession 生成 piSessionFile 路径", async () => {
 		primaryAgent: "dev",
 		title: "测试会话",
 	});
+	// 期望值用 join 拼：Windows 下 join 产出反斜杠，正斜杠硬拼会误判（语义不变：目录 + id + .jsonl）
 	expect(session.piSessionFile).toBe(
-		`${WA_PI_DIR}/sessions/${session.id}.jsonl`,
+		join(WA_PI_DIR, "sessions", `${session.id}.jsonl`),
 	);
 	rmSync(tmpFile, { force: true });
 });
@@ -113,7 +114,7 @@ test("createSession：注入自定义 sessionsDir 后新会话落该目录；设
 		primaryAgent: "dev",
 		title: "会话A",
 	});
-	expect(a.piSessionFile).toBe(`/custom/sess/${a.id}.jsonl`);
+	expect(a.piSessionFile).toBe(join("/custom/sess", `${a.id}.jsonl`));
 	// 设置改变：只影响之后新建的会话，已有记录不迁移（原地照常可用）
 	dir = "/changed/elsewhere";
 	const b = await store.createSession({
@@ -121,10 +122,10 @@ test("createSession：注入自定义 sessionsDir 后新会话落该目录；设
 		primaryAgent: "dev",
 		title: "会话B",
 	});
-	expect(b.piSessionFile).toBe(`/changed/elsewhere/${b.id}.jsonl`);
+	expect(b.piSessionFile).toBe(join("/changed/elsewhere", `${b.id}.jsonl`));
 	const { sessions } = await store.load();
 	expect(sessions.find((x) => x.id === a.id)?.piSessionFile).toBe(
-		`/custom/sess/${a.id}.jsonl`,
+		join("/custom/sess", `${a.id}.jsonl`),
 	);
 	rmSync(f, { force: true });
 });

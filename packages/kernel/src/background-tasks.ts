@@ -3,7 +3,7 @@
 //
 // 布局：
 //   <WA_PI_DIR>/background-tasks/<sessionId>/<taskId>.json ← 任务记录（atomicWrite）
-//   <WA_PI_DIR>/background-tasks/<sessionId>/<taskId>.log  ← 进程 stdout+stderr（append fd 直写）
+//   <WA_PI_DIR>/background-tasks/<sessionId>/<taskId>.log  ← 进程 stdout+stderr（文件 fd 直写）
 //
 // 生命周期：start（并发闸 → shell → id → 目录 → running 记录 → spawn）
 //   → close → settle（终态落盘 + 广播 + onSettled）。
@@ -263,7 +263,11 @@ export class BackgroundTaskManager {
 		let fd = -1;
 		let child: ChildProcess;
 		try {
-			fd = openSync(logPath, "a");
+			// 用 "w" 不用 "a"：Bun 在 Windows 上以追加模式拿到的句柄，Git Bash（MSYS2）
+			// 写入时 write() 报 EBADF——bash 内建（echo）与 coreutils（tail/grep）全部退出码 1、
+			// 日志 0 字节，只有原生 exe（bun/cmd）写得出（实测 bun 1.4.5）。日志按任务 id 新建，
+			// 截断语义无副作用。
+			fd = openSync(logPath, "w");
 			// Windows bash.exe 走 env 传输（镜像 pi 1.8.0 #12340）：命令放环境变量，避免 Cygwin 运行时截断 >8KB 引用参数
 			const plan = shellSpawnPlan(shell, input.command);
 			child = spawn(shell, plan.args, {
