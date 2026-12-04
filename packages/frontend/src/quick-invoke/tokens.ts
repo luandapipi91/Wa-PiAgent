@@ -485,19 +485,23 @@ export interface AttachmentChipOptions {
 }
 
 /** 由附件路径生成「附件:文件名」chip HTML（排队区 steering/followUp + 聊天窗用户消息同款）；
- *  传 thumbnailSrc 且返回 URL 的附件渲染为「缩略图 + 图片:文件名」。 */
+ *  传 thumbnailSrc 且返回 URL 的附件渲染为「缩略图 + 图片N」：N 为本条消息内图片按出现
+ *  顺序的 1-based 编号（只数图片），文件名不进标签、只放 title（与输入框 AttachmentChip 同款）。 */
 export function attachmentPathsToHtml(
   paths: string[],
   opts?: AttachmentChipOptions,
 ): string {
+  let imageNo = 0;
   return paths
     .map((p) => {
       const name = p.split(/[\\/]/).pop() || p;
       const src = opts?.thumbnailSrc?.(p);
-      const thumb = src
-        ? `<img class="chip-attachment-thumb" src="${escapeHtml(src)}" alt="" draggable="false">`
-        : "";
-      return `<span class="chip chip-attachment" contenteditable="false" data-token="${escapeHtml(`path:${p}`)}">${thumb}${escapeHtml(`${src ? "图片" : "附件"}:${name}`)}</span>`;
+      const token = escapeHtml(`path:${p}`);
+      if (!src) {
+        return `<span class="chip chip-attachment" contenteditable="false" data-token="${token}">${escapeHtml(`附件:${name}`)}</span>`;
+      }
+      imageNo += 1;
+      return `<span class="chip chip-attachment" contenteditable="false" data-token="${token}" title="${escapeHtml(name)}"><img class="chip-attachment-thumb" src="${escapeHtml(src)}" alt="" draggable="false">图片${imageNo}</span>`;
     })
     .join(" ");
 }

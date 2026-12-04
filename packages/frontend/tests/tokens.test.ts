@@ -423,25 +423,32 @@ test("expandedTextToHtml：非尾段的 [path:x] 不误渲染为附件 chip（�
 
 // ── attachmentPathsToHtml / expandedTextToHtml：图片附件缩略图（thumbnailSrc 回调）──
 
-test("attachmentPathsToHtml：thumbnailSrc 返回 URL → 「图片:文件名」+ <img>，src 经编码", () => {
+test("attachmentPathsToHtml：thumbnailSrc 返回 URL → 「图片1」+ <img>（src 经编码），文件名只在 title", () => {
   const html = attachmentPathsToHtml(
     ["/tmp/uploads/{590003DB-9F52-4F70-A485-4A891728ED56}.png"],
     { thumbnailSrc: (p) => (p.endsWith(".png") ? `/file?path=${encodeURIComponent(p)}` : undefined) },
   );
   expect(html).toBe(
-    '<span class="chip chip-attachment" contenteditable="false" data-token="path:/tmp/uploads/{590003DB-9F52-4F70-A485-4A891728ED56}.png">' +
+    '<span class="chip chip-attachment" contenteditable="false" data-token="path:/tmp/uploads/{590003DB-9F52-4F70-A485-4A891728ED56}.png" title="{590003DB-9F52-4F70-A485-4A891728ED56}.png">' +
       '<img class="chip-attachment-thumb" src="/file?path=%2Ftmp%2Fuploads%2F%7B590003DB-9F52-4F70-A485-4A891728ED56%7D.png" alt="" draggable="false">' +
-      "图片:{590003DB-9F52-4F70-A485-4A891728ED56}.png</span>",
+      "图片1</span>",
   );
 });
 
-test("attachmentPathsToHtml：thumbnailSrc 对非图片返回 undefined → 仍为「附件:文件名」且无 <img>", () => {
-  const html = attachmentPathsToHtml(["/tmp/a.mp4", "/tmp/b.pptx"], {
-    thumbnailSrc: (p) => (p.endsWith(".png") ? "/file?path=x" : undefined),
+test("attachmentPathsToHtml：图片与非图片混排 → 图片按出现顺序编号（只数图片），非图片仍为「附件:文件名」且无 <img>", () => {
+  const html = attachmentPathsToHtml(["/tmp/a.mp4", "/tmp/b.png", "/tmp/c.pptx", "/tmp/d.png"], {
+    thumbnailSrc: (p) => (p.endsWith(".png") ? `/file?path=${encodeURIComponent(p)}` : undefined),
   });
-  expect(html).not.toContain("<img");
-  expect(html).toContain("附件:a.mp4");
-  expect(html).toContain("附件:b.pptx");
+  // 属性之间也有空格，不能按空格切；按完整 <span>…</span> 切（chip 内无嵌套 span）
+  const chips = html.match(/<span[^>]*>.*?<\/span>/g)!;
+  expect(chips).toHaveLength(4);
+  expect(chips[0]).toBe('<span class="chip chip-attachment" contenteditable="false" data-token="path:/tmp/a.mp4">附件:a.mp4</span>');
+  expect(chips[1]).toContain('src="/file?path=%2Ftmp%2Fb.png"');
+  expect(chips[1]).toContain("图片1</span>");
+  expect(chips[1]).not.toContain("b.png</span>");
+  expect(chips[1]).toContain('title="b.png"');
+  expect(chips[2]).toBe('<span class="chip chip-attachment" contenteditable="false" data-token="path:/tmp/c.pptx">附件:c.pptx</span>');
+  expect(chips[3]).toContain("图片2</span>");
 });
 
 test("attachmentPathsToHtml：不传 thumbnailSrc → 输出与改动前一致", () => {
@@ -450,12 +457,12 @@ test("attachmentPathsToHtml：不传 thumbnailSrc → 输出与改动前一致",
   );
 });
 
-test("expandedTextToHtml：thumbnailSrc 透传到附件尾段 chip", () => {
+test("expandedTextToHtml：thumbnailSrc 透传到附件尾段 chip（图片编号）", () => {
   const html = expandedTextToHtml("继续\n\nAttachments:\n[path:/tmp/shot.png]", {
     thumbnailSrc: () => "/file?path=%2Ftmp%2Fshot.png",
   });
   expect(html).toContain('src="/file?path=%2Ftmp%2Fshot.png"');
-  expect(html).toContain("图片:shot.png");
+  expect(html).toContain("图片1</span>");
 });
 
 // ── expandedTextToHtml：已知命令 /cmd 白名单还原（命令 chip 展开形态）──

@@ -137,7 +137,7 @@ test("点击气泡内正文文字（非 chip）不触发任何预览", () => {
 
 // ── 图片附件 chip：缩略图 + 「图片:文件名」（thumbnailSrc 回调接入气泡）──
 
-test("图片附件尾段 chip：带 32px 缩略图 + 「图片:文件名」，点击仍打开媒体画廊", () => {
+test("图片附件尾段 chip：带 32px 缩略图 + 「图片1」编号（文件名只在 title），点击仍打开媒体画廊", () => {
 	render(
 		<MessageRow
 			row={userRow("看下这个\n\nAttachments:\n[path:/tmp/uploads/shot.png]")}
@@ -148,7 +148,9 @@ test("图片附件尾段 chip：带 32px 缩略图 + 「图片:文件名」，�
 	const img = chip.querySelector("img.chip-attachment-thumb") as HTMLImageElement;
 	expect(img).toBeTruthy();
 	expect(img.getAttribute("src")).toBe(`/file?path=${encodeURIComponent("/tmp/uploads/shot.png")}`);
-	expect(chip.textContent).toBe("图片:shot.png");
+	expect(chip.textContent).toBe("图片1");
+	// 文件名不进标签，只在 title 悬停可见（与输入框 AttachmentChip 同款）
+	expect(chip.getAttribute("title")).toBe("shot.png");
 	fireEvent.click(chip);
 	expect((useSessionStore.getState() as any).mediaPreview?.index).toBe(0);
 });
@@ -161,7 +163,7 @@ test("相对路径图片附件 chip：按项目 cwd 补全后生成缩略图 URL
 	expect(img.getAttribute("src")).toBe(`/file?path=${encodeURIComponent("/work/demo/uploads/shot.png")}`);
 });
 
-test("乐观占位本地图片附件同样带缩略图与「图片:」标签", () => {
+test("乐观占位本地图片附件同样带缩略图与「图片1」编号", () => {
 	render(
 		<MessageRow
 			row={userRow("看下这个", [{ kind: "image", name: "{GUID}.png", path: "/tmp/uploads/{GUID}.png", size: 1 }])}
@@ -170,7 +172,7 @@ test("乐观占位本地图片附件同样带缩略图与「图片:」标签", (
 	);
 	const chip = document.querySelector(".chip-attachment") as HTMLElement;
 	expect(chip.querySelector("img.chip-attachment-thumb")).toBeTruthy();
-	expect(chip.textContent).toBe("图片:{GUID}.png");
+	expect(chip.textContent).toBe("图片1");
 });
 
 test("非图片附件 chip 无缩略图、仍为「附件:」", () => {

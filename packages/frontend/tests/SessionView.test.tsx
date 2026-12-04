@@ -1397,7 +1397,7 @@ test("排队队列渲染引导附件为附件 chip（Attachments 尾段）", asy
 	expect(panel.textContent).not.toContain("Attachments:");
 });
 
-test("排队队列渲染图片附件为「缩略图 + 图片:文件名」chip", async () => {
+test("排队队列渲染图片附件为「缩略图 + 图片N 编号」chip", async () => {
 	useSessionStore.setState({
 		statusBySession: { s1: "thinking" },
 		queueBySession: {
@@ -1411,7 +1411,7 @@ test("排队队列渲染图片附件为「缩略图 + 图片:文件名」chip", 
 
 	const chip = document.querySelector('[data-testid="queue-panel"] .chip-attachment')!;
 	expect(chip.querySelector("img.chip-attachment-thumb")).toBeTruthy();
-	expect(chip.textContent).toBe("图片:shot.png");
+	expect(chip.textContent).toBe("图片1");
 });
 
 test("排队队列渲染已知命令 /cmd 为命令 chip（knownCommands 白名单）", async () => {
