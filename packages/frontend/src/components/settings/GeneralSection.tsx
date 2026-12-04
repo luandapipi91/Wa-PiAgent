@@ -212,7 +212,7 @@ export function GeneralSection() {
 				httpIdleTimeoutMs: httpIdleMs,
 			});
 			await saveTrashSettings();
-			// 系统代理：httpProxy 由 kernel 读系统代理兑底（网页端无 Electron IPC）
+			// 系统代理：httpProxy 由 kernel 读系统代理兜底（网页端无 Electron IPC）
 			await api.put("/api/settings/proxy", {
 				proxy: { useSystemProxy, httpProxy: "" },
 			});

@@ -142,9 +142,11 @@ function MetaText({
 	const { t } = useTranslation();
 	if (!meta) return null;
 	const follow = t("delegation.card.followMain");
-	const modelText = meta.model
-		? (meta.model.split("/").pop() || meta.model)
-		: follow;
+	// 跟随判定统一用 meta.model == null（与合并串条件一致）：空串模型名不算「跟随主代理」，
+	// 否则 model="" 时会出现「跟随主代理 / 跟随主代理」的自相矛盾文案
+	const modelText = meta.model == null
+		? follow
+		: (meta.model.split("/").pop() || meta.model);
 	const thinkingText = meta.thinking ?? follow;
 	const merged =
 		meta.model == null && meta.thinking == null
@@ -543,7 +545,7 @@ export const DelegateCard = memo(function DelegateCard({
 			(r.replyText != null && r.replyText !== ""),
 	);
 	// 有统计行的任务序号集合：合并元信息在统计行右端渲染；不在集合内的任务
-	//（如旧数据完成态无统计行）兑底渲染在任务文本下方右对齐
+	//（如旧数据完成态无统计行）兜底渲染在任务文本下方右对齐
 	const visibleRowIndexes = new Set(visibleRows.map((r) => r.index));
 	// 卡片级中断：多任务形状任一子任务非正常终态即在头部徽标提示（详情看子任务行）；
 	// 单任务形状以 kernel 落盘的 details.interrupted 为权威（result 已到即终态，不得用
@@ -660,7 +662,7 @@ export const DelegateCard = memo(function DelegateCard({
 						{/* 任务清单：任务行只显示「任务 N：委派【agent】任务文本」（与 delegate 工具卡片一致），
 						    不渲染模型/思考/附带 pill 与附件 chip（转录弹窗保留附件），技能/路径仍 chip 化。
 						    合并元信息「模型 / 思考强度」在统计行右端（DelegateTaskRow）；该任务无统计行时
-						    兑底在任务文本下方右对齐。旧数据（无 taskMeta）不渲染任何元信息。 */}
+						    兜底在任务文本下方右对齐。旧数据（无 taskMeta）不渲染任何元信息。 */}
 						{tasks.length > 0 && (
 							<div className="mb-1 space-y-1">
 								{tasks.map((tk, i) => {

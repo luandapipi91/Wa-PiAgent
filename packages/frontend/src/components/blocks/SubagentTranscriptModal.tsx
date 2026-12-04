@@ -544,7 +544,7 @@ function TranscriptDialog({
 												{t("blocks.delegate.taskLabel")}
 											</div>
 											<div className="text-secondary whitespace-pre-wrap break-words">
-												{/* 兑底分支同样用 TaskChips 渲染：附件取 meta，取不到则只渲染文本 chip */}
+												{/* 兜底分支同样用 TaskChips 渲染：附件取 meta，取不到则只渲染文本 chip */}
 												<TaskChips
 													task={meta.task}
 													attachments={meta.attachments}

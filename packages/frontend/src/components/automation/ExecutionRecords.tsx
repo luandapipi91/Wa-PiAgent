@@ -62,7 +62,7 @@ export function ExecutionRecords() {
 		filtered = filtered.filter((r) => r.status === statusFilter);
 	}
 
-	// 时间过滤：SSE 兑底刷新可能拉回窗口外数据，展示时仍按当前周期窗口裁剪
+	// 时间过滤：SSE 兜底刷新可能拉回窗口外数据，展示时仍按当前周期窗口裁剪
 	const now = Date.now();
 	filtered = filtered.filter((r) => now - r.startedAt < periodMs);
 

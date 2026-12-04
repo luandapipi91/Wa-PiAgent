@@ -288,7 +288,7 @@ export function TaskEditForm() {
 										try {
 											el.showPicker();
 										} catch {
-											// showPicker 需用户手势且已聚焦，异常时忽略（原生点击行为兑底）
+											// showPicker 需用户手势且已聚焦，异常时忽略（原生点击行为兜底）
 										}
 									}
 								}}

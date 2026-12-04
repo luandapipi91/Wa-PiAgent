@@ -198,7 +198,7 @@ describe("KbFormModal 源文件夹只能选择不能手输", () => {
 
 describe("KbFormModal 同文件夹重复登记提示", () => {
 	// 契约：新建模式下所选文件夹已被登记 → 内联警告（带已登记库名）+「创建并索引」禁用；
-	// kernel 创建侧同样拦截（realpath 归一）兑底，前端提前到选择阶段提示
+	// kernel 创建侧同样拦截（realpath 归一）兜底，前端提前到选择阶段提示
 	const dupKb: KbInfo = {
 		...kbReady,
 		id: "kb_dup",

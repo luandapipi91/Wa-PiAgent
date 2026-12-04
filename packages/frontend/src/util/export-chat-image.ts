@@ -160,7 +160,7 @@ export function downloadBlob(blob: Blob, filename: string): void {
  */
 // mermaid 屏外渲染等待：MermaidBlock 有 1000ms 防抖 + 异步 render Promise，
 // 导出前必须等它离开 loading 占位，否则 PNG 里 UML 图是「渲染中」占位（用户可见的图没渲染完成）。
-// 成功 → mermaid-svg；失败 → mermaid-error（loading 同样消失）。超时兑底防死等。
+// 成功 → mermaid-svg；失败 → mermaid-error（loading 同样消失）。超时兜底防死等。
 const MERMAID_RENDER_TIMEOUT_MS = 10_000;
 
 // mermaid 导出白字修复：html-to-image 对 SVG 直接 cloneNode（不深入内联样式），

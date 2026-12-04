@@ -92,14 +92,14 @@ function FieldError({ message, testId }: { message?: string; testId: string }) {
   );
 }
 
-/** 路径同判归一（前端轻量版）：去尾斜杠；realpath 级归一由 kernel 创建侧兑底 */
+/** 路径同判归一（前端轻量版）：去尾斜杠；realpath 级归一由 kernel 创建侧兜底 */
 const normFolderPath = (p: string) => p.trim().replace(/\/+$/, "");
 
 export function KbFormModal({ kb, onSave, onClose }: Props) {
   const { t } = useTranslation();
   const editing = !!kb;
   const [folderPath, setFolderPath] = useState("");
-  // 已登记库清单：选择阶段就提示同文件夹重复（kernel 创建侧同样拦截兑底，此处防误操作早发现）
+  // 已登记库清单：选择阶段就提示同文件夹重复（kernel 创建侧同样拦截兜底，此处防误操作早发现）
   const kbs = useKnowledgeStore((s) => s.kbs);
   const [name, setName] = useState(kb?.name ?? "");
   const [description, setDescription] = useState(kb?.description ?? "");

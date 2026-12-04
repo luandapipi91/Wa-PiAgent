@@ -140,7 +140,7 @@ test("联系人存在但无备注：点铅笔回填联系人标识（userId）",
 	).toBe("u1");
 });
 
-test("联系人 userId 为空（异常数据）：兑底回填 chatId（与 title 同源）", () => {
+test("联系人 userId 为空（异常数据）：兜底回填 chatId（与 title 同源）", () => {
 	state.contacts = [contact({ userId: undefined })]; // person，userId 空
 	render(<ImSessionTitle sessionTitle="IM · u1" imConv={imConv()} />);
 	fireEvent.click(screen.getByTestId("im-session-title-edit"));

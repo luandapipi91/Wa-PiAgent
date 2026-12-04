@@ -59,7 +59,7 @@ export const useProvidersStore = create<ProvidersState>((set) => ({
       error?: string;
       failure?: ProviderTestFailure;
     };
-    // failure 透传：前端按 code 查 kernelMsg 字典渲染（优先于 error 兑底串）
+    // failure 透传：前端按 code 查 kernelMsg 字典渲染（优先于 error 兜底串）
     return { ok: res.ok, error: res.error, failure: res.failure };
   },
 }));

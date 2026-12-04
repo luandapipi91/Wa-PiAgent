@@ -354,7 +354,7 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 				// 复用旧 id 会把新批次进度写到旧卡片上
 				delegationId = `host_${crypto.randomUUID()}`;
 				// 乐观 host 卡片行的回滚凭据需要卡片草稿（校验失败还回输入框）：
-				// 由 specs 还原（历史行只存规格，展示名还原不出 → agentLabel 用标识兑底；
+				// 由 specs 还原（历史行只存规格，展示名还原不出 → agentLabel 用标识兜底；
 				// AttachmentDraft 与 AttachmentRef 同构，attachments 原样透传）
 				drafts = specs.map((x) => ({
 					id: crypto.randomUUID(),
@@ -925,7 +925,7 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	// 整轮折叠（isActiveTurnRow true→false）：agent_end 到达、status 归 idle，进行中的轮
 	// 的过程卡片（thinking/toolCalls/delegate/fleet）折叠成 TurnSummary，末行高度骤减。
 	// Virtuoso 虚拟化行高测量有延迟，折叠瞬间 scrollTop 停在旧位置（用户看到的内容不在
-	// 底部）；且此时 autoScrollActive 已变 false，200ms interval 停止兑底。故在折叠时刻
+	// 底部）；且此时 autoScrollActive 已变 false，200ms interval 停止兜底。故在折叠时刻
 	// 主动 scrollToEnd 一次，抵消高度骤减，保持贴底。
 	//
 	// 单次补偿不够：commit 后同步执行的 scrollToEnd 基于 Virtuoso 折叠前的行高缓存计算

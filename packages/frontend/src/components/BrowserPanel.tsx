@@ -270,7 +270,7 @@ export function BrowserPanel({ detached = false }: Props = {}) {
 	};
 
 	// iframe load 完成后主动下发当前开关状态：head 内同步 inspect 脚本此时监听器必已
-	// 注册，push 一次确定性对齐。反向兑底（iframe 加载时主动 query→主应用回复）在换代
+	// 注册，push 一次确定性对齐。反向兜底（iframe 加载时主动 query→主应用回复）在换代
 	// 窗口内可能被 source 校验丢弃，两通道任一成功即同步；push 幂等，双达无害。
 	const pushInspectState = (enabled: boolean) => {
 		iframeRef.current?.contentWindow?.postMessage(
