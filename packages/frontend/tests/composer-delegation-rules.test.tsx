@@ -1,10 +1,9 @@
-// ComposerInput 委派直达规则的集成测试：
-// 空框 @ 触发 / 有内容 blocked 提示 / 锁定态 beforeinput·粘贴·拖入拦截 /
-// 满额 max 提示 / 附件算内容 / 删卡片解锁。
+// ComposerInput 委派直达规则的集成测试（任务 1 重构版）：
+// 空框 @ 触发 / 有内容 blocked 提示（新文案指向派遣按钮）/ 锁定态 contenteditable=false /
+// 「+ 添加委派」卡片入口 / 工具栏「派遣」按钮入口 / 满额 max 提示 / 附件算内容 / 删卡片解锁。
 // 面板文案 i18n 锁 zh（.env.test 的 WA_PI_LANG），文案断言直接锁 zh 措辞。
-// happy-dom 无真实 DataTransfer.items / InputEvent 细节：beforeinput 用 Event +
-// defineProperty 构造（React 合成事件读 nativeEvent.inputType/data），drop 传
-// { files: [File], items: [] } 走 dt.files 兜底分支。
+// 说明：锁定态改为编辑器 contenteditable=false（不可编辑），不再有 beforeinput 拦截，
+// 相关 preventDefault 断言全部以「contenteditable 为 false」断言取代。
 import "./mock-composer-db";
 import { test, expect, mock, beforeEach, afterEach } from "bun:test";
 import {
@@ -142,10 +141,11 @@ const fileAttachment = (): AttachmentDraft => ({
  */
 function Harness(props: {
 	initialDelegations?: DelegationDraft[];
+	initialText?: string;
 	onAgentMention?: (name: string) => void;
 	attachments?: AttachmentDraft[];
 }) {
-	const [text, setText] = useState("");
+	const [text, setText] = useState(props.initialText ?? "");
 	const [delegations, setDelegations] = useState(
 		props.initialDelegations ?? [],
 	);
@@ -167,23 +167,6 @@ function Harness(props: {
 			onAgentMention={props.onAgentMention}
 		/>
 	);
-}
-
-/**
- * 构造 beforeinput 事件并派发（happy-dom 的 InputEvent 不透传 inputType/data，
- * 用 Event + defineProperty 注入；React 合成事件读 nativeEvent 同名字段）。
- * delete 类 inputType 的 data 为 null。
- */
-function fireBeforeInput(
-	el: Element,
-	inputType: string,
-	data: string | null,
-): Event {
-	const ev = new Event("beforeinput", { bubbles: true, cancelable: true });
-	Object.defineProperty(ev, "inputType", { value: inputType });
-	Object.defineProperty(ev, "data", { value: data });
-	fireEvent(el, ev);
-	return ev;
 }
 
 /** 往 contenteditable 写入文本（半受控：input 事件 → extractText → setText） */
@@ -208,14 +191,14 @@ test("空框输入 @ → 弹选择器；选中 → 调 onAgentMention(name)，�
 	expect(editor.innerHTML).not.toContain("chip-agent");
 });
 
-test("有 1 个字符再输入 @ → 不弹选择器，显示 composer.delegateBlockedHint；删掉 @ 后提示消失", () => {
+test("有 1 个字符再输入 @ → 不弹选择器，显示 delegateBlockedHint（新文案指向「派遣」按钮）；删掉 @ 后提示消失", () => {
 	render(<Harness />);
 	const editor = screen.getByRole("textbox");
 	typeText(editor, "a@");
-	// 有内容 → 不弹选择器 + blocked 提示
+	// 有内容 → 不弹选择器 + blocked 提示（文案改为引导点派遣按钮）
 	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
 	expect(screen.getByTestId("delegate-blocked-hint").textContent).toBe(
-		"输入框有内容时不能 @ 智能体：清空后才能添加委派卡片",
+		"输入框有内容时请点左侧「派遣」按钮添加委派",
 	);
 	// 删掉 @ → 提示消失（此时文本 "a" 不触发任何选择器）
 	typeText(editor, "a");
@@ -234,23 +217,21 @@ test("输入 @Ex 后再敲空格（文本变成非空）→ 选择器关闭且�
 	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
 });
 
-test("delegations ≥ 1：文字区显示 composer.delegateLockedPlaceholder；beforeinput 非 @ 字符被阻止；粘贴文本被阻止；拖入文件被阻止并显示 composer.delegateAttachmentBlockedHint", () => {
-	render(<Harness initialDelegations={[draft("d1")]} />);
+test("delegations ≥ 1 锁定态：编辑器 contenteditable=false（不可编辑）、已有文字保留、显示锁定占位；粘贴文本被阻止；拖入文件被阻止并提示附件冲突", () => {
+	render(
+		<Harness initialText="已有文字" initialDelegations={[draft("d1")]} />,
+	);
 	const editor = screen.getByRole("textbox");
+	// 锁定：contenteditable 为 false（真实浏览器下输入法/键盘输入一律进不来）
+	expect(editor.getAttribute("contenteditable")).toBe("false");
+	// 已有文字仍展示（可选中复制，不清空）
+	expect(editor.textContent).toBe("已有文字");
 	// 锁定占位文案（{{count}} = 卡片数）
 	expect(editor.getAttribute("data-placeholder")).toBe(
 		"已添加 1 张委派卡片 · 发送后并行执行 · 只能继续 @ 智能体",
 	);
-	// beforeinput：非 @ 字符被阻止
-	expect(fireBeforeInput(editor, "insertText", "x").defaultPrevented).toBe(
-		true,
-	);
-	// beforeinput：空框输入 @ 放行（选择器唯一入口）
-	expect(fireBeforeInput(editor, "insertText", "@").defaultPrevented).toBe(
-		false,
-	);
-	// 粘贴文本被阻止（锁定态不允许文本进入）；fireEvent.paste 返回 dispatchEvent 结果：
-	// false = 事件被 preventDefault 取消
+	// 粘贴文本被阻止（锁定语义：卡片存在时不允许文本进入）；
+	// fireEvent.paste 返回 dispatchEvent 结果：false = 事件被 preventDefault 取消
 	const pasteDispatched = fireEvent.paste(editor, {
 		clipboardData: { getData: () => "粘贴文本", files: [] },
 	});
@@ -260,28 +241,114 @@ test("delegations ≥ 1：文字区显示 composer.delegateLockedPlaceholder；b
 	fireEvent.drop(screen.getByTestId("composer-input"), {
 		dataTransfer: { files: [file], items: [] },
 	});
-	expect(screen.getByTestId("delegate-attachment-blocked-hint").textContent).toBe(
-		"附件不能与委派卡片同时发送",
+	expect(
+		screen.getByTestId("delegate-attachment-blocked-hint").textContent,
+	).toBe("附件不能与委派卡片同时发送");
+});
+
+test("删除全部卡片后编辑器恢复可编辑：contenteditable 回到 true、锁定占位消失", async () => {
+	render(<Harness initialDelegations={[draft("d1")]} />);
+	const editor = screen.getByRole("textbox");
+	expect(editor.getAttribute("contenteditable")).toBe("false");
+	// 点 × 删除唯一卡片
+	fireEvent.click(screen.getByTestId("delegation-card-remove"));
+	// 卡片移除 → 解锁：contenteditable 恢复 true、锁定占位消失
+	await waitFor(() =>
+		expect(screen.queryByTestId("delegation-card")).toBeNull(),
+	);
+	expect(editor.getAttribute("contenteditable")).toBe("true");
+	expect(editor.getAttribute("data-placeholder") ?? "").not.toContain(
+		"委派卡片",
 	);
 });
 
-test("delegations ≥ 1 时空框输入 @ 仍弹选择器；达到 5 张时不弹并显示 composer.delegateMaxHint", () => {
-	// 1 张卡片：空框 @ 仍弹选择器
-	const { unmount } = render(<Harness initialDelegations={[draft("d1")]} />);
-	const editor = screen.getByRole("textbox");
-	typeText(editor, "@");
+test("「+ 添加委派」卡片：锁定态托盘下方渲染虚线入口；点击弹智能体列表；选中 → 调 onAgentMention 并关闭列表", async () => {
+	const onAgentMention = mock();
+	render(
+		<Harness initialDelegations={[draft("d1")]} onAgentMention={onAgentMention} />,
+	);
+	// 虚线「+」卡片出现在托盘下方
+	const addCard = screen.getByTestId("delegation-add-card");
+	expect(addCard.textContent).toContain("+ 添加委派");
+	// 点击 → 智能体列表弹出（内置 subagent 候选可见）
+	fireEvent.click(addCard);
 	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
-	unmount();
+	// 选中 → 委派直达回调 + 列表关闭
+	fireEvent.click(screen.getByText("通用子智能体"));
+	await waitFor(() =>
+		expect(onAgentMention).toHaveBeenCalledWith("general-purpose"),
+	);
+	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+});
 
-	// 5 张（HOST_DELEGATION_MAX）：@ 不弹选择器 + max 提示
+test("delegations 达到 5 张（满额）：「+ 添加委派」卡片不渲染，显示 delegateMaxHint", () => {
 	const five = Array.from({ length: 5 }, (_, i) => draft(`d${i}`));
 	render(<Harness initialDelegations={five} />);
-	const editor2 = screen.getByRole("textbox");
-	typeText(editor2, "@");
-	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+	expect(screen.queryByTestId("delegation-add-card")).toBeNull();
 	expect(screen.getByTestId("delegate-max-hint").textContent).toBe(
 		"最多 5 个委派",
 	);
+});
+
+test("工具栏「派遣」按钮：title 为 delegateBtnTitle；无文字/有文字/有卡片三种状态点击都弹智能体列表；选中 → 调 onAgentMention", async () => {
+	const onAgentMention = mock();
+	// 无文字（空框）
+	const { unmount } = render(
+		<Harness onAgentMention={onAgentMention} />,
+	);
+	const btn = screen.getByTestId(
+		"composer-delegate-btn",
+	) as HTMLButtonElement;
+	expect(btn.title).toBe("派遣给智能体");
+	fireEvent.click(btn);
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	// 选中 → 委派直达回调 + 列表关闭
+	fireEvent.click(screen.getByText("通用子智能体"));
+	await waitFor(() =>
+		expect(onAgentMention).toHaveBeenCalledWith("general-purpose"),
+	);
+	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+	unmount();
+
+	// 有文字（非空框）
+	render(<Harness initialText="写一半的消息" onAgentMention={onAgentMention} />);
+	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	fireEvent.keyDown(document, { key: "Escape" });
+	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+	cleanup();
+
+	// 有卡片（锁定态）
+	render(
+		<Harness
+			initialDelegations={[draft("d1")]}
+			onAgentMention={onAgentMention}
+		/>,
+	);
+	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	// 锁定态下选中 → onAgentMention 照常触发
+	fireEvent.click(screen.getByText("通用子智能体"));
+	await waitFor(() =>
+		expect(onAgentMention).toHaveBeenCalledWith("general-purpose"),
+	);
+});
+
+test("显式列表与 @ 触发列表互斥：显式列表打开时任意时刻最多只有一个 quick-invoke-menu", () => {
+	render(<Harness />);
+	// 打开工具栏显式列表
+	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	// 此时开始打 @：不允许同时出现第二个列表（显式列表关闭或被压制，二者只存其一）
+	const editor = screen.getByRole("textbox");
+	typeText(editor, "@");
+	expect(screen.getAllByTestId("quick-invoke-menu").length).toBe(1);
+	// 关闭（Esc 派发到编辑器，@ 菜单由 handleKeyDown 处理）；清空重打 @ 后常规 @ 列表仍可用
+	fireEvent.keyDown(editor, { key: "Escape" });
+	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+	typeText(editor, "");
+	typeText(editor, "@");
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
 });
 
 test("附件存在时输入 @ 不弹选择器（附件算内容）", () => {
@@ -290,84 +357,6 @@ test("附件存在时输入 @ 不弹选择器（附件算内容）", () => {
 	typeText(editor, "@");
 	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
 	expect(screen.getByTestId("delegate-blocked-hint")).toBeTruthy();
-});
-
-test("删除最后一张卡片后文字区恢复可输入", async () => {
-	render(<Harness initialDelegations={[draft("d1")]} />);
-	const editor = screen.getByRole("textbox");
-	// 锁定态确认：输入被阻止
-	expect(fireBeforeInput(editor, "insertText", "x").defaultPrevented).toBe(
-		true,
-	);
-	// 点 × 删除唯一卡片
-	fireEvent.click(screen.getByTestId("delegation-card-remove"));
-	// 卡片移除 → 解锁：beforeinput 放行、锁定占位消失
-	await waitFor(() =>
-		expect(screen.queryByTestId("delegation-card")).toBeNull(),
-	);
-	expect(fireBeforeInput(editor, "insertText", "x").defaultPrevented).toBe(
-		false,
-	);
-	expect(editor.getAttribute("data-placeholder") ?? "").not.toContain(
-		"委派卡片",
-	);
-});
-
-test("锁定态删除类 beforeinput 放行：deleteContent/Word Backward·Forward 均不被阻止（删除不是输入，否则裸 @ 删不掉）", () => {
-	render(<Harness initialDelegations={[draft("d1")]} />);
-	const editor = screen.getByRole("textbox");
-	expect(
-		fireBeforeInput(editor, "deleteContentBackward", null).defaultPrevented,
-	).toBe(false);
-	expect(
-		fireBeforeInput(editor, "deleteContentForward", null).defaultPrevented,
-	).toBe(false);
-	expect(
-		fireBeforeInput(editor, "deleteWordBackward", null).defaultPrevented,
-	).toBe(false);
-	expect(
-		fireBeforeInput(editor, "deleteWordForward", null).defaultPrevented,
-	).toBe(false);
-});
-
-test("锁定态 @ 后续查询词输入放行：text=@（/^@\S*$/ 形态）insertText 不被阻止；含空格形态仍被拦截（P-F2）", () => {
-	render(<Harness initialDelegations={[draft("d1")]} />);
-	const editor = screen.getByRole("textbox");
-	// 锁定态空框输入 @ 放行（选择器唯一入口），此时输入框承载 "@"
-	expect(fireBeforeInput(editor, "insertText", "@").defaultPrevented).toBe(
-		false,
-	);
-	typeText(editor, "@");
-	// text="@" 后续 insertText（查询词字符）放行——第 2–5 张卡片可打字过滤
-	expect(fireBeforeInput(editor, "insertText", "E").defaultPrevented).toBe(
-		false,
-	);
-	// 含空格（"@E x"，形态已破坏、选择器已关）→ 仍被拦截
-	typeText(editor, "@E x");
-	expect(fireBeforeInput(editor, "insertText", "y").defaultPrevented).toBe(
-		true,
-	);
-});
-
-test("锁定态中文 IME 组词放行：/^@\S*$/ 形态下 insertCompositionText 不被阻止；含空格后仍被拦截（审查建议 3）", () => {
-	render(<Harness initialDelegations={[draft("d1")]} />);
-	const editor = screen.getByRole("textbox");
-	typeText(editor, "@");
-	// IME 组词期间（inputType=insertCompositionText，data 为拼音串）在 / 定形下放行——
-	// 中文用户打拼音过滤智能体名（菜单项是中文 displayName）不被拦
-	expect(
-		fireBeforeInput(editor, "insertCompositionText", "zhw").defaultPrevented,
-	).toBe(false);
-	// text="@智能"（组词已上屏、仍无空格）继续组词同样放行
-	typeText(editor, "@智能");
-	expect(
-		fireBeforeInput(editor, "insertCompositionText", "zhwenti").defaultPrevented,
-	).toBe(false);
-	// 敲过空格（"@智能 x"，形态已破坏）→ IME 组词也拦
-	typeText(editor, "@智能 x");
-	expect(
-		fireBeforeInput(editor, "insertCompositionText", "y").defaultPrevented,
-	).toBe(true);
 });
 
 test("锁定态回形针按钮禁用（附件与卡片互斥）；删卡片后恢复可用", async () => {

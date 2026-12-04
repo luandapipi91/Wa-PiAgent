@@ -159,6 +159,8 @@ export function ComposerInput({
 }: Props) {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const textareaRef = useRef<HTMLDivElement | null>(null);
+	// 根容器 ref：显式入口列表的外点关闭判定（点容器外才关，菜单/锚点都在容器内）
+	const containerRef = useRef<HTMLDivElement | null>(null);
 	// 编辑器内最后一次选区（失焦后仍可用）：拖拽时点文件树会让输入框失焦，
 	// 但用户的心智是「先把光标放在目标位置，再把文件拖进来」——插入位置以它为准。
 	const lastRangeRef = useRef<Range | null>(null);
@@ -179,11 +181,12 @@ export function ComposerInput({
 	const uploading = att.pendingUploads > 0;
 	const { t } = useTranslation();
 
-	// === @ 智能体直达委派（任务 12）：锁定态 / 满额态 / 触发阻断提示 ===
+	// === @ 智能体直达委派（任务 12/1）：锁定态 / 满额态 / 触发阻断提示 ===
 	const delegationList = delegations ?? [];
-	// 锁定：已有委派卡片 → 只能继续 @ 智能体，文本/附件输入一律拦截
+	// 锁定：已有委派卡片 → 编辑器 contenteditable=false（真实浏览器下输入法/键盘/粘贴一律写不进），
+	// 文字置灰但可选中复制；依赖 beforeinput 逐事件拦截的旧方案在真实浏览器/IME 下不可靠，已废弃
 	const delegationLocked = delegationList.length > 0;
-	// 满额：达到 HOST_DELEGATION_MAX → @ 不再弹选择器
+	// 满额：达到 HOST_DELEGATION_MAX → 「+」卡片不渲染、@ 不再弹选择器（提示常驻）
 	const delegationAtMax = delegationList.length >= HOST_DELEGATION_MAX;
 	// 锁定态下拖入/粘贴文件的冲突提示（渲染条件叠加 locked：删除卡片解锁后提示随之消失）
 	const [delegateAttachmentBlocked, setDelegateAttachmentBlocked] = useState(false);
@@ -201,6 +204,12 @@ export function ComposerInput({
 	const [fileResults, setFileResults] = useState<MenuItem[]>([]);
 	const [dismissed, setDismissed] = useState(false);
 	const cancelSearchRef = useRef<(() => void) | null>(null);
+	// 智能体列表的「显式打开」锚点（「+」卡片 / 工具栏派遣按钮）：非 null 时渲染独立列表；
+	// 与 @ 触发的列表互斥（同时只开一个），Esc/外点/输入变化时关闭
+	const [agentMenuAnchor, setAgentMenuAnchor] = useState<
+		"plus" | "toolbar" | null
+	>(null);
+	const [explicitHighlight, setExplicitHighlight] = useState(0);
 
 	const allSkills = useSkillsStore((s) => s.allSkills);
 	// 当前会话所属项目的实际可用技能（排除他项目技能与同名被遮蔽者，与会话实际传给 pi 的技能一致）。
@@ -254,16 +263,35 @@ export function ComposerInput({
 		if (!/@\S*$/.test(text)) return false;
 		return trigger?.type !== "agent";
 	}, [text, trigger]);
-	// 满额态：@ 在末尾（正在尝试 @）→ 显示 delegateMaxHint，不弹选择器
-	const delegationMaxHintShown = delegationAtMax && /@\S*$/.test(text);
-
 	// 触发类型
 	const triggerType = trigger?.type ?? null;
 
-	// text 变化时重置 dismissed（让面板有机会在新一次触发时再次出现）
+	// text 变化时重置 dismissed（让面板有机会在新一次触发时再次出现），
+	// 并关闭显式入口列表（用户转向输入 = 放弃菜单）
 	useEffect(() => {
 		setDismissed(false);
+		setAgentMenuAnchor(null);
 	}, [text]);
+
+	// 显式入口列表的 Esc / 外点关闭：菜单与两个锚点都在根容器内，点容器外才关；
+	// 点锚点本身由 onClick 的 toggle 逻辑处理，点菜单项由 onSelect 处理
+	useEffect(() => {
+		if (agentMenuAnchor === null) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setAgentMenuAnchor(null);
+		};
+		const onMouseDown = (e: MouseEvent) => {
+			const root = containerRef.current;
+			if (root && e.target instanceof Node && root.contains(e.target)) return;
+			setAgentMenuAnchor(null);
+		};
+		document.addEventListener("keydown", onKeyDown);
+		document.addEventListener("mousedown", onMouseDown);
+		return () => {
+			document.removeEventListener("keydown", onKeyDown);
+			document.removeEventListener("mousedown", onMouseDown);
+		};
+	}, [agentMenuAnchor]);
 
 	// 文件搜索：# 触发且有 projectCwd 时调用 searchFilesStream
 	useEffect(() => {
@@ -311,44 +339,29 @@ export function ComposerInput({
 		return primaryConfig.partners.askTo.length === 0;
 	}, [triggerType, allAgents, currentAgentName]);
 
-	// @ 智能体列表过滤：只显示当前主智能体 partners.askTo 名单内 + 排除自身
-	// 另追加内置 subagent 类型（general-purpose / Explore），所有主智能体都可见可 @
-	const agentItems: MenuItem[] = useMemo(() => {
-		if (triggerType !== "agent") return [];
+	// @ 智能体候选（与 @ 列表同源，无查询词）：askTo 名单内 + 排除自身 + 内置 subagent。
+	// @ 触发与显式入口（「+」卡片 / 派遣按钮）共用同一候选集，只差查询词过滤
+	const agentCandidates: MenuItem[] = useMemo(() => {
 		const primaryConfig = allAgents.find(
 			(a) => a.displayName === currentAgentName,
 		);
 		const askToSet = new Set(primaryConfig?.partners?.askTo ?? []);
-		const candidates = allAgents.filter(
-			(a) => askToSet.has(a.displayName) && a.displayName !== currentAgentName,
-		);
-		const filteredNamed = filterItems(
-			candidates.map((a) => ({
-				agent: a,
-				name: a.displayName,
-				description: a.description,
-			})),
-			trigger!.query,
-		);
-		const namedItems: MenuItem[] = filteredNamed.map(({ agent }) => ({
-			id: agent.displayName,
-			name: agent.displayName,
-			description: agent.description,
-			avatar: agent.avatar,
-			avatarColor: agent.avatarColor,
-		}));
+		const namedItems: MenuItem[] = allAgents
+			.filter(
+				(a) =>
+					askToSet.has(a.displayName) && a.displayName !== currentAgentName,
+			)
+			.map((agent) => ({
+				id: agent.displayName,
+				name: agent.displayName,
+				description: agent.description,
+				avatar: agent.avatar,
+				avatarColor: agent.avatarColor,
+			}));
 		// 内置 subagent 类型：所有主智能体可见，按中文 displayName 模糊匹配
 		// 卡片显示用中文 displayName，但 token 插入用英文 name（@[Plan]）——
 		// 与 delegate 工具/提示词里的内置类型名一致，避免 LLM 把中文名误当成命名智能体
-		const filteredBuiltin = filterItems(
-			SUBAGENT_TYPES.map((t) => ({
-				type: t,
-				name: t.displayName,
-				description: t.description,
-			})),
-			trigger!.query,
-		);
-		const builtinItems: MenuItem[] = filteredBuiltin.map(({ type: t }) => ({
+		const builtinItems: MenuItem[] = SUBAGENT_TYPES.map((t) => ({
 			id: t.name, // 英文 name → 决定 token @[Plan]
 			name: t.displayName, // 中文 → 卡片显示文本
 			description: t.description,
@@ -356,7 +369,17 @@ export function ComposerInput({
 			avatarColor: `${t.gradient[0]}-${t.gradient[1]}`,
 		}));
 		return [...namedItems, ...builtinItems];
-	}, [triggerType, trigger, allAgents, currentAgentName]);
+	}, [allAgents, currentAgentName]);
+
+	// @ 智能体列表过滤（查询词来自触发文本）：与 @ 列表同源 candidate + filterItems
+	const agentItems: MenuItem[] = useMemo(() => {
+		if (triggerType !== "agent") return [];
+		return filterItems(agentCandidates, trigger!.query);
+	}, [triggerType, trigger, agentCandidates]);
+
+	// 显式入口（「+」卡片 / 派遣按钮）打开的智能体列表：无查询词，全量候选
+	const explicitAgentItems: MenuItem[] =
+		agentMenuAnchor !== null ? agentCandidates : [];
 
 	// $ 技能列表过滤
 	const skillItems: MenuItem[] = useMemo(() => {
@@ -492,8 +515,8 @@ export function ComposerInput({
 						? commandItems
 						: [];
 
-	// 面板是否打开：有触发类型且未被 Esc 关闭
-	const menuOpen = triggerType !== null && !dismissed;
+	// 面板是否打开：有触发类型且未被 Esc 关闭；显式入口列表打开时压制（互斥，同时只开一个）
+	const menuOpen = triggerType !== null && !dismissed && agentMenuAnchor === null;
 
 	// highlightedIndex 重置（触发类型或查询变化时；menuItems.length 变化覆盖异步文件结果到达场景）
 	useEffect(() => {
@@ -580,45 +603,6 @@ export function ComposerInput({
 			e.preventDefault();
 			document.execCommand("insertHTML", false, textToHtml(plainText));
 		}
-	};
-
-	// 委派锁定态（已有卡片）的键盘输入拦截：仅「空框输入 @」与「删除类操作」放行——
-	// 空框 @ 是弹选择器的唯一入口；删除不是输入（否则裸 @ 删不掉），
-	// deleteContent/Word Backward·Forward 一律放行；其余 insertText / 换行等
-	// beforeinput 一律 preventDefault，保证卡片存在时输入框只能承载 @查询词
-	//（选中即清空，见 handleSelect 委派直达分支）。
-	// 走原生 Event（ComposerTextarea 原生监听 beforeinput），而非 React 合成事件
-	const handleBeforeInput = (e: Event) => {
-		if (!delegationLocked) return;
-		const native = e as InputEvent;
-		if (
-			native.inputType === "insertText" &&
-			native.data === "@" &&
-			text.length === 0
-		)
-			return;
-		// @ 之后继续打查询词放行（最终审查 P-F2）：text 处于 /^@\S*$/ 形态时，
-		// insertText 只会积累查询词字符（裸 @/查询词被发送守卫视为空，语义自洽），
-		// 不破坏锁定态——否则第 2–5 张卡片无法打字过滤，只能裸 @ 滚列表。
-		// insertCompositionText 一并放行（审查建议修改 3）：中文 IME 组词期间的
-		// beforeinput inputType 是 insertCompositionText（≠ insertText），本产品
-		// 主用户群用 IME 打拼音过滤中文 displayName，不放行则 P-F2 只修了一半
-		//（preventDefault 对 composition 事件的效果跨浏览器不一致，Chromium 可能真拦）。
-		// 敲过空格（如 "@E x"）形态已破坏，选择器已关，仍拦截（含 IME）。
-		if (
-			(native.inputType === "insertText" ||
-				native.inputType === "insertCompositionText") &&
-			/^@\S*$/.test(text)
-		)
-			return;
-		if (
-			native.inputType === "deleteContentBackward" ||
-			native.inputType === "deleteContentForward" ||
-			native.inputType === "deleteWordBackward" ||
-			native.inputType === "deleteWordForward"
-		)
-			return;
-		e.preventDefault();
 	};
 
 	// 委派锁定态的拖放拦截：含文件 → 阻止 + 附件冲突提示（提示与粘贴共用）；
@@ -859,6 +843,18 @@ export function ComposerInput({
 		],
 	);
 
+	// 显式入口列表（「+」卡片 / 派遣按钮）选中：与 @ 触发的委派直达同款语义——
+	// 回调上层打开委派弹窗、清空输入框（委派模式下输入框应为空）、关闭列表
+	const handleExplicitSelect = useCallback(
+		(item: MenuItem) => {
+			if (item.disabled) return;
+			onAgentMention?.(item.id);
+			setText("");
+			setAgentMenuAnchor(null);
+		},
+		[onAgentMention, setText],
+	);
+
 	// 锁定占位覆盖（裁定 3）：有委派卡片时输入框提示改为「只能继续 @ 智能体」
 	const effectivePlaceholder = delegationLocked
 		? t("composer.delegateLockedPlaceholder", { count: delegationList.length })
@@ -866,6 +862,7 @@ export function ComposerInput({
 
 	return (
 		<div
+			ref={containerRef}
 			className="w-full max-w-[860px] mx-auto relative"
 			data-testid="composer-input"
 			// 拖放监听挂根容器而非圆角盒：手柄/菜单也在容器内，拖文件到这些区域同样触发上传；
@@ -893,6 +890,16 @@ export function ComposerInput({
 					}
 				/>
 			)}
+			{agentMenuAnchor !== null && (
+				<QuickInvokeMenu
+					type="agent"
+					items={explicitAgentItems}
+					highlightedIndex={explicitHighlight}
+					onSelect={handleExplicitSelect}
+					onHover={setExplicitHighlight}
+					emptyText={t("composer.emptyAgent")}
+				/>
+			)}
 			<ComposerResizeHandle
 				targetRef={textareaRef}
 				onResize={setComposerHeight}
@@ -902,12 +909,19 @@ export function ComposerInput({
 			<div className="rounded-2xl bg-surface border border-hairline shadow-md overflow-hidden focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-soft),var(--shadow-md)] transition-all duration-150">
 				<ComposerTextarea
 					text={text}
-					onTextChange={setText}
+					onTextChange={(next) => {
+						// 用户开始输入 = 放弃显式入口列表：同步关闭（不依赖 effect 时序），
+						// 保证与 @ 触发列表互斥不出现闪烁
+						setAgentMenuAnchor(null);
+						setText(next);
+					}}
 					onKeyDown={handleKeyDown}
 					onPaste={handlePaste}
-					onBeforeInput={handleBeforeInput}
 					placeholder={effectivePlaceholder}
 					disabled={disabled}
+					// 委派锁定态：编辑器不可编辑（contenteditable=false），文字置灰但可选中复制
+					editable={!delegationLocked}
+					className={delegationLocked ? "opacity-60 select-text cursor-default" : undefined}
 					height={composerHeight}
 					rootElRef={textareaRef}
 				/>
@@ -931,6 +945,22 @@ export function ComposerInput({
 								}
 							/>
 						))}
+						{/* 「+」卡片入口（未满额时）：虚线边框，点击弹智能体列表（与 @ 列表同源）；
+							满额时不渲染，改显示 composer.delegateMaxHint（见下方提示区） */}
+						{!delegationAtMax && (
+							<button
+								type="button"
+								onClick={() =>
+									setAgentMenuAnchor((prev) =>
+										prev === "plus" ? null : "plus",
+									)
+								}
+								data-testid="delegation-add-card"
+								className="rounded-lg border border-dashed border-hairline py-2 text-center text-sm text-secondary hover:text-primary hover:border-accent cursor-pointer transition-colors"
+							>
+								{t("composer.delegateAddCard")}
+							</button>
+						)}
 					</div>
 				)}
 				<div className="flex items-center justify-between px-3 py-2 border-t border-hairline">
@@ -945,6 +975,19 @@ export function ComposerInput({
 							data-testid="composer-attach-btn"
 						>
 							<Icon name="paperclip" size={28} />
+						</button>
+						{/* 派遣按钮：回形针右侧同款样式，任意状态点击都弹智能体列表（与 @ 列表同源） */}
+						<button
+							onClick={() =>
+								setAgentMenuAnchor((prev) =>
+									prev === "toolbar" ? null : "toolbar",
+								)
+							}
+							className="text-lg inline-flex items-center justify-center text-secondary hover:text-primary"
+							title={t("composer.delegateBtnTitle")}
+							data-testid="composer-delegate-btn"
+						>
+							<Icon name="share" size={28} />
 						</button>
 						<RecordButton sessionId={sessionId} projectId={projectId} />
 						<input
@@ -1009,13 +1052,13 @@ export function ComposerInput({
 					{att.uploadError}
 				</div>
 			)}
-			{/* 委派触发/锁定提示（互斥）：满额 max 优先于内容 blocked；锁定态附件冲突提示独立展示 */}
-			{delegationMaxHintShown && (
+			{/* 委派触发/满额提示（互斥）：满额 max 常驻优先于内容 blocked；锁定态附件冲突提示独立展示 */}
+			{delegationAtMax && (
 				<div className="text-xs text-danger mt-2 px-1" data-testid="delegate-max-hint">
 					{t("composer.delegateMaxHint")}
 				</div>
 			)}
-			{!delegationMaxHintShown && agentTriggerBlocked && (
+			{!delegationAtMax && agentTriggerBlocked && (
 				<div
 					className="text-xs text-danger mt-2 px-1"
 					data-testid="delegate-blocked-hint"

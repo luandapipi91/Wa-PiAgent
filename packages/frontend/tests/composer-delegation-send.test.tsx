@@ -148,13 +148,7 @@ function typeIntoTaskBox(value: string) {
 	fireEvent.input(editor);
 }
 
-function fireBeforeInput(el: Element, inputType: string, data: string | null): Event {
-	const ev = new Event("beforeinput", { bubbles: true, cancelable: true });
-	Object.defineProperty(ev, "inputType", { value: inputType });
-	Object.defineProperty(ev, "data", { value: data });
-	fireEvent(el, ev);
-	return ev;
-}
+// 锁定态改为编辑器 contenteditable=false（不可编辑），不再有 beforeinput 拦截（任务 1）
 
 const agentCfg = (displayName: string, askTo: string[] = []): AgentConfig => ({
 	displayName,
@@ -364,11 +358,11 @@ test("hasContent：仅卡片 → 可发送；文字与卡片同时存在不可�
 	// 仅卡片（无文字无附件）：发送按钮可用
 	const sendBtn = screen.getByTestId("composer-send") as HTMLButtonElement;
 	expect(sendBtn.disabled).toBe(false);
-	// 锁定：非 @ 文字输入被 beforeinput 阻止（文字与卡片不可能共存）
+	// 锁定：编辑器 contenteditable=false（文字与卡片不可能共存）
 	const editor = screen
 		.getByTestId("composer-input")
 		.querySelector('[role="textbox"]') as HTMLElement;
-	expect(fireBeforeInput(editor, "insertText", "x").defaultPrevented).toBe(true);
+	expect(editor.getAttribute("contenteditable")).toBe("false");
 });
 
 test("optimisticSend 带 host：store 立即出现 user 消息与 role=custom(wa-pi-delegation) 消息（details.toolCallId = delegationId，subagents=[]）", () => {

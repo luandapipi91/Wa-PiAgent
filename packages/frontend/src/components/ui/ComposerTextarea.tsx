@@ -12,13 +12,9 @@ interface Props {
     disabled?: boolean;
     onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
     onPaste?: (e: React.ClipboardEvent<HTMLDivElement>) => void;
-    /**
-     * beforeinput 拦截入口（锁定态用它阻止非 @ 字符进入，见 ComposerInput）。
-     * 走原生 addEventListener 而非 React 合成 onBeforeInput：后者由 React 的
-     * BeforeInputEventPlugin 从 keypress/composition 等事件合成，对 contenteditable
-     * 的原生 beforeinput 事件不可靠，无法拿到 inputType/data 做拦截判定。
-     */
-    onBeforeInput?: (e: Event) => void;
+    /** 可编辑开关（默认 true）：false 时 contenteditable=false——真实浏览器下键盘/输入法/粘贴一律无法写入；
+     * 委派锁定态用它锁定编辑器（见 ComposerInput），文字仍可选可复制 */
+    editable?: boolean;
     /** 自定义 token→HTML 渲染（默认聊天 tokens 的 textToHtml；自动化编辑器传联系人 chip 版） */
     toHtml?: (text: string) => string;
     /** 透传 data-testid（自动化编辑器 e2e 定位用） */
@@ -106,7 +102,7 @@ export function ComposerTextarea({
     disabled,
     onKeyDown,
     onPaste,
-    onBeforeInput,
+    editable,
     toHtml,
     testId,
     className,
@@ -116,18 +112,6 @@ export function ComposerTextarea({
     ensureChipStyles();
     const elRef = useRef<HTMLDivElement>(null);
     const render = toHtml ?? textToHtml;
-
-    // beforeinput 原生监听（见 props 注释）：handler 经 ref 取最新值，避免频繁解绑重绑；
-    // 空挂载时绑定一次，卸载时解绑
-    const beforeInputRef = useRef(onBeforeInput);
-    beforeInputRef.current = onBeforeInput;
-    useEffect(() => {
-        const el = elRef.current;
-        if (!el) return;
-        const handler = (e: Event) => beforeInputRef.current?.(e);
-        el.addEventListener("beforeinput", handler);
-        return () => el.removeEventListener("beforeinput", handler);
-    }, []);
 
     // 半受控同步：仅在 text 与 DOM 当前内容不一致时更新 DOM（如外部清空 / chip 插入）
     useEffect(() => {
@@ -182,7 +166,7 @@ export function ComposerTextarea({
                 if (rootElRef) rootElRef.current = el;
             }}
             role="textbox"
-            contentEditable={!disabled}
+            contentEditable={!disabled && editable !== false}
             suppressContentEditableWarning
             onInput={handleInput}
             onKeyDown={onKeyDown}

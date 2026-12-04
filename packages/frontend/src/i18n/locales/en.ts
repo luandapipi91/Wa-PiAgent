@@ -84,14 +84,16 @@ const en = {
 		getPathFailed: "Cannot get file path: {{name}}",
 		folderUnsupported: "Unsupported operation",
 		oversized: "Attachment exceeds {{max}}MB limit: {{names}}",
-		// @ agent direct delegation: trigger/lock hints and locked placeholder (task 12)
+		// @ agent direct delegation: trigger/lock hints and locked placeholder (task 12/1)
 		delegateBlockedHint:
-			"You can't @ an agent while the input has content: clear it to add delegation cards",
+			"Input has content — use the delegate button on the left to add a delegation",
 		delegateLockedPlaceholder:
 			"{{count}} delegation cards added · run in parallel after send · only @ agent allowed",
 		delegateMaxHint: "Up to 5 delegations",
 		delegateAttachmentBlockedHint:
 			"Attachments can't be sent together with delegation cards",
+		delegateBtnTitle: "Delegate to agent",
+		delegateAddCard: "+ Add delegation",
 	},
 	sendIm: {
 		dialogTitle: "My contacts ({{count}})",
