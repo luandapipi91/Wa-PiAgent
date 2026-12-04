@@ -212,7 +212,7 @@ function setup(messages: SessionMessage[]) {
 	);
 }
 
-test("messages 含 user → custom(wa-pi-delegation) → assistant 时，卡片渲染在用户气泡之后、助手之前，标题为并行样式，任务行显示 chip 与 pill（模型/思考/附带）", () => {
+test("messages 含 user → custom(wa-pi-delegation) → assistant 时，卡片渲染在用户气泡之后、助手之前，标题为并行样式，任务行显示 chip 与合并元信息（模型 / 思考）", () => {
 	setup([
 		{ agentName: undefined, message: { role: "user", content: "已委派：代码审查、数据分析师", timestamp: 1 } },
 		delegationCustom(2, {
@@ -244,14 +244,19 @@ test("messages 含 user → custom(wa-pi-delegation) → assistant 时，卡片�
 	expect(header.textContent).toContain("代码审查等 2 名智能体");
 	expect(header.textContent).toContain("2 个任务");
 
-	// 任务行 pill 与 chip：展开 body
+	// 任务行 chip 与合并元信息：展开 body
 	fireEvent.click(header);
 	const body = screen.getByTestId("delegate-host_t1-body");
-	expect(body.textContent).toContain("d1");
-	expect(body.textContent).toContain("high");
-	expect(body.textContent).toContain("附带 2 轮");
+	// 合并元信息：模型/思考合成一个字符串；跟随主代理的维度以占位文案显示
+	expect(body.textContent).toContain("d1 / high");
 	expect(body.textContent).toContain("跟随主代理");
-	expect(body.textContent).toContain("不附带");
+	// 不再显示附带文案与附件
+	expect(body.textContent).not.toContain("附带 2 轮");
+	expect(body.textContent).not.toContain("不附带");
+	expect(body.textContent).not.toContain("📎");
+	expect(body.querySelector(".chip-attachment")).toBeNull();
+	expect(body.textContent).not.toContain("a.png");
+	// 技能/路径 chip 化保留
 	expect(body.querySelector(".chip-file")?.textContent).toContain("/tmp/a.ts");
 	expect(body.querySelector(".chip-skill")?.textContent).toContain("sql");
 	// 不落入通用居中提示行

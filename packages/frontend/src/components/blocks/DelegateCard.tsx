@@ -26,8 +26,9 @@ interface Props {
 	result?: ToolResultMessage;
 	isStreaming?: boolean;
 	/** 每任务的委派元信息（host 委派卡片透传，按任务序号对齐；undefined 位/缺省 = 无元信息）。
-	 *  存在时任务清单在【agent】后渲染模型/思考/附带 pill，任务文本改用 TaskChips（附件 chips）。
-	 *  delegate 工具卡片 / 旧 fleet 历史记录不传 → 行为与现状完全一致。 */
+	 *  存在时任务行保持「任务 N：委派【agent】任务文本」不变，合并元信息「模型 / 思考强度」
+	 *  渲染在统计行右端（无统计行时在任务文本下方右对齐）；附带轮数与附件不在卡片上显示
+	 *  （转录弹窗保留）。delegate 工具卡片 / 旧 fleet 历史记录不传 → 行为与现状完全一致。 */
 	taskMeta?: Array<DelegateTaskMeta | undefined>;
 }
 
@@ -128,30 +129,30 @@ function extractAgentReplies(
 	return out as string[];
 }
 
-/** 任务元信息小 pill：模型（跟随主代理 / 型号短名）/ 思考 / 附带（不附带 / 附带 N 轮）。
- *  口径与输入框样式 C 卡片（delegation/DelegationCard）一致；meta 缺省时不渲染（旧数据兼容）。 */
-function MetaPills({ meta }: { meta?: DelegateTaskMeta }) {
+/** 合并的委派元信息文案：「模型 / 思考强度」（如「glm-5.3-flash / high」；模型取短名 prov/d1 → d1）。
+ *  跟随主代理的维度以「跟随主代理」占位，两者都跟随时只显示一个「跟随主代理」。
+ *  附带轮数与附件不在卡片上显示（转录弹窗保留）；meta 缺省（旧数据 / delegate 工具卡片）不渲染。 */
+function MetaText({
+	meta,
+	className,
+}: {
+	meta?: DelegateTaskMeta;
+	className?: string;
+}) {
 	const { t } = useTranslation();
 	if (!meta) return null;
+	const follow = t("delegation.card.followMain");
 	const modelText = meta.model
 		? (meta.model.split("/").pop() || meta.model)
-		: t("delegation.card.followMain");
-	const thinkingText = meta.thinking ?? t("delegation.card.followMain");
-	const attachText =
-		meta.attachRounds > 0
-			? t("delegation.card.attachRounds", { count: meta.attachRounds })
-			: t("delegation.card.attachNone");
+		: follow;
+	const thinkingText = meta.thinking ?? follow;
+	const merged =
+		meta.model == null && meta.thinking == null
+			? follow
+			: `${modelText} / ${thinkingText}`;
 	return (
-		<span className="mx-1 inline-flex items-center gap-1 align-middle text-[calc(10px*var(--font-scale))] text-secondary">
-			<span className="whitespace-nowrap rounded-full border border-hairline bg-surface px-1.5 py-px">
-				{modelText}
-			</span>
-			<span className="whitespace-nowrap rounded-full border border-hairline bg-surface px-1.5 py-px">
-				{thinkingText}
-			</span>
-			<span className="whitespace-nowrap rounded-full border border-hairline bg-surface px-1.5 py-px">
-				{attachText}
-			</span>
+		<span className={className ? `whitespace-nowrap ${className}` : "whitespace-nowrap"}>
+			{merged}
 		</span>
 	);
 }
@@ -189,7 +190,7 @@ function DelegateTaskRow({
 	detailStatus?: SubagentDetails["subagents"][number]["status"];
 	replyText?: string;
 	sessionId: string;
-	/** 该任务的委派元信息：展开态状态行在 agent 名后渲染模型/思考/附带 pill（host 委派卡片用） */
+	/** 该任务的委派元信息：统计行右端渲染合并元信息「模型 / 思考强度」（host 委派卡片用） */
 	meta?: DelegateTaskMeta;
 	/** 非空 = 该行有可查看的转录实例：整行可点，点击打开转录弹窗 */
 	transcriptAgentId?: string;
@@ -302,15 +303,30 @@ function DelegateTaskRow({
 					{/* 中断徽标：紧跟任务行文案，琥珀警示色，与成功/失败区分。
 					    新数据的行首状态词已是「已中断」，不重复挂徽标 */}
 					{interrupted && !detailStatus && <InterruptedBadge />}
-					{/* 行尾箭头：可查看转录（点整行开弹窗）用 chevron-right 提示可点；
-					    旧数据的就地展开沿用展开/折叠双向箭头 */}
-					{(openable || expandable) && (
-						<span className="ml-auto flex-shrink-0">
-							<Icon
-								name={expandable && expanded ? "chevron-down" : "chevron-right"}
-								size={10}
+					{/* 右端：合并元信息「模型 / 思考强度」（host 委派卡片传入 meta 时），
+					    右侧仍保留行尾箭头；无 meta 时沿用箭头独占右端的旧布局 */}
+					{meta ? (
+						<span className="ml-auto flex-shrink-0 flex items-center gap-1 text-right">
+							<MetaText
+								meta={meta}
+								className="text-[calc(10px*var(--font-scale))] text-tertiary"
 							/>
+							{(openable || expandable) && (
+								<Icon
+									name={expandable && expanded ? "chevron-down" : "chevron-right"}
+									size={10}
+								/>
+							)}
 						</span>
+					) : (
+						(openable || expandable) && (
+							<span className="ml-auto flex-shrink-0">
+								<Icon
+									name={expandable && expanded ? "chevron-down" : "chevron-right"}
+									size={10}
+								/>
+							</span>
+						)
 					)}
 				</button>
 			</div>
@@ -330,12 +346,10 @@ function DelegateTaskRow({
 							/>
 						</>
 					)}
-					{/* 状态行（agent · 状态 · 秒数）：渲染在回复之后，作为该子任务的尾部状态；
-					    agent 名后附委派元信息 pill（host 委派卡片传入 meta 时） */}
+					{/* 状态行（agent · 状态 · 秒数）：渲染在回复之后，作为该子任务的尾部状态 */}
 					{hasProgress && (
 						<div className="text-[calc(11px*var(--font-scale))] text-tertiary mt-1">
-							<span className="font-semibold">{agent}</span>
-							<MetaPills meta={meta} /> · {statusText} · {seconds}s
+							<span className="font-semibold">{agent}</span> · {statusText} · {seconds}s
 						</div>
 					)}
 				</div>
@@ -528,6 +542,9 @@ export const DelegateCard = memo(function DelegateCard({
 			r.detailStatus ||
 			(r.replyText != null && r.replyText !== ""),
 	);
+	// 有统计行的任务序号集合：合并元信息在统计行右端渲染；不在集合内的任务
+	//（如旧数据完成态无统计行）兑底渲染在任务文本下方右对齐
+	const visibleRowIndexes = new Set(visibleRows.map((r) => r.index));
 	// 卡片级中断：多任务形状任一子任务非正常终态即在头部徽标提示（详情看子任务行）；
 	// 单任务形状以 kernel 落盘的 details.interrupted 为权威（result 已到即终态，不得用
 	// 「进度仍停在 running」推翻后端结论——终态帧丢失会把已完成的委派误标「已中断」，
@@ -640,27 +657,34 @@ export const DelegateCard = memo(function DelegateCard({
 			>
 				{isMulti ? (
 					<>
-						{/* 任务清单：任务 N：委派【agent】task；host 委派卡片（taskMeta 存在时）
-						    在【agent】后附模型/思考/附带 pill，任务文本用 TaskChips 渲染（含附件 chips）。
-						    旧数据（无 taskMeta）不渲染 pill，TaskChips 对纯文本任务仍渲染纯文本。 */}
+						{/* 任务清单：任务行只显示「任务 N：委派【agent】任务文本」（与 delegate 工具卡片一致），
+						    不渲染模型/思考/附带 pill 与附件 chip（转录弹窗保留附件），技能/路径仍 chip 化。
+						    合并元信息「模型 / 思考强度」在统计行右端（DelegateTaskRow）；该任务无统计行时
+						    兑底在任务文本下方右对齐。旧数据（无 taskMeta）不渲染任何元信息。 */}
 						{tasks.length > 0 && (
 							<div className="mb-1 space-y-1">
-								{tasks.map((tk, i) => (
-									<div key={i} className="flex items-start gap-1.5">
-										<span className="text-tertiary flex-shrink-0 mt-0.5">
-											{t("blocks.fleet.delegatePrefix", { index: i + 1 })}
-										</span>
-										<span>
-											<span className="font-semibold">【{tk.agent}】</span>
-											<MetaPills meta={taskMeta?.[i]} />
-											<TaskChips
-												task={tk.task}
-												attachments={taskMeta?.[i]?.attachments}
-												sessionId={sessionId}
-											/>
+								{tasks.map((tk, i) => {
+									const meta = taskMeta?.[i];
+									return (
+										<div key={i} className="flex items-start gap-1.5">
+											<span className="text-tertiary flex-shrink-0 mt-0.5">
+												{t("blocks.fleet.delegatePrefix", { index: i + 1 })}
+											</span>
+											<span className="min-w-0 flex-1">
+												<span className="font-semibold">【{tk.agent}】</span>
+												<TaskChips task={tk.task} sessionId={sessionId} />
+												{meta && !visibleRowIndexes.has(i + 1) && (
+													<div className="mt-0.5 text-right">
+														<MetaText
+															meta={meta}
+															className="text-[calc(10px*var(--font-scale))] text-tertiary"
+														/>
+													</div>
+												)}
 										</span>
 									</div>
-								))}
+									);
+								})}
 							</div>
 						)}
 						{/* 降级：旧 fleet 无法按 agent 拆分时聚合显示回复（老数据兼容）。
