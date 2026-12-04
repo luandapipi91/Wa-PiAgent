@@ -244,6 +244,12 @@ test("ensureStarted 注入 WA_PI_SCHEDULER_PROJECT_ID（定时任务归属当前
 	expect(fakes[0].opts.env?.WA_PI_SCHEDULER_PROJECT_ID).toBe(project.id);
 });
 
+test("ensureStarted 注入 WA_PI_SCHEDULER_AGENT_ID（定时任务默认继承当前会话角色）", async () => {
+	const { project, session, am, fakes } = await setup({ agentName: "产品经理" });
+	await am.ensureStarted(project.id, "产品经理", session.id);
+	expect(fakes[0].opts.env?.WA_PI_SCHEDULER_AGENT_ID).toBe("产品经理");
+});
+
 test("ensureStarted 无显式 tools 时不传 --tools、用 --exclude-tools 排除 subagent（off 档现状）", async () => {
 	const { project, session, am, fakes } = await setup({
 		codemodeLevelLoader: async () => "off",

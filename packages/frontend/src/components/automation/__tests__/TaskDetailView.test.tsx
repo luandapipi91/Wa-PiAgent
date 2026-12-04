@@ -26,6 +26,18 @@ mock.module("../../../store/contacts", () => {
 	return { useContactsStore };
 });
 
+// projects store：工作目录卡片把 projectId 翻译成项目名（查无回退原 id）
+const projectsList: { id: string; name: string }[] = [
+	{ id: "p1", name: "Wa-Pi" },
+];
+mock.module("../../../store/projects", () => {
+	const store = { projects: projectsList, loadProjects: mock(async () => {}) };
+	const useProjectsStore = (sel?: (s: typeof store) => unknown) =>
+		sel ? sel(store) : store;
+	useProjectsStore.getState = () => store;
+	return { useProjectsStore };
+});
+
 const runTaskNowMock = mock();
 const startEditMock = mock();
 const loadRecentRecordsMock = mock();
@@ -100,7 +112,8 @@ describe("TaskDetailView", () => {
 		render(<TaskDetailView />);
 		expect(screen.getByText(/每天 09:30/)).toBeTruthy();
 		expect(screen.getByText(/🤖 小助手/)).toBeTruthy();
-		expect(screen.getByText(/📂 p1/)).toBeTruthy();
+		// 项目 id 翻译成项目名展示（不裸露 UUID）
+		expect(screen.getByText(/📂 Wa-Pi/)).toBeTruthy();
 	});
 
 	test("每小时任务：显示「每 N 小时，从 HH:MM 开始」，未设开始时间则省略后缀", () => {
@@ -329,6 +342,41 @@ describe("TaskDetailView", () => {
 		expect(screen.getByText(/📂 默认工作区/)).toBeTruthy();
 		// 不再出现「默认」结尾文案
 		expect(screen.queryByText(/📂 默认$/)).toBeNull();
+	});
+
+	test("工作目录：projectId 在项目列表中时显示项目名而非 UUID", () => {
+		schedulerState.tasks = [
+			{
+				id: "t1",
+				name: "任务",
+				schedule: { type: "daily", time: "09:00" },
+				agentId: "a",
+				prompt: "x",
+				projectId: "p1",
+			},
+		];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		expect(screen.getByText(/📂 Wa-Pi/)).toBeTruthy();
+		expect(screen.queryByText(/📂 p1/)).toBeNull();
+	});
+
+	test("工作目录：projectId 查无对应项目时回退显示原 id", () => {
+		projectsList.length = 0; // 模拟项目已删除/列表未加载
+		schedulerState.tasks = [
+			{
+				id: "t1",
+				name: "任务",
+				schedule: { type: "daily", time: "09:00" },
+				agentId: "a",
+				prompt: "x",
+				projectId: "ghost-id",
+			},
+		];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		expect(screen.getByText(/📂 ghost-id/)).toBeTruthy();
+		projectsList.push({ id: "p1", name: "Wa-Pi" }); // 还原供后续用例使用
 	});
 
 	test("最近执行记录：仅显示该任务的前 3 条", () => {

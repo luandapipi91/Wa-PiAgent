@@ -7,7 +7,8 @@
  *   help                          显示本说明
  *   list                          列出全部任务（含解析失败的文件）
  *   show <id>                     显示任务详情（id = 文件名，不含 .md）
- *   add --name N --agent A --schedule '<json>' [--model M] [--project P] [--im-push 渠道,联系人] [--no-im-push] [--disabled] --prompt P
+ *   add --name N [--agent A] --schedule '<json>' [--model M] [--project P] [--im-push 渠道,联系人] [--no-im-push] [--disabled] --prompt P
+ *        --agent 可选：agent 会话内未传时自动继承当前会话角色（手动终端场景必填）
  *        --im-push 可重复，把 @im-push-to(渠道,ct_xxx) 推送到标记注入 prompt（执行时注册 im_push_to 工具）
  *        --no-im-push 显式关闭推送（默认自动用 env 的默认推送目标，无需显式传 --im-push）
  *   set <id> <key> <value>        修改字段（key: name/enabled/time/agent/model/project/prompt/im-push）
@@ -19,8 +20,8 @@
  * 示例用法：
  *   bun cron-task.ts list
  *   bun cron-task.ts show 每日巡检
- *   # 创建每天 09:30 执行、结果推送给 ct_123 的任务
- *   bun cron-task.ts add --name 每日巡检 --agent main \
+ *   # 创建每天 09:30 执行、结果推送给 ct_123 的任务（agent 会话内未传 --agent 自动继承当前会话角色）
+ *   bun cron-task.ts add --name 每日巡检 \
  *     --schedule '{"type":"daily","time":"09:30"}' \
  *     --im-push ch_企微,ct_123 --prompt '检查服务器并汇报'
  *   # 改时间 / 生效
@@ -50,6 +51,8 @@ const TASKS_DIR = join(BASE_DIR, "tasks");
 // 默认项目：未指定 --project 时用 env 或默认工作区
 const DEFAULT_PROJECT_ID =
 	process.env.WA_PI_SCHEDULER_PROJECT_ID || "__system__";
+// 默认角色：未指定 --agent 时用 env（kernel spawn 会话时注入当前会话角色，实现任务继承会话角色）
+const DEFAULT_AGENT_ID = process.env.WA_PI_SCHEDULER_AGENT_ID || "";
 // 项目作用域：agent 场景下由 kernel 注入当前会话项目 id，非空时 CLI 只操作该项目任务（隔离）
 const PROJECT_SCOPE = process.env.WA_PI_SCHEDULER_PROJECT_ID || "";
 // 默认推送目标：agent 会话注入的 WA_PI_IM_PUSH_TARGETS（ct_xxx 列表，逗号分隔）。
@@ -403,7 +406,9 @@ function main(): void {
 			if (!noImPush && pushTargets.length === 0 && DEFAULT_PUSH_TARGETS.length > 0)
 				pushTargets.push(...DEFAULT_PUSH_TARGETS);
 			if (!opts.name) fail("缺少 --name");
-			if (!opts.agent) fail("缺少 --agent");
+			// 未传 --agent 时兑底当前会话角色（kernel 注入）；手动终端场景两者皆无才报错
+			if (!opts.agent) opts.agent = DEFAULT_AGENT_ID;
+			if (!opts.agent) fail("缺少 --agent（未显式传入，且当前环境未注入会话角色）");
 			if (!opts.schedule)
 				fail('缺少 --schedule（JSON，如 {"type":"daily","time":"09:30"}）');
 			if (!opts.prompt) fail("缺少 --prompt");

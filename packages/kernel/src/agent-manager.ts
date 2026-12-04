@@ -1907,6 +1907,8 @@ export class AgentManager {
 				WA_PI_BROWSER_SESSION: browserSessionName(sessionId),
 				// 定时任务归属当前会话项目：agent 调 CLI 建任务时自动用本项目（隔离）
 				WA_PI_SCHEDULER_PROJECT_ID: projectId,
+				// 定时任务继承当前会话角色：agent 调 CLI 建任务未传 --agent 时自动用当前角色
+				WA_PI_SCHEDULER_AGENT_ID: agentName,
 				// 定时任务会话：联系人列表注入 env，bridge 扩展读到才注册 im_push_to
 				...(imPush?.targets?.length
 					? {

@@ -49,10 +49,11 @@ describe("cron-task.ts CLI", () => {
 		...process.env,
 		BUN_BE_BUN: "1",
 	};
-	// 默认项目走 __system__、无项目作用域——剥离宿主 env 注入的 WA_PI_SCHEDULER_PROJECT_ID
-	// （否则测试运行在 agent 会话里会继承当前项目 UUID，导致 DEFAULT_PROJECT_ID/PROJECT_SCOPE
-	// 被绑到该 UUID，list 显示非「默认工作区」、set 跨项目被拒）。需作用域的用例会显式重设。
+	// 默认项目/角色走兑底链——剥离宿主 env 注入的 WA_PI_SCHEDULER_PROJECT_ID / WA_PI_SCHEDULER_AGENT_ID
+	// （否则测试运行在 agent 会话里会继承当前项目 UUID / 当前会话角色，导致 DEFAULT_PROJECT_ID/PROJECT_SCOPE
+	// /DEFAULT_AGENT_ID 被绑到宿主会话值，list 显示非「默认工作区」、add 默认角色受污染）。需注入的用例会显式重设。
 	delete CLI_ENV.WA_PI_SCHEDULER_PROJECT_ID;
+	delete CLI_ENV.WA_PI_SCHEDULER_AGENT_ID;
 	delete CLI_ENV.WA_PI_IM_PUSH_TARGETS;
 
 	test("run：kernel 200 → 报告已触发；409（已有执行在跑）→ 明确报错不谎报", async () => {
@@ -444,5 +445,78 @@ describe("cron-task.ts CLI", () => {
 		const prompt = readFileSync(join(dir, "tasks", "关闭推送.md"), "utf8");
 		expect(prompt).not.toContain("@im-push-to");
 		expect(prompt).toContain("关闭推送正文");
+	});
+
+	// add --agent 缺省：agent 会话注入 WA_PI_SCHEDULER_AGENT_ID 时，未传 --agent 自动继承当前会话角色
+	test("add 未传 --agent 时用 env WA_PI_SCHEDULER_AGENT_ID 兑底（继承当前会话角色）", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		const agentEnv = { ...CLI_ENV, WA_PI_SCHEDULER_AGENT_ID: "产品经理" };
+		const r = Bun.spawnSync(
+			[
+				process.execPath,
+				cli,
+				"add",
+				"--name",
+				"继承角色",
+				"--schedule",
+				'{"type":"daily","time":"09:00"}',
+				"--prompt",
+				"x",
+			],
+			{ cwd: dir, env: agentEnv },
+		);
+		expect(r.exitCode).toBe(0);
+		const md = readFileSync(join(dir, "tasks", "继承角色.md"), "utf8");
+		expect(md).toContain('agentId: "产品经理"');
+	});
+
+	// 显式 --agent 优先于 env 兑底（不覆盖用户显式指定）
+	test("add 显式 --agent 时优先于 env 兑底", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		const agentEnv = { ...CLI_ENV, WA_PI_SCHEDULER_AGENT_ID: "产品经理" };
+		const r = Bun.spawnSync(
+			[
+				process.execPath,
+				cli,
+				"add",
+				"--name",
+				"显式角色",
+				"--agent",
+				"高级项目经理",
+				"--schedule",
+				'{"type":"daily","time":"09:00"}',
+				"--prompt",
+				"x",
+			],
+			{ cwd: dir, env: agentEnv },
+		);
+		expect(r.exitCode).toBe(0);
+		const md = readFileSync(join(dir, "tasks", "显式角色.md"), "utf8");
+		expect(md).toContain('agentId: "高级项目经理"');
+	});
+
+	// 无 env 注入且未传 --agent（手动终端场景）：明确报错而非静默写错角色
+	test("add 未传 --agent 且无 env 注入时明确报错", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		const r = Bun.spawnSync(
+			[
+				process.execPath,
+				cli,
+				"add",
+				"--name",
+				"缺角色",
+				"--schedule",
+				'{"type":"daily","time":"09:00"}',
+				"--prompt",
+				"x",
+			],
+			{ cwd: dir, env: CLI_ENV },
+		);
+		expect(r.exitCode).toBe(1);
+		expect(r.stderr.toString() + r.stdout.toString()).toContain("--agent");
+		expect(existsSync(join(dir, "tasks", "缺角色.md"))).toBe(false);
 	});
 });

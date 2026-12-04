@@ -15,7 +15,7 @@
 ---
 name: "每日站会提醒"
 schedule: {"type":"weekdays","time":"09:30"}
-agentId: "main"
+agentId: "产品经理"  # agent 会话内未传 --agent 自动继承当前角色，通常可省略
 enabled: true
 ---
 
@@ -29,14 +29,15 @@ enabled: true
   - weekly: `{"type":"weekly","time":"09:30","dayOfWeek":1}`（0=周日）
   - monthly: `{"type":"monthly","time":"09:30","dayOfMonth":1}`
   - custom: `{"type":"custom","time":"00:00","cronExpression":"*/10 * * * *"}`
-- `agentId`：执行角色的智能体名（必填）；`model` 可选（providerSlug/modelId）
+- `agentId`：执行角色的智能体名（手动终端场景必填；agent 会话内未传 `--agent` 自动继承当前会话角色）；`model` 可选（providerSlug/modelId）
 - 正文支持 `$[技能名]` 技能标记和 `@im-push-to(机器人,联系人)` 推送标记
 
 ## 常用操作
 
 ```bash
 bun cron-task.ts list                    # 列出任务（含下次触发时间）
-bun cron-task.ts add --name "每日站会" --agent "main" \
+# agent 会话内未传 --agent 自动继承当前会话角色
+bun cron-task.ts add --name "每日站会" \
   --schedule '{"type":"weekdays","time":"09:30"}' --prompt "提醒我写站会"
 bun cron-task.ts test <id>               # 校验 + 预览未来 5 次触发
 bun cron-task.ts run <id>                # 立即执行一次

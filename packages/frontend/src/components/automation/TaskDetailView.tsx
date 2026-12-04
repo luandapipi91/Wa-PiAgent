@@ -3,6 +3,7 @@ import { useSchedulerStore } from "../../store/scheduler";
 import { useToastStore } from "../../store/toast";
 import { formatApiError, formatRecordError } from "../../util/kernel-error";
 import { useContactsStore } from "../../store/contacts";
+import { useProjectsStore } from "../../store/projects";
 import {
 	SYSTEM_PROJECT_ID,
 	type ScheduledTask,
@@ -35,6 +36,7 @@ export function TaskDetailView() {
 		openRecordDetail,
 	} = useSchedulerStore();
 	const { contacts } = useContactsStore();
+	const { projects } = useProjectsStore();
 	const task = tasks.find((t) => t.id === selectedTaskId);
 	// 点击到响应之间（running 记录未回来）的本地抑制：防抖双击触发第二次执行（服务端会 409）
 	const [runPending, setRunPending] = useState(false);
@@ -67,11 +69,13 @@ export function TaskDetailView() {
 	const shownRecords =
 		recentRecordsTaskId === task.id ? recentRecords : [];
 	// 工作目录展示：未绑定或绑定默认工作区（__system__）都显示「默认工作区」
-	// （产品概念中工作区只有默认工作区与项目，不存在「默认」）
+	// （产品概念中工作区只有默认工作区与项目，不存在「默认」）；
+	// 项目 id 翻译成项目名展示（不裸露 UUID），查无（项目已删除）回退显示原 id
 	const projectLabel =
 		!task.projectId || task.projectId === SYSTEM_PROJECT_ID
 			? "默认工作区"
-			: task.projectId;
+			: (projects.find((p) => p.id === task.projectId)?.name ??
+				task.projectId);
 
 	// 当前是否有在飞执行（服务端状态点数据源 ?latest=1）：执行中禁止再点「立即执行」
 	const running = latestByTask[task.id]?.status === "running";
