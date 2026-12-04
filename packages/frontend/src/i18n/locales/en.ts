@@ -1147,10 +1147,11 @@ const en = {
 				off: "Off",
 			},
 			sessionDir: {
-				label: "New session directory",
+				label: "Session directory",
 				desc:
 					"Where session files (.jsonl) for new sessions are stored, for all projects. Existing sessions stay where they are and keep working. Leave empty for the default directory.",
 				placeholder: "Empty = default directory",
+				browse: "Browse…",
 				hint: "Must be an absolute path; takes effect for new sessions immediately after saving",
 			},
 			retry: {
@@ -1697,7 +1698,7 @@ const en = {
 			attachNoHistory: "No history in a new session",
 			attachPreviewUser: "User",
 			attachPreviewAssistant: "Assistant",
-			confirm: "Insert card",
+			confirm: "Insert task",
 			cancel: "Cancel",
 		},
 		// Delegation card (style C, in the composer tray)

@@ -72,6 +72,7 @@ import { ComposerResizeHandle } from "./ComposerResizeHandle";
 import { useComposerHeight } from "./useComposerHeight";
 import { useAttachmentInput } from "./use-attachment-input";
 import { QuickInvokeMenu, type MenuItem } from "./QuickInvokeMenu";
+import { AgentPickerPanel } from "./AgentPickerPanel";
 import {
 	detectTrigger,
 	filterItems,
@@ -216,7 +217,7 @@ export function ComposerInput({
 	const [agentMenuAnchor, setAgentMenuAnchor] = useState<
 		"plus" | "toolbar" | null
 	>(null);
-	const [explicitHighlight, setExplicitHighlight] = useState(0);
+	const [explicitQuery, setExplicitQuery] = useState("");
 	// 显式列表锚点定位：量入口（派遣按钮 / 「+」卡片）相对根容器的坐标，
 	// 菜单 absolute 渲染在根容器（根容器 relative 且不受圆角盒 overflow-hidden 裁剪），
 	// 底边贴入口顶边、左边缘对齐入口左边缘
@@ -244,6 +245,10 @@ export function ComposerInput({
 			bottom: rootRect.height - (entryRect.top - rootRect.top),
 			left: entryRect.left - rootRect.left,
 		});
+	}, [agentMenuAnchor]);
+	// 每次打开显式列表都从空查询开始
+	useEffect(() => {
+		setExplicitQuery("");
 	}, [agentMenuAnchor]);
 
 	const allSkills = useSkillsStore((s) => s.allSkills);
@@ -411,10 +416,6 @@ export function ComposerInput({
 		if (triggerType !== "agent") return [];
 		return filterItems(agentCandidates, trigger!.query);
 	}, [triggerType, trigger, agentCandidates]);
-
-	// 显式入口（「+」卡片 / 派遣按钮）打开的智能体列表：无查询词，全量候选
-	const explicitAgentItems: MenuItem[] =
-		agentMenuAnchor !== null ? agentCandidates : [];
 
 	// $ 技能列表过滤
 	const skillItems: MenuItem[] = useMemo(() => {
@@ -928,21 +929,29 @@ export function ComposerInput({
 				/>
 			)}
 			{agentMenuAnchor !== null && (
-				<QuickInvokeMenu
-					type="agent"
-					items={explicitAgentItems}
-					highlightedIndex={explicitHighlight}
-					onSelect={handleExplicitSelect}
-					onHover={setExplicitHighlight}
-					emptyText={t("composer.emptyAgent")}
-					// 锚定入口弹层：视觉样式复用默认类（去掉其中的定位类），坐标由 positionStyle 给出
-					positionClassName="absolute z-50 w-[560px] max-w-[calc(100vw-2rem)] max-h-[320px] overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl p-1.5"
-					positionStyle={
+				// 显式入口（「+」卡片 / 派遣按钮）的智能体列表：与主智能体切换器共用同一个
+				// 带搜索框的选择面板（AgentPickerPanel），容器坐标由 agentMenuPos 给出
+				<div
+					data-testid="delegate-agent-picker"
+					className="absolute z-50 w-[560px] max-w-[calc(100vw-2rem)] overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl p-1.5"
+					style={
 						agentMenuPos
-						? { bottom: agentMenuPos.bottom, left: agentMenuPos.left }
-						: undefined
+							? { bottom: agentMenuPos.bottom, left: agentMenuPos.left }
+							: undefined
 					}
-				/>
+				>
+					<AgentPickerPanel
+						items={agentCandidates}
+						onPick={(name) => {
+							const item = agentCandidates.find((c) => c.name === name);
+							if (item) handleExplicitSelect(item);
+						}}
+						query={explicitQuery}
+						onQueryChange={setExplicitQuery}
+						testIdPrefix="delegate-agent"
+						autoFocusSearch
+					/>
+				</div>
 			)}
 			<ComposerResizeHandle
 				targetRef={textareaRef}

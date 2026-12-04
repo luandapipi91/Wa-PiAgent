@@ -1111,10 +1111,11 @@ const zh = {
 				off: "关闭",
 			},
 			sessionDir: {
-				label: "新会话目录",
+				label: "会话目录",
 				desc:
 					"新建会话的记录文件（.jsonl）存放目录，对全部项目生效；只影响新建会话，已有会话保持原位置、照常可用。留空使用默认目录。",
 				placeholder: "留空 = 默认目录",
+				browse: "浏览…",
 				hint: "必须是绝对路径；保存后立即对新建会话生效",
 			},
 			retry: {
@@ -1606,7 +1607,7 @@ const zh = {
 			attachNoHistory: "新会话暂无历史记录",
 			attachPreviewUser: "用户",
 			attachPreviewAssistant: "助手",
-			confirm: "确认插入卡片",
+			confirm: "插入任务",
 			cancel: "取消",
 		},
 		// 委派卡片（样式 C，输入框托盘内）

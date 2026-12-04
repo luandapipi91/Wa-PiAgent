@@ -272,8 +272,10 @@ test.describe.serial("@ 智能体直达委派", () => {
 
 		// 3) 点托盘「+」卡片加第二张（锁定态编辑器不可编辑，追加入口是 delegation-add-card）
 		await page.getByTestId("delegation-add-card").click();
-		await expect(menu).toBeVisible();
-		await menu.getByText(EXPLORE_ITEM, { exact: true }).click();
+		// 「+」卡片弹出的是带搜索框的选择面板（与主智能体切换器共用）
+		const picker = page.getByTestId("delegate-agent-picker");
+		await expect(picker).toBeVisible();
+		await picker.getByText(EXPLORE_ITEM, { exact: true }).click();
 		await expect(page.getByTestId("delegation-dialog")).toBeVisible();
 		await page.getByTestId("delegation-task-input").fill("只回复 DIRECT-OK");
 		await page.getByTestId("delegation-confirm").click();
@@ -403,8 +405,10 @@ test.describe.serial("@ 智能体直达委派", () => {
 		// 1) 输入文字 → 点工具栏「派遣」→ 列表 → 选 Explore → 弹窗
 		await textbox.fill("帮我看看这个");
 		await page.getByTestId("composer-delegate-btn").click();
-		const menu = page.getByTestId("quick-invoke-menu");
+		// 派遣按钮弹出带搜索框的选择面板；顺便验证搜索能过滤
+		const menu = page.getByTestId("delegate-agent-picker");
 		await expect(menu).toBeVisible();
+		await menu.getByTestId("delegate-agent-search").fill("探索");
 		await menu.getByText(EXPLORE_ITEM, { exact: true }).click();
 		await expect(page.getByTestId("delegation-dialog")).toBeVisible();
 

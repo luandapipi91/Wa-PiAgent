@@ -2,8 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentConfig, AgentName } from "@wa-pi/shared";
 import { useTranslation } from "../../i18n/useTranslation";
-import { filterItems } from "../../quick-invoke/trigger";
-import { AgentMenuItem } from "./AgentMenuItem";
+import { AgentPickerPanel } from "./AgentPickerPanel";
 import { AgentAvatar } from "./AgentAvatar";
 
 interface Props {
@@ -107,15 +106,6 @@ export function AgentDropdown({
 	const current = agents.find((a) => a.displayName === value);
 	const showMissing = missing || (!current && !!value);
 	// 按 displayName（用户可见名称）+ description 过滤；filterItems 默认取 item.name，故映射为 displayName
-	const filtered = filterItems(
-		agents.map((a) => ({
-			agent: a,
-			name: a.displayName,
-			description: a.description,
-		})),
-		query,
-	).map(({ agent }) => agent);
-
 	const handlePick = (name: AgentName) => {
 		// 选择当前项：不触发 onPick，直接关闭
 		if (name === value) {
@@ -126,10 +116,6 @@ export function AgentDropdown({
 		closeMenu();
 	};
 	// 固定「默认」项：仅在未搜索或命中搜索词时显示
-	const showDefault =
-		!!defaultLabel &&
-		(!query || defaultLabel.toLowerCase().includes(query.toLowerCase()));
-
 	return (
 		<div className="relative min-w-0 max-w-full" ref={rootRef}>
 			<button
@@ -195,44 +181,20 @@ export function AgentDropdown({
 						style={{ left: -9999, top: -9999 }}
 						className="fixed z-50 min-w-[220px] max-w-[calc(100vw-16px)] overflow-x-hidden bg-surface-elevated border border-hairline rounded-md shadow-lg p-1"
 					>
-						<div className="flex items-center gap-1.5 bg-surface border border-hairline rounded-sm px-2 py-1.5 mx-0.5 mb-1 text-tertiary">
-							🔍
-							<input
-								data-testid={`${itemTestIdPrefix}-search`}
-								value={query}
-								onChange={(e) => setQuery(e.target.value)}
-								placeholder={t("ui.agentDropdown.searchPlaceholder")}
-								className="flex-1 bg-transparent border-0 outline-none text-[calc(12px*var(--font-scale))] text-primary"
-							/>
-						</div>
-						<div className="max-h-[280px] overflow-y-auto">
-							{showDefault && (
-								<AgentMenuItem
-									name={defaultLabel}
-									avatar="✨"
-									selected={!value}
-									onClick={() => handlePick("" as AgentName)}
-									testId={`${itemTestIdPrefix}-item-default`}
-								/>
-							)}
-							{filtered.map((a) => (
-								<AgentMenuItem
-									key={a.displayName}
-									name={a.displayName}
-									description={a.description}
-									avatar={a.avatar}
-									avatarColor={a.avatarColor}
-									selected={a.displayName === value}
-									onClick={() => handlePick(a.displayName)}
-									testId={`${itemTestIdPrefix}-item-${a.displayName}`}
-								/>
-							))}
-							{filtered.length === 0 && (
-								<div className="px-3 py-3.5 text-center text-tertiary text-[calc(12px*var(--font-scale))]">
-									{t("ui.agentDropdown.empty")}
-								</div>
-							)}
-						</div>
+						<AgentPickerPanel
+							items={agents.map((a) => ({
+								name: a.displayName,
+								description: a.description,
+								avatar: a.avatar,
+								avatarColor: a.avatarColor,
+							}))}
+							selectedName={value}
+							onPick={(name) => handlePick(name as AgentName)}
+							query={query}
+							onQueryChange={setQuery}
+							testIdPrefix={itemTestIdPrefix}
+							defaultLabel={defaultLabel}
+						/>
 					</div>,
 					document.body,
 				)}

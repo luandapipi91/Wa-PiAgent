@@ -12,6 +12,7 @@ import {
 	fireEvent,
 	waitFor,
 	cleanup,
+	within,
 } from "@testing-library/react";
 import type { AttachmentDraft } from "@wa-pi/shared";
 import { useState } from "react";
@@ -272,13 +273,13 @@ test("「+ 添加委派」卡片：锁定态托盘下方渲染虚线入口；点
 	expect(addCard.textContent).toContain("+ 添加委派");
 	// 点击 → 智能体列表弹出（内置 subagent 候选可见）
 	fireEvent.click(addCard);
-	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	expect(screen.getByTestId("delegate-agent-picker")).toBeTruthy();
 	// 选中 → 委派直达回调 + 列表关闭
 	fireEvent.click(screen.getByText("通用子智能体"));
 	await waitFor(() =>
 		expect(onAgentMention).toHaveBeenCalledWith("general-purpose"),
 	);
-	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+	expect(screen.queryByTestId("delegate-agent-picker")).toBeNull();
 });
 
 test("delegations 达到 5 张（满额）：「+ 添加委派」卡片不渲染，且不显示任何文字提示（含「最多 5 个」与 blocked 提示）", () => {
@@ -316,21 +317,21 @@ test("工具栏「派遣」按钮：title 为 delegateBtnTitle；无文字/有�
 	) as HTMLButtonElement;
 	expect(btn.title).toBe("派遣给智能体");
 	fireEvent.click(btn);
-	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	expect(screen.getByTestId("delegate-agent-picker")).toBeTruthy();
 	// 选中 → 委派直达回调 + 列表关闭
 	fireEvent.click(screen.getByText("通用子智能体"));
 	await waitFor(() =>
 		expect(onAgentMention).toHaveBeenCalledWith("general-purpose"),
 	);
-	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+	expect(screen.queryByTestId("delegate-agent-picker")).toBeNull();
 	unmount();
 
 	// 有文字（非空框）
 	render(<Harness initialText="写一半的消息" onAgentMention={onAgentMention} />);
 	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
-	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	expect(screen.getByTestId("delegate-agent-picker")).toBeTruthy();
 	fireEvent.keyDown(document, { key: "Escape" });
-	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+	expect(screen.queryByTestId("delegate-agent-picker")).toBeNull();
 	cleanup();
 
 	// 有卡片（锁定态）
@@ -341,7 +342,7 @@ test("工具栏「派遣」按钮：title 为 delegateBtnTitle；无文字/有�
 		/>,
 	);
 	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
-	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	expect(screen.getByTestId("delegate-agent-picker")).toBeTruthy();
 	// 锁定态下选中 → onAgentMention 照常触发
 	fireEvent.click(screen.getByText("通用子智能体"));
 	await waitFor(() =>
@@ -353,7 +354,7 @@ test("有文字时点派遣并选中：文字草稿保留不清空，onAgentMent
 	const onAgentMention = mock();
 	render(<Harness initialText="帮我总结" onAgentMention={onAgentMention} />);
 	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
-	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	expect(screen.getByTestId("delegate-agent-picker")).toBeTruthy();
 	// 选中 → 委派直达回调；用户草稿保留（不再被 setText("") 清空）
 	fireEvent.click(screen.getByText("通用子智能体"));
 	await waitFor(() =>
@@ -362,14 +363,19 @@ test("有文字时点派遣并选中：文字草稿保留不清空，onAgentMent
 	expect(screen.getByRole("textbox").textContent).toBe("帮我总结");
 });
 
-test("显式列表与 @ 触发列表互斥：显式列表打开时任意时刻最多只有一个 quick-invoke-menu", () => {
+test("显式列表（派遣按钮）与 @ 触发列表互斥：显式列表打开时开始打 @，显式列表关闭、@ 列表打开，二者只存其一", () => {
 	render(<Harness />);
-	// 打开工具栏显式列表
+	// 打开工具栏显式列表（带搜索框的选择面板）
 	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
-	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
-	// 此时开始打 @：不允许同时出现第二个列表（显式列表关闭或被压制，二者只存其一）
-	const editor = screen.getByRole("textbox");
+	expect(screen.getByTestId("delegate-agent-picker")).toBeTruthy();
+	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+	// 此时开始打 @：显式列表关闭（用户转向输入），常规 @ 列表打开
+	// （搜索框也是 textbox 角色，编辑器按 contenteditable 定位）
+	const editor = screen
+		.getAllByRole("textbox")
+		.find((el) => el.getAttribute("contenteditable") !== null)!;
 	typeText(editor, "@");
+	expect(screen.queryByTestId("delegate-agent-picker")).toBeNull();
 	expect(screen.getAllByTestId("quick-invoke-menu").length).toBe(1);
 	// 关闭（Esc 派发到编辑器，@ 菜单由 handleKeyDown 处理）；清空重打 @ 后常规 @ 列表仍可用
 	fireEvent.keyDown(editor, { key: "Escape" });
@@ -377,6 +383,34 @@ test("显式列表与 @ 触发列表互斥：显式列表打开时任意时刻�
 	typeText(editor, "");
 	typeText(editor, "@");
 	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+});
+
+test("派遣列表带搜索框（与主智能体切换器共用面板）：输入查询词即时过滤；每次打开从空查询开始", () => {
+	const onAgentMention = mock();
+	render(<Harness onAgentMention={onAgentMention} />);
+	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
+	const picker = screen.getByTestId("delegate-agent-picker");
+	const search = within(picker).getByTestId("delegate-agent-search");
+	expect(search).toBeTruthy();
+	// 打开即为空查询：内置候选全部可见
+	expect(within(picker).getByTestId("delegate-agent-item-通用子智能体")).toBeTruthy();
+	expect(within(picker).getByTestId("delegate-agent-item-探索子智能体")).toBeTruthy();
+	// 输入查询词 → 即时过滤
+	fireEvent.change(search, { target: { value: "通用" } });
+	expect(within(picker).getByTestId("delegate-agent-item-通用子智能体")).toBeTruthy();
+	expect(within(picker).queryByTestId("delegate-agent-item-探索子智能体")).toBeNull();
+	// 无匹配 → 空态提示，不崩
+	fireEvent.change(search, { target: { value: "不存在的智能体" } });
+	expect(within(picker).queryByTestId("delegate-agent-item-通用子智能体")).toBeNull();
+	expect(picker.textContent).toContain("无智能体");
+	// 关闭再打开 → 查询清空
+	fireEvent.keyDown(document, { key: "Escape" });
+	expect(screen.queryByTestId("delegate-agent-picker")).toBeNull();
+	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
+	expect((screen.getByTestId("delegate-agent-search") as HTMLInputElement).value).toBe("");
+	// 选中 → onAgentMention
+	fireEvent.click(within(screen.getByTestId("delegate-agent-picker")).getByTestId("delegate-agent-item-通用子智能体"));
+	expect(onAgentMention).toHaveBeenCalledWith("general-purpose");
 });
 
 test("附件存在时输入 @ 不弹选择器（附件算内容）", () => {
