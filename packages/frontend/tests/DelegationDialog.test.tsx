@@ -19,6 +19,11 @@ mock.module("../src/fs-client", () => ({
 	getHome: mock(async () => "/home"),
 	getRoots: mock(async () => []),
 	listDir: mock(async () => ({ entries: [] })),
+	// FilePill 模块依赖（DelegationDialog 经它解析附件绝对路径）：保持导入链完整
+	statFilesBatched: mock(async () => ({ results: [] })),
+	// 缩略图上传 URL（与真实实现同口径，供断言 src）
+	pathToUploadUrl: (p: string, v?: number) =>
+		"/file?path=" + encodeURIComponent(p) + (v ? "&v=" + v : ""),
 }));
 
 import { DelegationDialog } from "../src/components/delegation/DelegationDialog";
@@ -259,4 +264,85 @@ test("拖入图片到任务编辑区 → 附件 chip 出现，确认时 attachme
 		name: "pic.png",
 		path: "/uploads/pic.png",
 	});
+});
+
+test("图片附件 chip 显示缩略图（/file 上传 URL），文件附件仍显示名称", () => {
+	const draft = {
+		id: "d1",
+		agent: "Explore",
+		agentLabel: "探索者",
+		task: "",
+		model: null,
+		thinking: null,
+		attachRounds: 0,
+		attachments: [
+			{ kind: "image" as const, name: "pic.png", path: "/uploads/pic.png", size: 1 },
+			{ kind: "file" as const, name: "a.txt", path: "/uploads/a.txt", size: 10 },
+		],
+	};
+	renderDialog({ draft });
+	// 图片 chip：渲染 img 且 src 为上传 URL（同主输入框托盘，非占位图标）
+	const thumb = screen.getByTestId("attachment-thumb") as HTMLImageElement;
+	expect(thumb.getAttribute("src")).toBe("/file?path=%2Fuploads%2Fpic.png");
+	// 文件 chip 仍显示名称
+	expect(screen.getByText("a.txt")).toBeTruthy();
+});
+
+test("回形针按钮位于任务框右下角，textarea 底部留内边距避免文字被遮", () => {
+	renderDialog();
+	const box = screen.getByTestId("delegation-task-box");
+	// 任务框容器提供绝对定位上下文
+	expect(box.className).toContain("relative");
+	const btn = screen.getByTestId("delegation-attach-btn");
+	expect(btn.className).toContain("bottom-2");
+	expect(btn.className).toContain("right-2");
+	expect(btn.className).not.toContain("top-");
+	// textarea 底部内边距
+	const input = screen.getByTestId("delegation-task-input");
+	expect(input.className).toContain("pb-");
+});
+
+test("$ / # 菜单按剩余空间决定方向：任务框靠视口顶部向下弹，靠下/下方空间小则向上或压缩 max-h", () => {
+	renderDialog();
+	const box = screen.getByTestId("delegation-task-box") as HTMLElement;
+	const menu = () => screen.getByTestId("quick-invoke-menu") as HTMLElement;
+	// happy-dom 无布局：手动 mock 任务框矩形与视口高度
+	const prevInnerHeight = window.innerHeight;
+	Object.defineProperty(window, "innerHeight", {
+		value: 768,
+		configurable: true,
+		writable: true,
+	});
+	try {
+		// 场景 1：靠近视口顶部（上方空间 60 < 240）→ 向下弹
+		box.getBoundingClientRect = () =>
+			({ top: 60, bottom: 200, left: 20, right: 540, width: 520, height: 140 }) as DOMRect;
+		typeTask("$");
+		expect(menu().className).toContain("top-full");
+		expect(menu().className).not.toContain("bottom-full");
+		// max-h 取 min(320, 下方可用)：768 − 200 = 568 → 320px
+		expect(menu().style.maxHeight).toBe("320px");
+		// 场景 2：靠近视口底部（下方空间 68 < 240）→ 向上弹
+		box.getBoundingClientRect = () =>
+			({ top: 650, bottom: 720, left: 20, right: 540, width: 520, height: 70 }) as DOMRect;
+		typeTask("$x"); // query 变化触发重量
+		expect(menu().className).toContain("bottom-full");
+		expect(menu().className).not.toContain("top-full");
+		// 上方可用 650 − 8 = 642 → min(320, 642) = 320px
+		expect(menu().style.maxHeight).toBe("320px");
+		// 场景 3：向下弹但下方空间更小 → max-h 被压到可用空间且仍可滚动
+		box.getBoundingClientRect = () =>
+			({ top: 60, bottom: 730, left: 20, right: 540, width: 520, height: 670 }) as DOMRect;
+		typeTask("$xy");
+		expect(menu().className).toContain("top-full");
+		expect(menu().className).toContain("overflow-y-auto");
+		// 768 − 730 = 38 → 38 − 8 = 30px
+		expect(menu().style.maxHeight).toBe("30px");
+	} finally {
+		Object.defineProperty(window, "innerHeight", {
+			value: prevInnerHeight,
+			configurable: true,
+			writable: true,
+		});
+	}
 });

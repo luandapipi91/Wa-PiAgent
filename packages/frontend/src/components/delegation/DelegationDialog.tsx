@@ -4,14 +4,14 @@
  * 布局（紧凑单列 560px）：标题「委派给 · {name}」（头像）→ 模型/思考选择器
  * （DelegateSelector，默认跟随会话委派设置链）→ 任务编辑区（ComposerTextarea，
  * chip 渲染与聊天一致；只开 $技能 / #文件 触发——detectTrigger 结果为 agent 时忽略，
- * 委派对象已在标题锁定，不弹智能体选择器；右上角回形针 + 拖入/粘贴文件经
+ * 委派对象已在标题锁定，不弹智能体选择器；右下角回形针 + 拖入/粘贴文件经
  * useAttachmentInput 上传）→ 附带会话记录行（开关 + 步进器 1–10 默认 3 +
  * token 估算 + 只读预览）→ 底部 [取消][确认插入卡片]。
  *
  * 确认时 task 保持 chip token 原文形态（$[x] / #[y]），展开（expandTokens）
  * 发生在发送链路；附件 Draft 原样透传（与 AttachmentRef 同构）。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent, ReactElement } from "react";
 import type {
 	AttachmentDraft,
@@ -34,6 +34,9 @@ import { Icon } from "../ui/Icon";
 import { FilePicker } from "../ui/FilePicker";
 import { useAttachmentInput } from "../ui/use-attachment-input";
 import { imageOrdinals } from "../ui/attachment-labels";
+import { resolveAbsolutePath } from "../blocks/FilePill";
+import { pathToUploadUrl } from "../../fs-client";
+import { useImageRevisionStore } from "../../store/image-revision";
 import { detectTrigger, filterItems } from "../../quick-invoke/trigger";
 import { textToHtml, expandTokens } from "../../quick-invoke/tokens";
 import {
@@ -99,6 +102,8 @@ export function DelegationDialog(props: {
 		() => imageOrdinals(attachments),
 		[attachments],
 	);
+	// 标注保存后 revision 变化 → 缩略图换 URL 避开浏览器缓存（同主输入框托盘口径）
+	const imageRevisions = useImageRevisionStore((s) => s.revisions);
 
 	const allSkills = useSkillsStore((s) => s.allSkills);
 	const currentProjectId = useProjectsStore((s) => s.currentProjectId);
@@ -175,6 +180,31 @@ export function DelegationDialog(props: {
 	const menuItems =
 		triggerType === "file" ? fileResults : triggerType === "skill" ? skillItems : [];
 	const menuOpen = triggerType !== null && !dismissed;
+
+	// === $ / # 菜单方向定位：量任务框矩形，按剩余空间决定向上/向下弹 ===
+	// 弹窗靠近屏幕上方时固定 bottom-full 会被视口裁掉，故同主输入框显式菜单一样量位：
+	// 上方空间不足以容纳菜单（MENU_NEEDED_HEIGHT）则向下弹，max-h 取 min(320, 可用空间)
+	// 且仍可滚动。技能与 # 两类菜单共用此定位。happy-dom 无布局（rect 全 0）→ 向上空间
+	// 不足走向下分支，测试通过 mock getBoundingClientRect 驱动两个方向。
+	const taskBoxRef = useRef<HTMLDivElement | null>(null);
+	const MENU_NEEDED_HEIGHT = 240;
+	const MENU_MAX_HEIGHT = 320;
+	const [menuPlacement, setMenuPlacement] = useState<"up" | "down">("up");
+	const [menuMaxHeight, setMenuMaxHeight] = useState(MENU_MAX_HEIGHT);
+	useLayoutEffect(() => {
+		if (!menuOpen) return;
+		const box = taskBoxRef.current;
+		if (!box) return;
+		const rect = box.getBoundingClientRect();
+		const spaceAbove = rect.top;
+		const spaceBelow = window.innerHeight - rect.bottom;
+		const openDownward = spaceAbove < MENU_NEEDED_HEIGHT;
+		setMenuPlacement(openDownward ? "down" : "up");
+		setMenuMaxHeight(
+			Math.min(MENU_MAX_HEIGHT, (openDownward ? spaceBelow : spaceAbove) - 8),
+		);
+		// 菜单持续打开时任务框位置不变；query 变化仅为测试重量入口，不影响结果
+	}, [menuOpen, triggerType, trigger?.query]);
 
 	// 高亮索引重置（触发类型/查询/候选变化时）
 	useEffect(() => {
@@ -319,8 +349,9 @@ export function DelegationDialog(props: {
 					/>
 				</div>
 
-				{/* 任务编辑区：右上角回形针；拖入文件在此容器上传 */}
+				{/* 任务编辑区：右下角回形针；拖入文件在此容器上传 */}
 				<div
+					ref={taskBoxRef}
 					className="relative rounded-xl border border-hairline bg-surface focus-within:border-accent transition-colors"
 					data-testid="delegation-task-box"
 					onDragOver={(e) => e.preventDefault()}
@@ -332,7 +363,7 @@ export function DelegationDialog(props: {
 						onClick={() => void att.handlePickFiles()}
 						disabled={att.pendingUploads > 0}
 						title={t("composer.addAttachment")}
-						className="absolute right-2 top-2 z-10 inline-flex items-center justify-center text-secondary hover:text-primary cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+						className="absolute right-2 bottom-2 z-10 inline-flex items-center justify-center text-secondary hover:text-primary cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
 					>
 						<Icon name="paperclip" size={16} />
 					</button>
@@ -344,7 +375,7 @@ export function DelegationDialog(props: {
 						onPaste={handlePaste}
 						placeholder={t("delegation.dialog.taskPlaceholder")}
 						testId="delegation-task-input"
-						className="rounded-xl min-h-[96px]"
+						className="rounded-xl min-h-[96px] pb-8"
 					/>
 					{att.pendingUploads > 0 && (
 						<div
@@ -362,9 +393,11 @@ export function DelegationDialog(props: {
 							{att.uploadError}
 						</div>
 					)}
-					{/* $ / # 候选菜单：弹在任务编辑区上方。弹窗窄容器（560px 卡片 − p-5 内边距）：
-					    菜单覆写为与任务框等宽（默认 w-[560px] 会比任务框两侧各溢出 20px 贴弹窗边），
-					    描述最多两行换行（默认单行 truncate 会把长描述截成 …） */}
+					{/* $ / # 候选菜单：方向由 useLayoutEffect 按任务框剩余空间决定（上方空间不足
+					    240px 向下弹，否则向上）。弹窗窄容器（560px 卡片 − p-5 内边距）：菜单覆写为
+					    与任务框等宽（默认 w-[560px] 会比任务框两侧各溢出 20px 贴弹窗边），描述最多
+					    两行换行（默认单行 truncate 会把长描述截成 …）；max-h 由 positionStyle 按可用
+					    空间压缩，超出仍可滚动 */}
 					{menuOpen && (
 						<QuickInvokeMenu
 							type={triggerType!}
@@ -378,7 +411,12 @@ export function DelegationDialog(props: {
 									: t("composer.emptySkill")
 							}
 							wrapDescription
-							positionClassName="absolute bottom-full left-0 mb-2 w-full max-w-full max-h-[320px] overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl z-50 p-1.5"
+							positionStyle={{ maxHeight: menuMaxHeight }}
+							positionClassName={
+								menuPlacement === "down"
+									? "absolute top-full left-0 mt-2 w-full max-w-full overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl z-50 p-1.5"
+									: "absolute bottom-full left-0 mb-2 w-full max-w-full overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl z-50 p-1.5"
+							}
 						/>
 					)}
 				</div>
@@ -394,6 +432,16 @@ export function DelegationDialog(props: {
 								key={i}
 								attachment={a}
 								imageOrdinal={imageOrdinalList[i]}
+								// 图片附件传缩略图（与主输入框托盘同款：绝对路径 → /file 上传 URL，
+								// 带 revision 参数避免标注后破图）；其余类型保持名称/图标
+								thumbnailSrc={
+									a.kind === "image" && a.path
+										? pathToUploadUrl(
+												resolveAbsolutePath(a.path, props.sessionId),
+												imageRevisions[resolveAbsolutePath(a.path, props.sessionId)] ?? 0,
+											)
+										: undefined
+								}
 								onRemove={() => att.removeAttachment(i)}
 							/>
 						))}
