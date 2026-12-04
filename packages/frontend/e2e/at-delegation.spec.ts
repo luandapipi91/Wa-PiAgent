@@ -363,6 +363,8 @@ test.describe.serial("@ 智能体直达委派", () => {
 		);
 		await textbox.fill("已有内容 @");
 		await expect(page.getByTestId("delegate-blocked-hint")).toBeVisible();
+		// 文案是引导点「派遣」按钮的新 delegateBlockedHint（旧文案让人清空输入框，已废弃）
+		await expect(page.getByTestId("delegate-blocked-hint")).toContainText("派遣");
 		await expect(page.getByTestId("quick-invoke-menu")).toHaveCount(0);
 
 		// @ 被删掉（补上后续文字不再以 @ 结尾）后提示消失
