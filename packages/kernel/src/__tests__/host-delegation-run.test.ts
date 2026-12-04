@@ -265,6 +265,38 @@ test("任务带 attachRounds=1：spawn 收到的 promptText 以 <父会话摘录
 	expect(promptText).toContain("【助手】好的，我看过了");
 });
 
+test("任务带 attachRounds=1：摘录与前端复制按钮同口径——不含「调用 …」工具统计行、含轮末最终回复", async () => {
+	const { session, am, handle } = await setup();
+	// 种历史：一轮里两条 assistant（过程说明 + 工具调用 → 工具结果 → 最终回复），复现 2026-12-04 的实际会话形态
+	handle.messages = [
+		{ role: "user", content: "继续" },
+		{
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "内部思考" },
+				{ type: "text", text: "先看现场" },
+				{ type: "toolCall", id: "c1", name: "bash", arguments: {} },
+			],
+		},
+		{ role: "toolResult", toolCallId: "c1", toolName: "bash", content: [{ type: "text", text: "巨大输出".repeat(500) }], isError: false },
+		{ role: "assistant", content: [{ type: "text", text: "## 实现已完成\n验收证据齐全" }] },
+	];
+	behaviorFor = async () => ({ text: "ok", isError: false });
+	await am.prompt(session.id, "已委派：Explore", {
+		model: MODEL,
+		delegationId: "host_excerpt_same_as_copy",
+		delegations: [{ ...spec("Explore", "探查登录问题"), attachRounds: 1 }],
+	});
+	expect(runnerCalls).toHaveLength(1);
+	const promptText = runnerCalls[0]!.task;
+	const excerpt = promptText.slice(0, promptText.indexOf("</父会话摘录>"));
+	expect(excerpt).toContain("【用户】继续");
+	expect(excerpt).toContain("【助手】先看现场\n\n## 实现已完成\n验收证据齐全");
+	expect(excerpt).not.toContain("调用 bash");
+	expect(excerpt).not.toContain("内部思考");
+	expect(excerpt).not.toContain("巨大输出");
+});
+
 test("任务带 image 附件：spawn 收到 extra.images 长度为 1（经 buildPromptContent）", async () => {
 	const { session, am } = await setup();
 	// 真实小图：readImageContent 按扩展名识别 mime 后内联 base64
