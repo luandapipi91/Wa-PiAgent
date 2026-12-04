@@ -25,6 +25,7 @@ import { BackgroundTasksPanel } from "./BackgroundTasksPanel";
 import { STATUS_COLORS } from "../theme/colors";
 import { AnsiText } from "./ui/AnsiText";
 import { expandedTextToHtml, ensureChipStyles } from "../quick-invoke/tokens";
+import { attachmentThumbSrc } from "./blocks/FilePill";
 import { useSkillsStore } from "../store/skills";
 import { useCommandsStore } from "../store/commands";
 import { KERNEL_INTERCEPTED_COMMANDS } from "@wa-pi/shared";
@@ -617,6 +618,8 @@ export const SessionView = memo(function SessionView({
 														knownSkills,
 														knownCommands,
 														hideTrigger: true,
+														// 图片附件缩略图，与聊天气泡同款
+														thumbnailSrc: (p: string) => attachmentThumbSrc(p, sessionId),
 													}),
 												}}
 											/>
@@ -647,6 +650,8 @@ export const SessionView = memo(function SessionView({
 																knownSkills,
 																knownCommands,
 																hideTrigger: true,
+																// 图片附件缩略图，与聊天气泡同款
+																thumbnailSrc: (p: string) => attachmentThumbSrc(p, sessionId),
 															}),
 														}}
 													/>
