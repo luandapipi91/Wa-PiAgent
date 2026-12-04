@@ -51,6 +51,8 @@ export interface McpServerConfig {
   headers?: Record<string, string>;
   /** 超时（秒），必须是正数 */
   timeout?: number;
+  /** 协议版本：auto（缺省，先握手被拒再无状态）或 2026-07-28（跳过握手） */
+  protocol?: "auto" | "2026-07-28";
   /** 是否启用；缺省为启用 */
   enabled?: boolean;
   /** 该服务器所有工具的默认暴露方式 */
@@ -99,6 +101,13 @@ export function validateMcpServer(input: McpServerConfig): McpFieldError[] {
     (!Number.isFinite(input.timeout) || input.timeout <= 0)
   ) {
     errors.push({ field: "timeout", message: "必须是正数（秒）" });
+  }
+  if (
+    input.protocol !== undefined &&
+    input.protocol !== "auto" &&
+    input.protocol !== "2026-07-28"
+  ) {
+    errors.push({ field: "protocol", message: "protocol 只能是 auto 或 2026-07-28" });
   }
   return errors;
 }

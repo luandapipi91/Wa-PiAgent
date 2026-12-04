@@ -677,6 +677,11 @@ const en = {
 		toolExposureRemoveTitle: "Remove this override",
 		timeoutLabel: "Timeout (seconds)",
 		timeoutPlaceholder: "30",
+		protocolLabel: "Protocol",
+		protocolAuto: "Auto (initialize first, stateless if rejected)",
+		protocolStateless: "Stateless 2026-07-28 (skip handshake)",
+		protocolHint:
+			"Only change this when the server rejects initialize or speaks the stateless revision only",
 		enabledLabel: "Enable this server",
 		cancel: "Cancel",
 		save: "Save",

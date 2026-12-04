@@ -355,6 +355,27 @@ test("timeout 清空后不写该字段（不是写 0）", () => {
   expect(saved.timeout).toBeUndefined();
 });
 
+// ===== 字段：协议版本 protocol（无状态协议 2026-07-28） =====
+
+test("选择无状态协议后提交，onSave 收到 protocol=2026-07-28", () => {
+  const onSave = mock();
+  render(<McpForm onSave={onSave} onCancel={mock()} />);
+  fireEvent.change(screen.getByTestId("mcp-form-name"), { target: { value: "srv" } });
+  fireEvent.change(screen.getByTestId("mcp-form-command"), { target: { value: "npx" } });
+  fireEvent.change(screen.getByTestId("mcp-form-protocol"), { target: { value: "2026-07-28" } });
+  fireEvent.click(screen.getByTestId("mcp-form-save"));
+  expect((onSave.mock.calls[0][0] as McpServerConfig).protocol).toBe("2026-07-28");
+});
+
+test("协议选「自动」时 config 不含 protocol 键（auto 等价于缺席）", () => {
+  const onSave = mock();
+  render(<McpForm onSave={onSave} onCancel={mock()} />);
+  fireEvent.change(screen.getByTestId("mcp-form-name"), { target: { value: "srv" } });
+  fireEvent.change(screen.getByTestId("mcp-form-command"), { target: { value: "npx" } });
+  fireEvent.click(screen.getByTestId("mcp-form-save"));
+  expect(onSave.mock.calls[0][0]).not.toHaveProperty("protocol");
+});
+
 // ===== 字段级校验错误绑定 =====
 
 // 注：传输类型是二选一开关（stdio→command，HTTP→url），表单不可能同时带上 command 与 url，

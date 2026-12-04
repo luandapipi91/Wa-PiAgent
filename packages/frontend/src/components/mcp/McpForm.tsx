@@ -135,6 +135,10 @@ export function McpForm({ initial, onSave, onCancel }: Props) {
   const [timeoutText, setTimeoutText] = useState(
     initial?.timeout?.toString() ?? "",
   );
+  // 协议版本：auto（缺省，先握手被拒再无状态）或 2026-07-28（跳过握手）；auto 等价于字段缺席
+  const [protocol, setProtocol] = useState<"auto" | "2026-07-28">(
+    initial?.protocol ?? "auto",
+  );
   const [enabled, setEnabled] = useState(initial?.enabled !== false);
   const [exposure, setExposure] = useState<McpExposure>(
     initial?.exposure ?? DEFAULT_MCP_EXPOSURE,
@@ -158,6 +162,7 @@ export function McpForm({ initial, onSave, onCancel }: Props) {
     setAuth(initial.headers?.Authorization ?? "");
     setHeaderPairs(pairsFrom(omitAuthorization(initial.headers)));
     setTimeoutText(initial.timeout?.toString() ?? "");
+    setProtocol(initial?.protocol ?? "auto");
     setEnabled(initial.enabled !== false);
     setExposure(initial.exposure ?? DEFAULT_MCP_EXPOSURE);
     setToolExposureRows(rowsFrom(initial.toolExposure));
@@ -198,6 +203,8 @@ export function McpForm({ initial, onSave, onCancel }: Props) {
     if (timeoutValue) config.timeout = Number(timeoutValue);
     // enabled / exposure 是常设字段（表单总有一个值）；toolExposure 为空则缺席 → 盘上该键被删除
     config.enabled = enabled;
+    // 协议选「自动」时不写 protocol 键（auto 等价于缺席，盘上旧值随之被清除）
+    if (protocol !== "auto") config.protocol = protocol;
     config.exposure = exposure;
     config.toolExposure = rowsToRecord(toolExposureRows);
     return config;
@@ -469,6 +476,27 @@ export function McpForm({ initial, onSave, onCancel }: Props) {
           data-testid="mcp-form-timeout"
         />
         <FieldError message={errorOf("timeout")} field="timeout" />
+      </Field>
+
+      {/* 协议版本（无状态协议 2026-07-28） */}
+      <Field label={t("mcpForm.protocolLabel")}>
+        <select
+          className={INPUT_CLASS}
+          style={INPUT_STYLE}
+          value={protocol}
+          onChange={(e) => setProtocol(e.target.value as "auto" | "2026-07-28")}
+          data-testid="mcp-form-protocol"
+        >
+          <option value="auto">{t("mcpForm.protocolAuto")}</option>
+          <option value="2026-07-28">{t("mcpForm.protocolStateless")}</option>
+        </select>
+        <p
+          className="text-[calc(10.5px*var(--font-scale))] text-tertiary mt-1"
+          data-testid="mcp-form-protocol-hint"
+        >
+          {t("mcpForm.protocolHint")}
+        </p>
+        <FieldError message={errorOf("protocol")} field="protocol" />
       </Field>
 
       {/* 启用 */}

@@ -52,6 +52,7 @@ const KNOWN_SERVER_KEYS: Record<KnownServerKey, true> = {
   url: true,
   headers: true,
   timeout: true,
+  protocol: true,
   enabled: true,
   exposure: true,
   toolExposure: true,
