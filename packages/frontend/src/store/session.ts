@@ -12,6 +12,7 @@ import type {
 	DelegationSpec,
 } from "@wa-pi/shared";
 import type { DelegationDraft } from "./composer-prefs";
+import { toDelegationSpec } from "./composer-prefs";
 import { useProjectsStore } from "./projects";
 import { useBrowserStore } from "./browser";
 import { useDiagnosticsStore, extensionNameFromPath } from "./diagnostics";
@@ -30,6 +31,35 @@ import type { ToolCallView } from "../components/blocks/ToolCallNested";
 
 /** 媒体预览打开序号（模块级自增）：同目录画廊据此判断“是否本次打开需重新拉目录” */
 let mediaOpenSeq = 0;
+
+/**
+ * 委派批次乐观卡片行（role=custom）构造：optimisticSend 的 host 分支与
+ * handleSubagentProgress 的合成路径共用。行形状与 kernel 落盘的
+ * HostDelegationCustomMessage 同构：subagents=[] 且未中断即「执行中」态
+ * （HostDelegationCard 以此判定 isStreaming）。drafts 经 toDelegationSpec 转换
+ * （chip token 在此展开，与发送链路同一构造）。不追加 user 行——用户消息行的
+ * 处理由调用方各自负责（合成路径只补卡片行）。
+ */
+function appendOptimisticHostRow(
+	sessionId: string,
+	delegationId: string,
+	drafts: readonly DelegationDraft[],
+): SessionMessage {
+	const message: import("@wa-pi/shared").HostDelegationCustomMessage = {
+		role: "custom",
+		customType: HOST_DELEGATION_CUSTOM_TYPE,
+		content: "",
+		display: true,
+		timestamp: Date.now(),
+		details: {
+			toolCallId: delegationId,
+			delegations: drafts.map(toDelegationSpec),
+			subagents: [],
+			interrupted: false,
+		},
+	};
+	return { message, sessionId };
+}
 
 interface SessionState {
 	// 已定稿消息：渲染主列表来源
@@ -903,24 +933,12 @@ export const useSessionStore = create<SessionState>((set) => {
 				const nextMessages = host
 					? ([
 						...appended,
-						{
-							message: {
-								role: "custom",
-								customType: HOST_DELEGATION_CUSTOM_TYPE,
-								content: "",
-								display: true,
-								timestamp: ts,
-								details: {
-									toolCallId: host.delegationId,
-									delegations: host.delegations,
-									subagents: [],
-									interrupted: false,
-								},
-							},
-							sessionId,
-						},
+						// host 存在（@ 智能体直达委派）：user 行后追加委派卡片行（role=custom），
+						// 与 kernel 真实落盘的 HostDelegationCustomMessage 同构，校验失败时可整行回滚
+						// （行构造抽 appendOptimisticHostRow 共用，见函数注释）
+						appendOptimisticHostRow(sessionId, host.delegationId, host.drafts),
 					] as SessionMessage[])
-				: appended;
+					: appended;
 				return {
 					// 立即追加用户消息（agentName 留空：用户消息不属于具体 agent）
 					messagesBySession: isKernelHandled
@@ -1081,7 +1099,40 @@ export const useSessionStore = create<SessionState>((set) => {
 		handleSubagentProgress: (sessionId, toolCallId, progress) => {
 			set((s) => {
 				const prev = s.progressByToolCall[toolCallId] ?? {};
+				// 新会话页路径没有乐观卡片行（只写了回滚凭据），且首拉历史时委派 custom 行
+				// 尚未落盘（主智能体启动才写入）→ 执行期间列表里看不到卡片。
+				// 收到进度事件时若列表无该批次卡片行且有凭据，则用凭据 drafts 合成一张
+				// 「执行中」乐观卡片行；已有行（乐观/权威）或无凭据（刷新后）则不动。
+				const drafts = s.hostEchoBySession[sessionId]?.[toolCallId];
+				let messagesBySession = s.messagesBySession;
+				if (drafts) {
+					const list = s.messagesBySession[sessionId] ?? [];
+					const hasRow = list.some((sm) => {
+						const m = sm.message as
+							| {
+									role?: string;
+									customType?: string;
+									details?: { toolCallId?: string };
+							  }
+							| undefined;
+						return (
+							m?.role === "custom" &&
+							m.customType === HOST_DELEGATION_CUSTOM_TYPE &&
+							m.details?.toolCallId === toolCallId
+						);
+					});
+					if (!hasRow) {
+						messagesBySession = {
+							...s.messagesBySession,
+							[sessionId]: [
+								...list,
+								appendOptimisticHostRow(sessionId, toolCallId, drafts),
+							],
+						};
+					}
+				}
 				return {
+					messagesBySession,
 					progressByToolCall: {
 						...s.progressByToolCall,
 						[toolCallId]: {

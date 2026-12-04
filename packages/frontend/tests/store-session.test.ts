@@ -4,8 +4,17 @@ import { test, expect, beforeEach, mock } from "bun:test";
 import { useSessionStore } from "../src/store/session";
 import { useProjectsStore } from "../src/store/projects";
 import { useExtDialogStore } from "../src/store/ext-dialog";
-import type { AttachmentRef, SDKEventEnvelope } from "@wa-pi/shared";
+import type {
+	AttachmentRef,
+	SDKEventEnvelope,
+	SessionMessage,
+	SubagentProgressEvent,
+} from "@wa-pi/shared";
 import { HOST_DELEGATION_CUSTOM_TYPE } from "@wa-pi/shared";
+import {
+	toDelegationSpec,
+	type DelegationDraft,
+} from "../src/store/composer-prefs";
 
 // message_update 已接 rAF 合帧（batcher）：断言前需等帧末提交
 const flushFrames = () =>
@@ -558,6 +567,94 @@ test("agent_settled：无乐观 host 行且无凭据 → 不重拉历史（getCa
 		.handleSDKEvent("s1", envelope({ type: "agent_settled" }));
 	await new Promise((r) => setTimeout(r, 0));
 	expect(getCalls).toBe(0);
+});
+
+// ── subagent:progress × 委派卡片合成：新会话页路径无乐观行（只写了回滚凭据），
+// 进度事件到达时若列表无该批次卡片行则用凭据 drafts 合成「执行中」乐观行 ──
+
+const synthDraft: DelegationDraft = {
+	id: "d1",
+	agent: "Explore",
+	agentLabel: "探索子智能体",
+	task: "只回复 DIRECT-OK",
+	model: null,
+	thinking: null,
+	attachRounds: 0,
+	attachments: [],
+};
+
+const synthProgress: SubagentProgressEvent = {
+	agent: "Explore",
+	status: "running",
+	output: "",
+	tools: [],
+	elapsedMs: 100,
+};
+
+test("subagent:progress：有回滚凭据无卡片行 → 合成执行中乐观卡片行", () => {
+	useSessionStore.setState({
+		messagesBySession: { s1: [] },
+		hostEchoBySession: { s1: { host_a: [synthDraft] } },
+	});
+	useSessionStore
+		.getState()
+		.handleSubagentProgress("s1", "host_a", synthProgress);
+	const list = useSessionStore.getState().messagesBySession["s1"]!;
+	// 只合成 custom 卡片行，不追加 user 行
+	expect(list).toHaveLength(1);
+	const row = list[0]!.message as any;
+	expect(row.role).toBe("custom");
+	expect(row.customType).toBe(HOST_DELEGATION_CUSTOM_TYPE);
+	expect(row.content).toBe("");
+	expect(row.display).toBe(true);
+	expect(row.details.toolCallId).toBe("host_a");
+	// drafts 经 toDelegationSpec 转换（与乐观发送路径同一构造）
+	expect(row.details.delegations).toEqual([toDelegationSpec(synthDraft)]);
+	expect(row.details.subagents).toEqual([]);
+	expect(row.details.interrupted).toBe(false);
+	expect(list[0]!.sessionId).toBe("s1");
+	// 进度照常记录（卡片「执行中」状态行依赖它）
+	expect(useSessionStore.getState().progressByToolCall["host_a"]).toBeDefined();
+	useSessionStore.setState({ hostEchoBySession: {} });
+});
+
+test("subagent:progress：已有该批次卡片行 → 不重复插入", () => {
+	const existing: SessionMessage = {
+		message: {
+			role: "custom",
+			customType: HOST_DELEGATION_CUSTOM_TYPE,
+			content: "",
+			display: true,
+			timestamp: 100,
+			details: {
+				toolCallId: "host_a",
+				delegations: [],
+				subagents: [],
+				interrupted: false,
+			},
+		},
+		sessionId: "s1",
+	};
+	useSessionStore.setState({
+		messagesBySession: { s1: [existing] },
+		hostEchoBySession: { s1: { host_a: [synthDraft] } },
+	});
+	useSessionStore
+		.getState()
+		.handleSubagentProgress("s1", "host_a", synthProgress);
+	const list = useSessionStore.getState().messagesBySession["s1"]!;
+	expect(list).toHaveLength(1);
+	expect(list[0]).toBe(existing);
+	useSessionStore.setState({ hostEchoBySession: {} });
+});
+
+test("subagent:progress：无回滚凭据 → 不合成卡片行（进度照常记录）", () => {
+	useSessionStore.setState({ messagesBySession: { s1: [] } });
+	useSessionStore
+		.getState()
+		.handleSubagentProgress("s1", "host_x", synthProgress);
+	expect(useSessionStore.getState().messagesBySession["s1"]).toHaveLength(0);
+	expect(useSessionStore.getState().progressByToolCall["host_x"]).toBeDefined();
 });
 
 // ── turn_start / turn_end：显式忽略（消息流已由 message_* 驱动）──
