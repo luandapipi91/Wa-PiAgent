@@ -88,7 +88,9 @@ test("updateProject 改名", async () => {
 
 test("createSession 生成 piSessionFile 路径", async () => {
 	const tmpFile = `/tmp/wa-pi-test-${Date.now()}.json`;
-	const store = new ProjectStore(tmpFile);
+	// 默认 sessionsDir 解析器会读真实 settings.json（开发机可能配置了自定义目录），
+	// 这里显式注入默认目录，断言才不受本机设置影响
+	const store = new ProjectStore(tmpFile, async () => `${WA_PI_DIR}/sessions`);
 	const project = await store.createProject({ name: "测试项目", cwd: "/tmp" });
 	const session = await store.createSession({
 		projectId: project.id,
@@ -99,6 +101,32 @@ test("createSession 生成 piSessionFile 路径", async () => {
 		`${WA_PI_DIR}/sessions/${session.id}.jsonl`,
 	);
 	rmSync(tmpFile, { force: true });
+});
+
+test("createSession：注入自定义 sessionsDir 后新会话落该目录；设置改变后已有会话路径不变", async () => {
+	const f = tempFile();
+	let dir = "/custom/sess";
+	const store = new ProjectStore(f, async () => dir);
+	const project = await store.createProject({ name: "P", cwd: "/p" });
+	const a = await store.createSession({
+		projectId: project.id,
+		primaryAgent: "dev",
+		title: "会话A",
+	});
+	expect(a.piSessionFile).toBe(`/custom/sess/${a.id}.jsonl`);
+	// 设置改变：只影响之后新建的会话，已有记录不迁移（原地照常可用）
+	dir = "/changed/elsewhere";
+	const b = await store.createSession({
+		projectId: project.id,
+		primaryAgent: "dev",
+		title: "会话B",
+	});
+	expect(b.piSessionFile).toBe(`/changed/elsewhere/${b.id}.jsonl`);
+	const { sessions } = await store.load();
+	expect(sessions.find((x) => x.id === a.id)?.piSessionFile).toBe(
+		`/custom/sess/${a.id}.jsonl`,
+	);
+	rmSync(f, { force: true });
 });
 
 test("createProject 相同 cwd 抛错", async () => {

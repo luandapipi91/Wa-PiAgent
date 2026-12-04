@@ -1,9 +1,10 @@
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { PROJECTS_FILE, WA_PI_DIR, SYSTEM_PROJECT_ID } from "@wa-pi/shared";
+import { PROJECTS_FILE, SYSTEM_PROJECT_ID } from "@wa-pi/shared";
 import type { ProjectEntity, SessionEntity, AgentName } from "@wa-pi/shared";
 import { KernelError } from "./kernel-error";
+import { resolveSessionsDir } from "./settings-store";
 
 interface ProjectsFile {
 	projects: ProjectEntity[];
@@ -15,7 +16,12 @@ function empty(): ProjectsFile {
 }
 
 export class ProjectStore {
-	constructor(private filePath: string = PROJECTS_FILE) {}
+	/** sessionsDir 可注入：返回新建会话 .jsonl 的落盘目录；缺省读全局设置（新会话目录，
+	 *  空回退 WA_PI_DIR/sessions）。测试注入固定值以隔离开发机 settings.json。 */
+	constructor(
+		private filePath: string = PROJECTS_FILE,
+		private sessionsDir: () => Promise<string> = () => resolveSessionsDir(),
+	) {}
 
 	/**
 	 * 写互斥队列：串行化所有「读-改-写」操作。
@@ -199,7 +205,8 @@ export class ProjectStore {
 				title: input.title,
 				createdAt: now,
 				lastActivity: now,
-				piSessionFile: `${WA_PI_DIR}/sessions/${id}.jsonl`,
+				// 只在创建时推导落盘目录：设置变更只影响之后新建的会话，已有记录不迁移（原地照常可用）
+				piSessionFile: join(await this.sessionsDir(), `${id}.jsonl`),
 				...(input.placeholder ? { placeholder: true } : {}),
 				...(input.source ? { source: input.source } : {}),
 			};

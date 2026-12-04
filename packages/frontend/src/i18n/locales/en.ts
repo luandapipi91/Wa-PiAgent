@@ -1147,6 +1147,13 @@ const en = {
 				compat: "Compat",
 				off: "Off",
 			},
+			sessionDir: {
+				label: "New session directory",
+				desc:
+					"Where session files (.jsonl) for new sessions are stored, for all projects. Existing sessions stay where they are and keep working. Leave empty for the default directory.",
+				placeholder: "Empty = default directory",
+				hint: "Must be an absolute path; takes effect for new sessions immediately after saving",
+			},
 			retry: {
 				label: "Auto retry",
 				desc:

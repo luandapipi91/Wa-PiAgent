@@ -158,3 +158,14 @@ test("buildPiArgs：win32 下 --tools 清单经平台映射（注入 bashAvailab
 		if (platformDesc) Object.defineProperty(process, "platform", platformDesc);
 	}
 });
+
+test("buildPiArgs：sessionDir 追加 --session-dir 且紧跟在 --session 之后；缺省不传", () => {
+	const args = buildPiArgs({ sessionFile: "/a.jsonl", sessionDir: "/sess" });
+	expect(args).toContain("--session-dir");
+	expect(args[args.indexOf("--session-dir") + 1]).toBe("/sess");
+	// 紧跟在 --session 值之后（--session /a.jsonl --session-dir /sess）
+	expect(args.indexOf("--session-dir") - args.indexOf("--session")).toBe(2);
+	// 不传 sessionDir：不含该参数（升级前行为不变）
+	const argsWithout = buildPiArgs({ sessionFile: "/a.jsonl" });
+	expect(argsWithout).not.toContain("--session-dir");
+});

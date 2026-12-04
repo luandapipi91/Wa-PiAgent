@@ -660,6 +660,8 @@ export function resolvePiRuntime(): string {
 export interface PiLaunchSpec {
 	/** --session <path>：绑定会话文件（缺省则 pi 自建） */
 	sessionFile?: string;
+	/** --session-dir <dir>：/new、/fork、/clone 的落盘目录（自定义会话目录设置，缺省不传） */
+	sessionDir?: string;
 	/** --no-session：临时会话（子代理等一次性运行） */
 	noSession?: boolean;
 	/** --system-prompt <file>：组合好的系统提示词文件路径（resolvePromptInput 会读文件内容） */
@@ -715,6 +717,8 @@ export function mapToolsForPlatform(
 export function buildPiArgs(spec: PiLaunchSpec): string[] {
 	const args: string[] = [];
 	if (spec.sessionFile) args.push("--session", spec.sessionFile);
+	// 自定义会话目录：紧跟 --session 之后（pi 1.8.0 新建/派生会话的落盘目录；缺省不传）
+	if (spec.sessionDir) args.push("--session-dir", spec.sessionDir);
 	if (spec.noSession) args.push("--no-session");
 	if (spec.systemPromptFile) args.push("--system-prompt", spec.systemPromptFile);
 	for (const p of spec.extensionPaths ?? []) args.push("-e", p);

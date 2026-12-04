@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { WA_PI_DIR } from "@wa-pi/shared";
 import {
 	BASE_DELAY_MAX_MS,
 	BASE_DELAY_MIN_MS,
@@ -15,6 +17,9 @@ import {
 	ensureHttpIdleTimeout,
 	loadLanguage,
 	saveLanguage,
+	loadSessionDir,
+	saveSessionDir,
+	resolveSessionsDir,
 } from "../src/settings-store";
 import { errorCodeOf } from "./helpers/kernel-error-code";
 
@@ -464,4 +469,27 @@ test("pi 1.6.1：迁移后的 settings.json（无旧键、只有 notices）不�
 	expect("showCacheMissNotices" in after).toBe(false);
 	expect(after.notices).toEqual({ cacheMisses: false });
 	expect(after.language).toBe("en");
+});
+
+// ---------- 新会话目录（sessionDir：全局设置，只影响新建会话，不迁移已有会话） ----------
+
+test("loadSessionDir / saveSessionDir：缺省空串；trim 后写入；read-modify-write 保留其它字段", async () => {
+	expect(await loadSessionDir(file)).toBe("");
+	await writeFileSync(file, JSON.stringify({ httpProxy: "http://x", sessionDir: "  /tmp/sess  " }));
+	expect(await loadSessionDir(file)).toBe("/tmp/sess");
+	await saveSessionDir("", file);
+	const raw = JSON.parse(readFileSync(file, "utf8"));
+	expect(raw.sessionDir).toBe("");
+	expect(raw.httpProxy).toBe("http://x");
+});
+
+test("saveSessionDir：相对路径与 ~ 开头抛 settings.sessionDir.relative，Windows 盘符路径与尾斜杠合法", async () => {
+	await expect(saveSessionDir("sessions/x", file)).rejects.toMatchObject({ code: "settings.sessionDir.relative" });
+	await expect(saveSessionDir("~/sess", file)).rejects.toMatchObject({ code: "settings.sessionDir.relative" });
+	expect(await saveSessionDir("D:\\sessions", file)).toBe("D:\\sessions");
+	expect(await saveSessionDir("/a/b/", file)).toBe("/a/b/");
+});
+
+test("resolveSessionsDir：空设置回退 WA_PI_DIR/sessions", async () => {
+	expect(await resolveSessionsDir(file)).toBe(`${WA_PI_DIR}/sessions`);
 });
