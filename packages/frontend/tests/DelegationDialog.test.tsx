@@ -22,6 +22,7 @@ mock.module("../src/fs-client", () => ({
 }));
 
 import { DelegationDialog } from "../src/components/delegation/DelegationDialog";
+import { useSkillsStore } from "../src/store/skills";
 import type { SessionMessage, ThinkingLevel } from "@wa-pi/shared";
 
 const agent = { id: "Explore", name: "探索者", avatarColor: "#a32f27" };
@@ -207,6 +208,37 @@ test("Esc 关闭并触发 onCancel；Ctrl+Enter 触发 onConfirm（任务非空�
 	// Esc 关闭（Modal 的 window keydown）
 	fireEvent.keyDown(window, { key: "Escape" });
 	expect(onCancel).toHaveBeenCalledTimes(1);
+});
+
+test("弹窗技能菜单：宽度覆写为与任务框等宽（w-full 非 560px），描述两行换行不单行截断", () => {
+	// 注入一个长描述技能：$ 触发后菜单条目描述应带 line-clamp-2（弹窗窄容器开启 wrap）
+	useSkillsStore.setState({
+		allSkills: [
+			{
+				name: "long-desc-skill",
+				description: "一段非常长的技能描述文本用于验证换行显示不被单行截断",
+				path: "/skills/long-desc-skill",
+				source: { type: "builtin" },
+			},
+		],
+	});
+	try {
+		renderDialog();
+		typeTask("$");
+		const menu = screen.getByTestId("quick-invoke-menu");
+		// 宽度：覆写为 w-full（与任务框等宽、不超弹窗内容区），不再用默认 w-[560px]
+		expect(menu.className).toContain("w-full");
+		expect(menu.className).not.toContain("w-[560px]");
+		// 描述：两行换行（line-clamp-2），不再单行 truncate
+		const desc = screen.getByText(
+			"一段非常长的技能描述文本用于验证换行显示不被单行截断",
+		);
+		expect(desc.className).toContain("line-clamp-2");
+		expect(desc.className).not.toContain("truncate");
+	} finally {
+		// 恢复 store 初始态，避免污染同文件其他用例
+		useSkillsStore.setState(useSkillsStore.getInitialState(), true);
+	}
 });
 
 test("拖入图片到任务编辑区 → 附件 chip 出现，确认时 attachments 含该图片", async () => {

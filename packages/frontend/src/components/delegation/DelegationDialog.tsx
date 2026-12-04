@@ -362,7 +362,9 @@ export function DelegationDialog(props: {
 							{att.uploadError}
 						</div>
 					)}
-					{/* $ / # 候选菜单：弹在任务编辑区上方 */}
+					{/* $ / # 候选菜单：弹在任务编辑区上方。弹窗窄容器（560px 卡片 − p-5 内边距）：
+					    菜单覆写为与任务框等宽（默认 w-[560px] 会比任务框两侧各溢出 20px 贴弹窗边），
+					    描述最多两行换行（默认单行 truncate 会把长描述截成 …） */}
 					{menuOpen && (
 						<QuickInvokeMenu
 							type={triggerType!}
@@ -375,6 +377,8 @@ export function DelegationDialog(props: {
 									? t("composer.emptyFile")
 									: t("composer.emptySkill")
 							}
+							wrapDescription
+							positionClassName="absolute bottom-full left-0 mb-2 w-full max-w-full max-h-[320px] overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl z-50 p-1.5"
 						/>
 					)}
 				</div>

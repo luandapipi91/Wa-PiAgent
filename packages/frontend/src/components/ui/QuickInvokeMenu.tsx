@@ -28,6 +28,8 @@ interface Props {
     positionClassName?: string;
     /** 定位样式覆写：与 positionClassName 搭配使用（如锚定入口的运行时坐标 bottom/left）；不传不影响布局 */
     positionStyle?: CSSProperties;
+    /** 描述换行显示（最多两行 line-clamp-2）：弹窗等窄容器宿主开启；默认单行截断（truncate），主输入框行为不变 */
+    wrapDescription?: boolean;
 }
 
 export function QuickInvokeMenu({
@@ -39,6 +41,7 @@ export function QuickInvokeMenu({
     emptyText,
     positionClassName,
     positionStyle,
+    wrapDescription,
 }: Props) {
     const highlightedElRef = useRef<HTMLElement | null>(null);
     const { t } = useTranslation();
@@ -159,7 +162,13 @@ export function QuickInvokeMenu({
                                             {item.name}
                                         </span>
                                         {item.description && (
-                                            <span className="text-xs text-tertiary truncate">
+                                            <span
+                                                className={`text-xs text-tertiary ${
+                                                    wrapDescription
+                                                        ? "line-clamp-2"
+                                                        : "truncate"
+                                                }`}
+                                            >
                                                 {item.description}
                                             </span>
                                         )}

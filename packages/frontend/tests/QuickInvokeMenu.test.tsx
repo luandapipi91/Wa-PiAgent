@@ -95,6 +95,20 @@ test("文件夹项显示 📁 图标，文件项显示 📄 图标", () => {
   expect(screen.getByText("📁")).toBeDefined();
 });
 
+test("默认：技能描述单行截断（truncate），不换行（主输入框行为不变）", () => {
+  render(<QuickInvokeMenu type="skill" items={skillItems} highlightedIndex={0} onSelect={mock()} onHover={mock()} />);
+  const desc = screen.getByText("头脑风暴");
+  expect(desc.className).toContain("truncate");
+  expect(desc.className).not.toContain("line-clamp-2");
+});
+
+test("wrapDescription=true：技能描述 line-clamp-2 两行换行，不再单行截断", () => {
+  render(<QuickInvokeMenu type="skill" items={skillItems} highlightedIndex={0} onSelect={mock()} onHover={mock()} wrapDescription />);
+  const desc = screen.getByText("头脑风暴");
+  expect(desc.className).toContain("line-clamp-2");
+  expect(desc.className).not.toContain("truncate");
+});
+
 test("高亮项变化时自动滚动到可视区域", () => {
   const scrolledTestIds: (string | null)[] = [];
   const original = Element.prototype.scrollIntoView;
