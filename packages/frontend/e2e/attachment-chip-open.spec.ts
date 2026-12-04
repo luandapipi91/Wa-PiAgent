@@ -32,6 +32,8 @@ test.describe.serial("消息内附件 chip 点击打开", () => {
     page: import("@playwright/test").Page,
     text: string,
     filePath: string,
+    /** 发送前的钩子（如拦截缩略图请求） */
+    beforeSend?: () => Promise<void>,
   ): Promise<void> {
     await page.goto("/");
     await expect(page.getByTestId("new-session-pane")).toBeVisible({ timeout: 5000 });
@@ -49,6 +51,7 @@ test.describe.serial("消息内附件 chip 点击打开", () => {
 
     const sendBtn = page.getByTestId("composer-send");
     await expect(sendBtn).toBeEnabled({ timeout: 5000 });
+    await beforeSend?.();
     await sendBtn.click();
     await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 5000 });
   }
@@ -107,6 +110,35 @@ test.describe.serial("消息内附件 chip 点击打开", () => {
       const modal = page.getByTestId("media-preview-modal");
       await expect(modal).toBeVisible({ timeout: 10_000 });
       await expect(modal).toContainText("e2e-chip-open.png");
+    } finally {
+      if (existsSync(tmpPath)) unlinkSync(tmpPath);
+    }
+  });
+
+  test("图片附件文件缺失（缩略图 404）→ 显示默认占位，不出现破图", async ({ page }) => {
+    const tmpDir = join(process.env.HOME || "/tmp", ".wa-pi-e2e-chip-open");
+    if (!existsSync(tmpDir)) mkdirSync(tmpDir, { recursive: true });
+    const tmpPath = join(tmpDir, "e2e-chip-missing.png");
+    writeFileSync(tmpPath, Buffer.from(PNG_BASE64, "base64"));
+
+    try {
+      // 模拟文件被删：气泡里的缩略图请求全部 404（必须在发送前拦截，占位消息一发出就会请求）
+      await enterSessionWithAttachment(page, "看看这张图", tmpPath, async () => {
+        await page.route("**/file?path=*e2e-chip-missing.png*", (r) =>
+          r.fulfill({ status: 404, body: "" }),
+        );
+      });
+
+      const chip = page
+        .locator('[data-testid="session-view"] .chip-attachment')
+        .first();
+      await expect(chip).toBeVisible({ timeout: 10_000 });
+      await expect(chip).toHaveText("图片1");
+      // 缩略图换为默认占位：命中 broken 类（CSS mask 画图标），不再是浏览器破图
+      await expect(chip.locator("img.chip-attachment-thumb")).toHaveClass(
+        /chip-attachment-thumb-broken/,
+        { timeout: 10_000 },
+      );
     } finally {
       if (existsSync(tmpPath)) unlinkSync(tmpPath);
     }

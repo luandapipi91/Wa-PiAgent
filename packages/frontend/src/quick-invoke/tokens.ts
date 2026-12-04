@@ -233,6 +233,13 @@ export function ensureChipStyles() {
       display: block;
       flex-shrink: 0;
     }
+    /* 缩略图加载失败（文件被删等）：src 换成 1×1 透明像素后，用 mask 画默认图片图标，
+       颜色随主题（与输入框 AttachmentChip 的回退图标同形） */
+    .chip-attachment-thumb-broken {
+      background-color: var(--text-tertiary, #a1a1a6);
+      -webkit-mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='5' width='17' height='14' rx='2'/%3E%3Ccircle cx='9' cy='10' r='1.6'/%3E%3Cpath d='M4.5 17.5l4.5-4.5 3 3 3.5-3.5 4 4'/%3E%3C/svg%3E") center / 18px 18px no-repeat;
+      mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='5' width='17' height='14' rx='2'/%3E%3Ccircle cx='9' cy='10' r='1.6'/%3E%3Cpath d='M4.5 17.5l4.5-4.5 3 3 3.5-3.5 4 4'/%3E%3C/svg%3E") center / 18px 18px no-repeat;
+    }
     .chip-skill {
       background-color: var(--accent-soft);
       color: var(--accent);
@@ -479,9 +486,36 @@ export function parseAttachmentTailPaths(text: string): string[] {
 }
 
 /** 附件 chip 的图片缩略图来源：入参为附件路径原文，返回 <img> 可加载的 URL 则渲染为
- *  「缩略图 + 图片:文件名」，返回 undefined（或未传）则维持「附件:文件名」。 */
+ *  「缩略图 + 图片N」，返回 undefined（或未传）则维持「附件:文件名」。 */
 export interface AttachmentChipOptions {
   thumbnailSrc?: (path: string) => string | undefined;
+}
+
+/** 缩略图加载失败（文件被删等）时替换的 1×1 透明像素：浏览器不再画破图图标，
+ *  默认图标由 .chip-attachment-thumb-broken 的 CSS mask 画（随主题变色）。 */
+const TRANSPARENT_PX =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+let thumbFallbackBound = false;
+
+/** 缩略图 <img> 的 error 兜底：error 不冒泡、chip 又是 innerHTML 注入（拿不到 React onError），
+ *  故在 document 捕获阶段统一监听；命中 .chip-attachment-thumb 则换透明像素 + broken 类。
+ *  由 attachmentPathsToHtml 产出缩略图时确保绑定（幂等，只绑一次）。 */
+function ensureAttachmentThumbFallback(): void {
+  if (thumbFallbackBound || typeof document === "undefined") return;
+  thumbFallbackBound = true;
+  document.addEventListener(
+    "error",
+    (e) => {
+      const img = e.target as HTMLImageElement | null;
+      if (!(img instanceof HTMLImageElement)) return;
+      if (!img.classList.contains("chip-attachment-thumb")) return;
+      if (img.classList.contains("chip-attachment-thumb-broken")) return;
+      img.classList.add("chip-attachment-thumb-broken");
+      img.src = TRANSPARENT_PX;
+    },
+    true,
+  );
 }
 
 /** 由附件路径生成「附件:文件名」chip HTML（排队区 steering/followUp + 聊天窗用户消息同款）；
@@ -492,6 +526,7 @@ export function attachmentPathsToHtml(
   opts?: AttachmentChipOptions,
 ): string {
   let imageNo = 0;
+  if (opts?.thumbnailSrc) ensureAttachmentThumbFallback();
   return paths
     .map((p) => {
       const name = p.split(/[\\/]/).pop() || p;

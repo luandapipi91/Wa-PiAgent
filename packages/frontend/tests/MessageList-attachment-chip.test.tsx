@@ -183,3 +183,36 @@ test("非图片附件 chip 无缩略图、仍为「附件:」", () => {
 	expect(chip.querySelector("img")).toBeNull();
 	expect(chip.textContent).toBe("附件:clip.mp4");
 });
+
+// ── 缩略图加载失败（文件被删）→ 默认占位，不出破图 ──
+
+test("图片附件缩略图加载失败 → 换成 1×1 透明像素 + broken 类（图标由 CSS 画），标签不变", () => {
+	render(
+		<MessageRow
+			row={userRow("看下这个\n\nAttachments:\n[path:/tmp/uploads/shot.png]")}
+			sessionId={SID}
+		/>,
+	);
+	const img = document.querySelector(".chip-attachment img.chip-attachment-thumb") as HTMLImageElement;
+	expect(img.classList.contains("chip-attachment-thumb-broken")).toBe(false);
+	fireEvent.error(img);
+	expect(img.classList.contains("chip-attachment-thumb-broken")).toBe(true);
+	// 浏览器不再画破图图标；图标由 .chip-attachment-thumb-broken 的 CSS mask 画
+	expect(img.getAttribute("src")).toMatch(/^data:image\/gif;base64,/);
+	expect(img.closest(".chip-attachment")!.textContent).toBe("图片1");
+});
+
+test("占位后再次 error 不重复处理（无循环）", () => {
+	render(
+		<MessageRow
+			row={userRow("看下这个\n\nAttachments:\n[path:/tmp/uploads/shot.png]")}
+			sessionId={SID}
+		/>,
+	);
+	const img = document.querySelector(".chip-attachment img") as HTMLImageElement;
+	fireEvent.error(img);
+	const after = img.getAttribute("src");
+	fireEvent.error(img);
+	expect(img.getAttribute("src")).toBe(after);
+	expect(img.classList.contains("chip-attachment-thumb-broken")).toBe(true);
+});
