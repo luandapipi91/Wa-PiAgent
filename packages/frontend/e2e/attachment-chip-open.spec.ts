@@ -104,6 +104,26 @@ test.describe.serial("消息内附件 chip 点击打开", () => {
             .evaluate((el) => (el as HTMLImageElement).naturalWidth),
         )
         .toBeGreaterThan(0);
+
+      // 缩略图与正文文字竖直居中：chip 垂直中心与正文文字垂直中心相差 ≤ 3px
+      // （baseline 对齐时 32px 高的 chip 会把正文顶到底部，差 ≈10px）
+      const centerDiff = async () =>
+        await chip.evaluate((el) => {
+          const p = el.closest("p");
+          const tn = p
+            ? Array.from(p.childNodes).find(
+                (n) => n.nodeType === 3 && (n.textContent ?? "").trim(),
+              )
+            : null;
+          if (!tn) return 999;
+          const rg = document.createRange();
+          rg.selectNodeContents(tn);
+          const tb = rg.getBoundingClientRect();
+          const cb = el.getBoundingClientRect();
+          return Math.abs((cb.top + cb.bottom) / 2 - (tb.top + tb.bottom) / 2);
+        });
+      await expect.poll(centerDiff, { timeout: 10_000 }).toBeLessThanOrEqual(3);
+
       await chip.click();
 
       // 点击 → 媒体画廊（图片预览）弹窗，头部显示文件名（单媒体不渲染 i/N 计数）

@@ -34,6 +34,7 @@
 - fix(frontend): Composer / NewSessionPane 发送锁改为按时间戳判定（500ms 内连点拦截）——原来靠 setTimeout 复位，后台/无头页里定时器被延迟时复位前的下一次发送会被静默吞掉（E2E 实测）；补组件测试
 - test(frontend): E2E 隔离环境关闭 pi 自动缩图（settings.images.autoResize=false）——缩图在 worker 里加载 photon wasm 在 E2E 主智能体进程里失败，图片会被换成 [Image omitted]，主智能体收图链路在 E2E 不可用；关闭后 PNG/JPEG 原样内联
 - style(frontend): 委派弹窗的模型/思考选择器移到标题行右侧（与智能体名字同行，标题过长时让位、选择器标签超长时截断），不再单独占一行
+- fix(frontend): 气泡图片附件 chip 与正文竖直居中对齐——32px 缩略图比正文行高，baseline 对齐时 chip 整体上顶、正文贴到 chip 底部（真实浏览器实测偏 11px）。图片 chip 加 `.chip-attachment-image` 类改用 `vertical-align: middle`（实测残差 2.6px，100% 视觉零感知）。测试：E2E 新增真实浏览器几何断言「chip 垂心与正文文字垂心差 ≤3px」（先红 11px 后绿）、tokens 单测 HTML 同步
 ## 2026-12-03
 - test(kernel): knowledge-watcher 七个用例统一补「等挂载基线就绪」——本版 mac 打包挂在「启动恢复」用例（10117ms≈10s 窗口），与上版 cancelIndex 同一基线竞态（watchKb/restoreWatchers 挂载时异步拍基线，高负载下晚于写入→变更被吞→轮询永无差异）；把该文件所有「挂载后立即写入且未等基线」的用例（首轮索引/防抖合并/轮询兜底/更新合并/启动恢复/autoWatch=false 负向/重入协调）统一在写入前 sleep(300)，其中负向用例同时消除「基线吞变更导致假通过」的隐患；15 pass
 - chore(release): 0.11.0 发版——后台任务调度功能上线（v0.10.21 后 37 个提交的主体）；发布说明按 co 要求把后台任务合并为一条新增描述，不拆分子项；mac zip 208909667 / win exe 188219992

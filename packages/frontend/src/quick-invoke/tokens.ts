@@ -233,6 +233,11 @@ export function ensureChipStyles() {
       display: block;
       flex-shrink: 0;
     }
+    /* 带缩略图的附件 chip：32px 图比正文行高得多，baseline 对齐会把 chip 整体往上顶、
+       正文贴到 chip 底部（实测偏 11px）；按 middle 让 chip 与正文文字竖直居中 */
+    .chip-attachment-image {
+      vertical-align: middle;
+    }
     /* 缩略图加载失败（文件被删等）：src 换成 1×1 透明像素后，用 mask 画默认图片图标，
        颜色随主题（与输入框 AttachmentChip 的回退图标同形） */
     .chip-attachment-thumb-broken {
@@ -536,7 +541,7 @@ export function attachmentPathsToHtml(
         return `<span class="chip chip-attachment" contenteditable="false" data-token="${token}">${escapeHtml(`附件:${name}`)}</span>`;
       }
       imageNo += 1;
-      return `<span class="chip chip-attachment" contenteditable="false" data-token="${token}" title="${escapeHtml(name)}"><img class="chip-attachment-thumb" src="${escapeHtml(src)}" alt="" draggable="false">图片${imageNo}</span>`;
+      return `<span class="chip chip-attachment chip-attachment-image" contenteditable="false" data-token="${token}" title="${escapeHtml(name)}"><img class="chip-attachment-thumb" src="${escapeHtml(src)}" alt="" draggable="false">图片${imageNo}</span>`;
     })
     .join(" ");
 }

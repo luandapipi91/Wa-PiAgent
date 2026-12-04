@@ -429,7 +429,7 @@ test("attachmentPathsToHtml：thumbnailSrc 返回 URL → 「图片1」+ <img>�
     { thumbnailSrc: (p) => (p.endsWith(".png") ? `/file?path=${encodeURIComponent(p)}` : undefined) },
   );
   expect(html).toBe(
-    '<span class="chip chip-attachment" contenteditable="false" data-token="path:/tmp/uploads/{590003DB-9F52-4F70-A485-4A891728ED56}.png" title="{590003DB-9F52-4F70-A485-4A891728ED56}.png">' +
+    '<span class="chip chip-attachment chip-attachment-image" contenteditable="false" data-token="path:/tmp/uploads/{590003DB-9F52-4F70-A485-4A891728ED56}.png" title="{590003DB-9F52-4F70-A485-4A891728ED56}.png">' +
       '<img class="chip-attachment-thumb" src="/file?path=%2Ftmp%2Fuploads%2F%7B590003DB-9F52-4F70-A485-4A891728ED56%7D.png" alt="" draggable="false">' +
       "图片1</span>",
   );
