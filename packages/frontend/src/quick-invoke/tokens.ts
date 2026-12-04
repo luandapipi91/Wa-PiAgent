@@ -223,6 +223,16 @@ export function ensureChipStyles() {
       color: var(--info, var(--accent));
       border: 1px solid var(--info-soft, var(--accent-soft));
     }
+    /* 图片附件 chip 内的缩略图（与委派卡片 TaskChips 同 32px）：innerHTML 注入路径用，
+       不走 Tailwind 扫描 */
+    .chip-attachment-thumb {
+      width: 32px;
+      height: 32px;
+      object-fit: cover;
+      border-radius: 4px;
+      display: block;
+      flex-shrink: 0;
+    }
     .chip-skill {
       background-color: var(--accent-soft);
       color: var(--accent);
@@ -468,12 +478,26 @@ export function parseAttachmentTailPaths(text: string): string[] {
   return [...m[0].matchAll(/path:([^,\]]+)/g)].map((x) => x[1].trim());
 }
 
-/** 由附件路径生成「附件:文件名」chip HTML（排队区 steering/followUp + 聊天窗用户消息同款）。 */
-export function attachmentPathsToHtml(paths: string[]): string {
+/** 附件 chip 的图片缩略图来源：入参为附件路径原文，返回 <img> 可加载的 URL 则渲染为
+ *  「缩略图 + 图片:文件名」，返回 undefined（或未传）则维持「附件:文件名」。 */
+export interface AttachmentChipOptions {
+  thumbnailSrc?: (path: string) => string | undefined;
+}
+
+/** 由附件路径生成「附件:文件名」chip HTML（排队区 steering/followUp + 聊天窗用户消息同款）；
+ *  传 thumbnailSrc 且返回 URL 的附件渲染为「缩略图 + 图片:文件名」。 */
+export function attachmentPathsToHtml(
+  paths: string[],
+  opts?: AttachmentChipOptions,
+): string {
   return paths
     .map((p) => {
       const name = p.split(/[\\/]/).pop() || p;
-      return `<span class="chip chip-attachment" contenteditable="false" data-token="${escapeHtml(`path:${p}`)}">${escapeHtml(`附件:${name}`)}</span>`;
+      const src = opts?.thumbnailSrc?.(p);
+      const thumb = src
+        ? `<img class="chip-attachment-thumb" src="${escapeHtml(src)}" alt="" draggable="false">`
+        : "";
+      return `<span class="chip chip-attachment" contenteditable="false" data-token="${escapeHtml(`path:${p}`)}">${thumb}${escapeHtml(`${src ? "图片" : "附件"}:${name}`)}</span>`;
     })
     .join(" ");
 }
@@ -481,7 +505,10 @@ export function attachmentPathsToHtml(paths: string[]): string {
 /** 把引导附件尾段渲染为「附件:文件名」chip 列表（排队区 steering/followUp + 聊天窗用户消息）。
  *  [path:x] 无 # 前缀，textToHtml 不识别（会落纯文本分支）；此处先提取尾段生成 chip HTML，
  *  正文剥掉尾段。返回剥尾段后的正文与 chip HTML（无尾段时 html 为空串）。 */
-export function renderAttachmentTail(text: string): {
+export function renderAttachmentTail(
+  text: string,
+  opts?: AttachmentChipOptions,
+): {
   body: string;
   html: string;
 } {
@@ -489,7 +516,7 @@ export function renderAttachmentTail(text: string): {
   if (!m || m.index === undefined) return { body: text, html: "" };
   return {
     body: text.slice(0, m.index),
-    html: attachmentPathsToHtml(parseAttachmentTailPaths(text)),
+    html: attachmentPathsToHtml(parseAttachmentTailPaths(text), opts),
   };
 }
 
@@ -529,10 +556,14 @@ export function expandedTextToHtml(
     knownSkills?: ReadonlySet<string>;
     knownCommands?: ReadonlySet<string>;
     hideTrigger?: boolean;
+    /** 附件尾段图片缩略图来源，透传 renderAttachmentTail */
+    thumbnailSrc?: AttachmentChipOptions["thumbnailSrc"];
   },
 ): string {
   // 引导附件尾段先提取 chip 化（[path:x] 无 # 前缀，textToHtml 不识别）
-  const { body, html: attachmentHtml } = renderAttachmentTail(text);
+  const { body, html: attachmentHtml } = renderAttachmentTail(text, {
+    thumbnailSrc: opts?.thumbnailSrc,
+  });
   const restored = restoreFilePathTokens(
     restoreKnownCommands(
       body.replace(/\/skill:([^\s/]+)\s*/g, (m, name: string) =>
