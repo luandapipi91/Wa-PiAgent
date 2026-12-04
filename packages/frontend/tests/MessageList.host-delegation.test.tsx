@@ -487,6 +487,92 @@ test("摘要文本与 host 卡片 delegations 不一致（手动改过）→ use
 	expect(screen.getByTestId("delegate-host_h4")).toBeTruthy();
 });
 
+// 重发与隐藏交互（审查第 1 轮）：
+// - 委派轮以 fatal error 结束时，被隐藏的摘要行仍是重试锚点（隐藏前序列搜索），
+//   按钮落在该轮末尾可见行（委派卡片下方），点击后请求体带 delegations 与摘要原文；
+// - 透传仅认紧邻：messages[srcIndex+1] 就是卡片行才带 delegations，
+//   错误轮锚点是上一轮普通消息（其后不相邻委派卡片）时纯文本重发。
+test("委派错误轮：摘要被隐藏时重试按钮锚到卡片下方（隐藏前 user 行），点击后请求体带 delegations 与摘要原文", () => {
+	setup([
+		{ agentName: undefined, message: { role: "user", content: buildHostDelegationUserText(delegations), timestamp: 1 } },
+		delegationCustom(2, {
+			toolCallId: "host_r1",
+			delegations,
+			subagents: [
+				{ taskIndex: 0, agent: "代码审查", agentId: "a1", status: "completed", interrupted: false },
+				{ taskIndex: 1, agent: "数据分析师", agentId: "a2", status: "completed", interrupted: false },
+			],
+			interrupted: false,
+		}),
+		{
+			agentName: "dev",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "⚠️ 模型调用失败" }],
+				model: "system",
+				stopReason: "error",
+				timestamp: 3,
+			},
+		},
+	]);
+	// 摘要行被隐藏：重试按钮不出现在任何 user 气泡，落在委派卡片下方
+	expect(screen.queryByTestId("resend-s1-1")).toBeNull();
+	fireEvent.click(screen.getByTestId("resend-s1-2"));
+	const promptReq = apiPostCalls
+		.filter((r) => r.url && r.url.includes("/prompt"))
+		.at(-1)!;
+	expect(promptReq.body.delegationId).toMatch(/^host_/);
+	expect(promptReq.body.delegations).toEqual(delegations);
+	// 重发文本 = 被隐藏摘要行原文（按钮挂在卡片行，不能取渲染行文本）
+	expect(promptReq.body.text).toBe(buildHostDelegationUserText(delegations));
+	// 截断重建：只剩乐观 user 行 + 乐观 custom 卡片行
+	const msgs = useSessionStore.getState().messagesBySession["s1"]!;
+	expect(msgs.length).toBe(2);
+	expect((msgs[0]!.message as any).role).toBe("user");
+});
+
+test("错误轮锚点是上一轮普通消息（其后不相邻委派卡片）→ 重试为纯文本，不带 delegations", () => {
+	// 结构：user1普通 → assistant1(ok) → 委派卡片（其摘要行不在，不相邻）→ assistant2(error)。
+	// 锚点 = 隐藏前序列最后一条 user（srcIndex=0），msgs[srcIndex+1] 是 assistant；
+	// 旧透传逻辑向后扫第一条卡片会误命中 → 断言纯文本重发（红）。
+	setup([
+		{ agentName: undefined, message: { role: "user", content: "上一轮普通文字", timestamp: 1 } },
+		assistantMsg(2, [{ type: "text", text: "上一轮回复" }]),
+		delegationCustom(3, {
+			toolCallId: "host_r2",
+			delegations,
+			subagents: [
+				{ taskIndex: 0, agent: "代码审查", agentId: "a1", status: "completed", interrupted: false },
+				{ taskIndex: 1, agent: "数据分析师", agentId: "a2", status: "completed", interrupted: false },
+			],
+			interrupted: false,
+		}),
+		{
+			agentName: "dev",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "⚠️ 模型调用失败" }],
+				model: "system",
+				stopReason: "error",
+				timestamp: 4,
+			},
+		},
+	]);
+	fireEvent.click(screen.getByTestId("resend-s1-1"));
+	const promptReq = apiPostCalls
+		.filter((r) => r.url && r.url.includes("/prompt"))
+		.at(-1)!;
+	// msgs[srcIndex+1] 是 assistant 而非卡片行：即使向后存在委派卡片也不透传
+	expect(promptReq.body.delegationId).toBeUndefined();
+	expect(promptReq.body.delegations).toBeUndefined();
+	expect(promptReq.body.text).toBe("上一轮普通文字");
+	// 截断重建：无委派透传 → 只重建乐观 user 行，不追加卡片行
+	const msgs = useSessionStore.getState().messagesBySession["s1"]!;
+	expect(msgs.length).toBe(1);
+	expect((msgs[0]!.message as any).role).toBe("user");
+	expect((msgs[0]!.message as any).content).toBe("上一轮普通文字");
+});
+
 test("custom 行 delegations 完整但 subagents 缺失 → 不渲染卡片、不崩，走通用居中提示行", () => {
 	// details 缺 subagents（旧版本落盘/损坏）：放行会让 HostDelegationCard 读
 	// d.subagents.length 抛 TypeError 崩掉整列消息，必须降级为提示行

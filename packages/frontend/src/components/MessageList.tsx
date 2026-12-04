@@ -202,7 +202,13 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	);
 	// useMemo 保持历史行引用稳定：流式期间 streaming 每帧变化触发重渲染时，
 	// 配合 MessageRow 的 React.memo，历史行整体跳过重渲染（含 Markdown 重解析）。
-	const rows = useMemo(() => preprocess(messages), [messages]);
+	const allRows = useMemo(() => preprocess(messages), [messages]);
+	// 隐藏自动委派摘要行；allRows（隐藏前序列）供「重新发送」重试锚点搜索——
+	// 被隐藏的摘要行仍是委派失败轮的锚点，只是不渲染。
+	const { visible: rows, visibleOf } = useMemo(
+		() => hideAutoDelegationUserRows(allRows),
+		[allRows],
+	);
 	const session = useProjectsStore((s) =>
 		s.sessions.find((x) => x.id === sessionId),
 	);
@@ -281,7 +287,16 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	// 两种都定位到最后一条 user 消息，在其下方显示按钮；重发或发新消息后按钮自动消失。
 	// 回合进行中（status==="thinking"：正常思考 / 工具执行 / pi 自动重试退避）不显示——
 	// 重试期间 netDegraded 仍在 + streaming 无 + 末条是 user，曾误命中条件，但回合未结束。
+	//
+	// 锚点搜索在隐藏前序列（allRows）：委派摘要行被隐藏后仍是委派失败轮的锚点，
+	// 否则按钮错位到上一轮 user 行，重发会误透传委派/连带裁掉失败委派轮。
+	// resendUserIdx（displayRows 渲染下标）与 resendSrcIndex（messagesBySession
+	// 截断/透传下标）解耦：锚点行被隐藏时按钮落到其后第一条可见行（委派卡片附近/该轮末尾），
+	// 但重发仍从被隐藏的摘要 user 行截断；此时按钮挂在非锚点行上，重发文本取
+	// resendAnchorText（摘要原文），不能取渲染行文本（assistant 错误文字等）。
 	let resendUserIdx = -1;
+	let resendSrcIndex = -1;
+	let resendAnchorText = "";
 	const lastMsg = rows[rows.length - 1]?.main.message as any;
 	const turnEnded = !streaming && status !== "thinking";
 	const isFatalErrorTurn =
@@ -290,9 +305,21 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	const isTransientErrorTurn =
 		turnEnded && netDegraded && lastMsg?.role === "user";
 	if (!readOnly && (isFatalErrorTurn || isTransientErrorTurn)) {
-		for (let i = rows.length - 1; i >= 0; i--) {
-			if ((rows[i].main.message as any).role === "user") {
-				resendUserIdx = i;
+		for (let i = allRows.length - 1; i >= 0; i--) {
+			if ((allRows[i].main.message as any).role === "user") {
+				const am = allRows[i].main.message as any;
+				resendSrcIndex = allRows[i].srcIndex;
+				resendAnchorText =
+					typeof am.content === "string"
+						? am.content
+						: (am.content?.[0]?.text ?? "");
+				// 渲染锚点：锚点行可见 → 它本身；被隐藏 → 其后第一条可见行
+				for (let j = 0; j < visibleOf.length; j++) {
+					if (visibleOf[j] >= i) {
+						resendUserIdx = j;
+						break;
+					}
+				}
 				break;
 			}
 		}
@@ -304,45 +331,41 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 			const prefs = useComposerPrefsStore.getState().bySession[sessionId];
 			if (!isModelAvailable(prefs?.model, useProvidersStore.getState().providers))
 				return;
-			// @ 委派重发（任务 14）：在 truncate 之前取该用户消息之后第一条
-			// wa-pi-delegation custom 行，透传其 delegations 重发委派 —— 内核会重新
-			// 执行委派并落盘新的结果行。行缺 details（压缩/损坏）时保持 undefined，
-			// 退化为纯文本重发，不抛错。
+			// @ 委派重发：透传仅认紧邻 —— messages[srcIndex+1] 必须就是 wa-pi-delegation
+			// custom 行（落盘相邻由集成测试保障）。不可向后扫：锚点错位/上一轮重发时
+			// 会把不相邻的后续轮次卡片行误带委派重新执行，且 truncate 会连带裁掉失败委派轮。
+			// 紧邻但 details 缺 delegations（压缩/损坏）→ 保持 undefined 退化为纯文本重发，不抛错。
 			let delegationId: string | undefined;
 			let delegations: DelegationSpec[] | undefined;
 			let drafts: DelegationDraft[] | undefined;
 			const msgs =
 				useSessionStore.getState().messagesBySession[sessionId] ?? EMPTY;
-			for (let i = srcIndex + 1; i < msgs.length; i++) {
-				const dm = msgs[i].message as any;
-				if (
-					dm?.role === "custom" &&
-					dm?.customType === HOST_DELEGATION_CUSTOM_TYPE
-				) {
-					if (Array.isArray(dm.details?.delegations)) {
-						// as 断言：dm 是 any，Array.isArray 不产生收窄，局部常量显式定型供下方 map 使用
-						const specs = dm.details.delegations as DelegationSpec[];
-						delegations = specs;
-						// 重发必须生成新批次 delegationId（host_ 前缀，与首发 Composer 同源），
-						// 不复用历史 toolCallId：进度事件按 delegationId 键写入 progressByToolCall，
-						// 复用旧 id 会把新批次进度写到旧卡片上
-						delegationId = `host_${crypto.randomUUID()}`;
-						// 乐观 host 卡片行的回滚凭据需要卡片草稿（校验失败还回输入框）：
-						// 由 specs 还原（历史行只存规格，展示名还原不出 → agentLabel 用标识兑底；
-						// AttachmentDraft 与 AttachmentRef 同构，attachments 原样透传）
-						drafts = specs.map((x) => ({
-							id: crypto.randomUUID(),
-							agent: x.agent,
-							agentLabel: x.agent,
-							task: x.task,
-							model: x.model,
-							thinking: x.thinking,
-							attachRounds: x.attachRounds,
-							attachments: x.attachments,
-						}));
-					}
-					break;
-				}
+			const nm = msgs[srcIndex + 1]?.message as any;
+			if (
+				nm?.role === "custom" &&
+				nm?.customType === HOST_DELEGATION_CUSTOM_TYPE &&
+				Array.isArray(nm?.details?.delegations)
+			) {
+				// as 断言：nm 是 any，Array.isArray 不产生收窄，局部常量显式定型供下方 map 使用
+				const specs = nm.details.delegations as DelegationSpec[];
+				delegations = specs;
+				// 重发必须生成新批次 delegationId（host_ 前缀，与首发 Composer 同源），
+				// 不复用历史 toolCallId：进度事件按 delegationId 键写入 progressByToolCall，
+				// 复用旧 id 会把新批次进度写到旧卡片上
+				delegationId = `host_${crypto.randomUUID()}`;
+				// 乐观 host 卡片行的回滚凭据需要卡片草稿（校验失败还回输入框）：
+				// 由 specs 还原（历史行只存规格，展示名还原不出 → agentLabel 用标识兑底；
+				// AttachmentDraft 与 AttachmentRef 同构，attachments 原样透传）
+				drafts = specs.map((x) => ({
+					id: crypto.randomUUID(),
+					agent: x.agent,
+					agentLabel: x.agent,
+					task: x.task,
+					model: x.model,
+					thinking: x.thinking,
+					attachRounds: x.attachRounds,
+					attachments: x.attachments,
+				}));
 			}
 			// 原地重试：先裁掉该用户消息及之后所有行（失败的 assistant/错误），
 			// 再乐观重建用户消息 + loading（与首次发送一致，不等 SDK 回声），最后发 prompt。
@@ -1002,7 +1025,16 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 								onResend={
 									showResend
 										? (text: string, attachments?: AttachmentRef[]) =>
-												handleResend(text, row.srcIndex, attachments)
+												// 锚点行可见（按钮挂在它上面）→ 用渲染行文本（与旧行为一致）；
+												// 锚点行被隐藏（按钮挂在卡片行）→ 渲染行是卡片/其他行，
+												// 重发文本必须取被隐藏摘要行原文（resendAnchorText）
+												handleResend(
+													row.srcIndex === resendSrcIndex
+														? text
+														: resendAnchorText,
+													resendSrcIndex,
+													attachments,
+												)
 										: undefined
 								}
 								isStreaming={isMergedStreamingRow}
@@ -1084,16 +1116,24 @@ function preprocess(messages: SessionMessage[]): RenderedRow[] {
 			lastAssistantIdx = m.role === "assistant" ? rows.length - 1 : -1;
 		}
 	}
-	return collapseSameTurnAssistants(hideAutoDelegationUserRows(rows));
+	return collapseSameTurnAssistants(rows);
 }
 
 /**
  * 隐藏自动生成的「已委派：…」用户行：该行文本与紧随其后的 host 委派卡片内容重复，
  * 仅在精确等于 buildHostDelegationUserText(next.details.delegations) 时隐藏——
  * 精确相等是硬条件，用户手打的文字（含手动改过的摘要）永不匹配，照常显示。
+ *
+ * 返回可见行序列与各可见行在原序列中的下标（visibleOf）：「重新发送」的重试锚点
+ * 必须在隐藏前的序列里搜（被隐藏的摘要行仍是委派失败轮的锚点），按钮的渲染位置
+ * 则要映射回隐藏后序列（锚点行被隐藏时落到其后第一条可见行，即委派卡片附近）。
  */
-function hideAutoDelegationUserRows(rows: RenderedRow[]): RenderedRow[] {
-	const out: RenderedRow[] = [];
+function hideAutoDelegationUserRows(rows: RenderedRow[]): {
+	visible: RenderedRow[];
+	visibleOf: number[];
+} {
+	const visible: RenderedRow[] = [];
+	const visibleOf: number[] = [];
 	for (let i = 0; i < rows.length; i++) {
 		const m = rows[i].main.message as any;
 		const next = rows[i + 1]?.main.message as any;
@@ -1107,9 +1147,10 @@ function hideAutoDelegationUserRows(rows: RenderedRow[]): RenderedRow[] {
 		) {
 			continue;
 		}
-		out.push(rows[i]);
+		visible.push(rows[i]);
+		visibleOf.push(i);
 	}
-	return out;
+	return { visible, visibleOf };
 }
 
 /** 每个内容块对应的消息 timestamp（非 assistant 消息或缺失 timestamp 时为 undefined 占位） */
@@ -1517,7 +1558,23 @@ export const MessageRow = memo(function MessageRow({
 			Array.isArray(m.details?.delegations) &&
 			Array.isArray(m.details?.subagents)
 		) {
-			return <HostDelegationCard sessionId={sessionId} message={m} />;
+			const card = <HostDelegationCard sessionId={sessionId} message={m} />;
+			// 重试锚点落在被隐藏摘要行之后的本卡片行时（委派错误轮），
+			// 按钮渲染在卡片下方——锚点 user 行已隐藏无处可挂
+			if (!showResend) return card;
+			return (
+				<div className="flex flex-col items-start gap-1">
+					{card}
+					<button
+						type="button"
+						data-testid={`resend-${sessionId}-${m.timestamp}`}
+						onClick={() => onResend?.("", resolveMessageAttachments(row.main))}
+						className="mt-1 inline-flex items-center gap-1 whitespace-nowrap text-[calc(12px*var(--font-scale))] text-secondary hover:text-primary border border-hairline rounded-pill px-2 py-0.5 transition-colors"
+					>
+						<Icon name="refresh" size={11} /> {t("message.resend")}
+					</button>
+				</div>
+			);
 		}
 		if (!m.content) return null;
 		// 告警类系统提示（MCP 连接失败等）：给个钩子让主题装饰层画红框 + 左红竖条。
