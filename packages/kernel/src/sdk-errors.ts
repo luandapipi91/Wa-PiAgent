@@ -134,9 +134,9 @@ const FALLBACK_MESSAGE =
  * 命中此类 → 走状态条提示，不进对话流。
  *
  * 来源：pi-ai retry.js 的 RETRYABLE_PROVIDER_ERROR_PATTERN（精简）。
- * 已对齐至 pi-ai 1.6.1（1.6.0 新增四条：网关断连 / 裸 socket 错误码 /
+ * 已对齐至 pi-ai 1.8.0（1.6.0 新增四条：网关断连 / 裸 socket 错误码 /
  * connection reset by peer / Codex WebSocket 连接上限；1.6.1 再补一批见文件末尾
- * 的 pi-ai 1.6.1 段落）。
+ * 的 pi-ai 1.6.1 段落；1.8.0 新增三条见文件末尾的 pi-ai 1.8.0 段落）。
  */
 const TRANSIENT_ERROR_PATTERN = new RegExp(
 	[
@@ -246,6 +246,14 @@ const TRANSIENT_ERROR_PATTERN = new RegExp(
 		// Sign in with ChatGPT：用量/用户数据临时不可用（可在流中到达，无 503）
 		"subscription_sharing_usage_unavailable",
 		"subscription_sharing_user_unavailable",
+
+		// ===== pi-ai 1.8.0 的 retry.js 新增 =====
+		// Bedrock ThrottlingException（formatBedrockError 的前缀）
+		"^throttling error:",
+		// OpenRouter "upstream_error: upstream SSE stream failed"（#12605）
+		"upstream.?sse.?stream.?failed",
+		// Gemini 原生 / Vertex 适配器的瞬时 MALFORMED_RESPONSE 停止原因（#12622）
+		"provider stopped with: malformed_response",
 	].join("|"),
 	"i",
 );

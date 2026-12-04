@@ -722,6 +722,16 @@ test("pi 1.6.1 新增 transient：网关「对端已关闭」与上游要求退�
 	).toBe("transient");
 });
 
+test("pi 1.8.0 新增 transient：Bedrock throttling / upstream SSE / Gemini MALFORMED_RESPONSE", () => {
+	for (const text of [
+		"throttling error: The token limit has been exceeded",
+		"upstream_error: upstream SSE stream failed",
+		"Provider stopped with: MALFORMED_RESPONSE",
+	]) {
+		expect(classifySdkError(errEvent(text))?.category).toBe("transient");
+	}
+});
+
 test("pi 1.6.1：kernel 的 transient 判定必须覆盖 pi-ai 的 auto-retry 判定（探针式契约）", () => {
 	// 不变量：pi 会自动重试的失败，kernel 必须判 transient（弹状态条而非红色错误）；
 	// 反过来不要求相等——kernel 多判几条 transient 无害（pi 不重试但我们仍按临时错误提示）。
@@ -794,6 +804,9 @@ test("pi 1.6.1：kernel 的 transient 判定必须覆盖 pi-ai 的 auto-retry �
 		"ResourceExhausted",
 		"subscription_sharing_usage_unavailable",
 		"subscription_sharing_user_unavailable",
+		"throttling error: The token limit has been exceeded",
+		"upstream_error: upstream SSE stream failed",
+		"Provider stopped with: MALFORMED_RESPONSE",
 	];
 	const drifted = samples.filter((text) => {
 		const piRetries = isRetryableAssistantError({
