@@ -1,5 +1,10 @@
-import { test, expect } from "bun:test";
-import { detectBash, isBashAvailable } from "../src/shell-detect";
+import { describe, test, expect } from "bun:test";
+import {
+  detectBash,
+  isBashAvailable,
+  resolveCommandTransport,
+  WINDOWS_BASH_COMMAND_ENV_VAR,
+} from "../src/shell-detect";
 
 // 探测顺序与 pi 引擎一致（pi-coding-agent dist/utils/shell.js 的 getBashShellConfig）：
 //   1. Git Bash 已知安装目录：%ProgramFiles%\Git\bin\bash.exe、%ProgramFiles(x86)%\Git\bin\bash.exe
@@ -157,4 +162,29 @@ test("默认实现在 win32 不抛错，结果与机器事实一致（access(F_O
   } else {
     expect(hit).toBeNull();
   }
+});
+
+describe("resolveCommandTransport（对齐 pi 1.8.0 getBashShellConfig）", () => {
+	test("非 win32 一律 argv", () => {
+		expect(resolveCommandTransport("bash", "linux")).toBe("argv");
+		expect(resolveCommandTransport("/bin/bash", "darwin")).toBe("argv");
+	});
+	test("Windows Git Bash / MSYS2 / Cygwin 的 bash.exe → env", () => {
+		expect(resolveCommandTransport("C:\\Program Files\\Git\\bin\\bash.exe", "win32")).toBe("env");
+		expect(resolveCommandTransport("C:\\msys64\\usr\\bin\\bash.exe", "win32")).toBe("env");
+		expect(resolveCommandTransport("D:\\Tools\\Git\\bin\\BASH.EXE", "win32")).toBe("env");
+	});
+	test("WSL 启动器（System32/sysnative bash.exe）与 WindowsApps 别名保持 argv", () => {
+		expect(resolveCommandTransport("C:\\Windows\\System32\\bash.exe", "win32")).toBe("argv");
+		expect(resolveCommandTransport("C:\\Windows\\sysnative\\bash.exe", "win32")).toBe("argv");
+		expect(resolveCommandTransport("C:\\Users\\co\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe", "win32")).toBe("argv");
+	});
+	test("非 bash 的 shell（powershell）→ argv", () => {
+		expect(resolveCommandTransport("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "win32")).toBe("argv");
+	});
+	test("契约：环境变量名与 pi 1.8.0 导出的 SHELL_COMMAND_ENV_VAR 同值", async () => {
+		const m = await import("@earendil-works/pi-coding-agent");
+		expect(m.SHELL_COMMAND_ENV_VAR).toBe(WINDOWS_BASH_COMMAND_ENV_VAR);
+		expect(WINDOWS_BASH_COMMAND_ENV_VAR).toBe("PI_BASH_COMMAND");
+	});
 });

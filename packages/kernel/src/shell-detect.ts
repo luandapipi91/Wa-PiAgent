@@ -141,6 +141,24 @@ export function isBashAvailable(opts: BashProbeOptions = {}): boolean {
 	return cachedAvailable;
 }
 
+/** 与 pi 1.8.0 的 SHELL_COMMAND_ENV_VAR 同值：Windows bash.exe 用环境变量接收命令 */
+export const WINDOWS_BASH_COMMAND_ENV_VAR = "PI_BASH_COMMAND";
+/** 与 pi 1.8.0 utils/shell.js 的 WINDOWS_ENV_COMMAND_RUNNER 逐字一致：
+ *  先断言变量存在（否则报 pi 同款错误），再 unset 后 eval；`--` 防止以 - 开头的命令被当成选项 */
+export const WINDOWS_BASH_COMMAND_RUNNER = `: "\${${WINDOWS_BASH_COMMAND_ENV_VAR}?pi: the command was not passed in ${WINDOWS_BASH_COMMAND_ENV_VAR}}"; eval -- "unset ${WINDOWS_BASH_COMMAND_ENV_VAR}; $${WINDOWS_BASH_COMMAND_ENV_VAR}"`;
+export type CommandTransport = "argv" | "env";
+/** 判定命令如何到达 shell（镜像 pi 1.8.0 getBashShellConfig：Windows 上的 bash.exe 走 env，WSL 启动器与其它 shell 保持 argv） */
+export function resolveCommandTransport(shell: string, platform: string = process.platform): CommandTransport {
+	if (platform !== "win32") return "argv";
+	const normalized = shell.replace(/\//g, "\\").toLowerCase();
+	const segments = normalized.split("\\");
+	const name = segments.pop();
+	if (name !== "bash.exe" && name !== "bash") return "argv";
+	if (segments.includes("windowsapps")) return "argv";
+	if (/^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized)) return "argv";
+	return "env";
+}
+
 /** 仅供测试：清空探测缓存 */
 export function resetBashProbeCacheForTest(): void {
 	cachedAvailable = null;
