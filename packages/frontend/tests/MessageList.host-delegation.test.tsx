@@ -423,6 +423,70 @@ test("重发校验失败：error(带 delegationId) → 乐观卡片行与 user �
 	expect(prefs?.delegations?.[0]!.agent).toBe("代码审查");
 });
 
+import { buildHostDelegationUserText } from "@wa-pi/shared";
+
+// 隐藏自动生成的「已委派：…」用户气泡：紧随其后的 host 委派卡片与该摘要内容重复，
+// user 行精确等于 buildHostDelegationUserText(next.details.delegations) 时不渲染。
+test("摘要 + 紧随的 host 卡片 → user 气泡不渲染（含时间头部），卡片仍渲染", () => {
+	setup([
+		{ agentName: undefined, message: { role: "user", content: buildHostDelegationUserText(delegations), timestamp: 1 } },
+		delegationCustom(2, {
+			toolCallId: "host_h1",
+			delegations,
+			subagents: [
+				{ taskIndex: 0, agent: "代码审查", agentId: "a1", status: "completed", interrupted: false },
+				{ taskIndex: 1, agent: "数据分析师", agentId: "a2", status: "completed", interrupted: false },
+			],
+			interrupted: false,
+		}),
+	]);
+	expect(screen.queryByTestId("msg-s1-1")).toBeNull();
+	expect(screen.getByTestId("delegate-host_h1")).toBeTruthy();
+});
+
+test("普通文字 + 紧随的 host 卡片 → user 气泡照常渲染", () => {
+	setup([
+		{ agentName: undefined, message: { role: "user", content: "帮我看看这段代码", timestamp: 1 } },
+		delegationCustom(2, {
+			toolCallId: "host_h2",
+			delegations,
+			subagents: [
+				{ taskIndex: 0, agent: "代码审查", agentId: "a1", status: "completed", interrupted: false },
+				{ taskIndex: 1, agent: "数据分析师", agentId: "a2", status: "completed", interrupted: false },
+			],
+			interrupted: false,
+		}),
+	]);
+	expect(screen.getByTestId("msg-s1-1")).toBeTruthy();
+	expect(screen.getByTestId("delegate-host_h2")).toBeTruthy();
+});
+
+test("只有摘要文本、后面没有 host 卡片 → user 气泡照常渲染", () => {
+	setup([
+		{ agentName: undefined, message: { role: "user", content: buildHostDelegationUserText(delegations), timestamp: 1 } },
+		assistantMsg(3, [{ type: "text", text: "汇总完毕" }]),
+	]);
+	expect(screen.getByTestId("msg-s1-1")).toBeTruthy();
+});
+
+test("摘要文本与 host 卡片 delegations 不一致（手动改过）→ user 气泡照常渲染", () => {
+	const text = buildHostDelegationUserText(delegations);
+	setup([
+		{ agentName: undefined, message: { role: "user", content: `${text}\n（附注：请优先看第一个）`, timestamp: 1 } },
+		delegationCustom(2, {
+			toolCallId: "host_h4",
+			delegations,
+			subagents: [
+				{ taskIndex: 0, agent: "代码审查", agentId: "a1", status: "completed", interrupted: false },
+				{ taskIndex: 1, agent: "数据分析师", agentId: "a2", status: "completed", interrupted: false },
+			],
+			interrupted: false,
+		}),
+	]);
+	expect(screen.getByTestId("msg-s1-1")).toBeTruthy();
+	expect(screen.getByTestId("delegate-host_h4")).toBeTruthy();
+});
+
 test("custom 行 delegations 完整但 subagents 缺失 → 不渲染卡片、不崩，走通用居中提示行", () => {
 	// details 缺 subagents（旧版本落盘/损坏）：放行会让 HostDelegationCard 读
 	// d.subagents.length 抛 TypeError 崩掉整列消息，必须降级为提示行

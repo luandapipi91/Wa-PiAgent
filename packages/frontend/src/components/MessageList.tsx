@@ -7,7 +7,12 @@ import type {
 	DelegationSpec,
 	ThinkingLevel,
 } from "@wa-pi/shared";
-import { HOST_DELEGATION_CUSTOM_TYPE, isModelAvailable, KERNEL_INTERCEPTED_COMMANDS } from "@wa-pi/shared";
+import {
+	HOST_DELEGATION_CUSTOM_TYPE,
+	isModelAvailable,
+	KERNEL_INTERCEPTED_COMMANDS,
+	buildHostDelegationUserText,
+} from "@wa-pi/shared";
 import { useTranslation } from "../i18n/useTranslation";
 import { useSessionStore } from "../store/session";
 import { useProjectsStore } from "../store/projects";
@@ -1079,7 +1084,32 @@ function preprocess(messages: SessionMessage[]): RenderedRow[] {
 			lastAssistantIdx = m.role === "assistant" ? rows.length - 1 : -1;
 		}
 	}
-	return collapseSameTurnAssistants(rows);
+	return collapseSameTurnAssistants(hideAutoDelegationUserRows(rows));
+}
+
+/**
+ * 隐藏自动生成的「已委派：…」用户行：该行文本与紧随其后的 host 委派卡片内容重复，
+ * 仅在精确等于 buildHostDelegationUserText(next.details.delegations) 时隐藏——
+ * 精确相等是硬条件，用户手打的文字（含手动改过的摘要）永不匹配，照常显示。
+ */
+function hideAutoDelegationUserRows(rows: RenderedRow[]): RenderedRow[] {
+	const out: RenderedRow[] = [];
+	for (let i = 0; i < rows.length; i++) {
+		const m = rows[i].main.message as any;
+		const next = rows[i + 1]?.main.message as any;
+		if (
+			m.role === "user" &&
+			next?.role === "custom" &&
+			next?.customType === HOST_DELEGATION_CUSTOM_TYPE &&
+			Array.isArray(next?.details?.delegations) &&
+			(typeof m.content === "string" ? m.content : m.content?.[0]?.text) ===
+				buildHostDelegationUserText(next.details.delegations)
+		) {
+			continue;
+		}
+		out.push(rows[i]);
+	}
+	return out;
 }
 
 /** 每个内容块对应的消息 timestamp（非 assistant 消息或缺失 timestamp 时为 undefined 占位） */
