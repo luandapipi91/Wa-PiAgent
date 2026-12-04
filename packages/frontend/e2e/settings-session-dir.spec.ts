@@ -62,7 +62,7 @@ test("新会话目录：保存后新会话落自定义目录，已有会话原�
 			`${E2E_WA_PI_DIR.replace(/\\/g, "/")}/sessions/`,
 		)).toBe(true);
 
-		// UI：设置 → 通用 → 填目录 → 保存
+		// UI：设置 → 通用 → 会话目录控件（只读组合控件：点输入框开目录树，不可手改）
 		await setUiPrefs(page, "zh");
 		await page.goto("/");
 		await page.getByTestId("settings-btn").click();
@@ -70,15 +70,32 @@ test("新会话目录：保存后新会话落自定义目录，已有会话原�
 		await page.getByTestId("settings-nav-general").click();
 		const input = page.getByTestId("session-dir-input");
 		await expect(input).toBeVisible();
-		await input.fill(CUSTOM_DIR);
-		await page.getByTestId("retry-save-btn").click();
-		// REST 落盘为准（「已保存」提示是瞬时态，不作证据）
+		// 只读：不能用 fill 手改（Playwright 对 readonly 输入框 fill 会报不可编辑）
+		await expect(input).toHaveAttribute("readonly", "");
+		// 浏览器环境无 Electron 原生对话框 → 点只读输入框即开目录树；取消后值不变
+		const picker = page.getByTestId("dir-picker");
+		await input.click();
+		await expect(picker).toBeVisible();
+		await page.getByTestId("dir-cancel").click();
+		await expect(picker).toBeHidden();
+		await expect(input).toHaveValue("");
+
+		// 设置值：目录树内选目录要逐层展开/搜索真实 home（隔离目录在隐藏目录下、
+		// BFS 全 home 在 CI 太慢），这里直接走同一接口设值，UI 侧只验证只读控件 + 清空通道
+		const putRes = await page.request.put(`${KERNEL}/api/settings/session-dir`, {
+			data: { sessionDir: CUSTOM_DIR },
+		});
+		expect(putRes.ok()).toBe(true);
 		await expect
 			.poll(async () => {
 				const r = await page.request.get(`${KERNEL}/api/settings/session-dir`);
 				return ((await r.json()) as any).sessionDir;
 			})
 			.toBe(CUSTOM_DIR);
+		// 重新 mount 通用面板（切走再切回）：控件回显已保存值（才会重拉 GET）
+		await page.getByTestId("settings-nav-appearance").click();
+		await page.getByTestId("settings-nav-general").click();
+		await expect(page.getByTestId("session-dir-input")).toHaveValue(CUSTOM_DIR);
 
 		// 会话 B：设置保存后创建 → 落自定义目录
 		sessionB = await createSessionViaPrompt(project.id, {
@@ -107,8 +124,9 @@ test("新会话目录：保存后新会话落自定义目录，已有会话原�
 		);
 		expect(msgRes.status()).toBe(200);
 
-		// UI 侧还原：清空输入框再保存（空串 = 默认目录）
-		await input.fill("");
+		// UI 侧还原：点内嵌「×」恢复默认目录再保存（空串 = 默认目录）
+		await page.getByTestId("session-dir-clear").click();
+		await expect(page.getByTestId("session-dir-input")).toHaveValue("");
 		await page.getByTestId("retry-save-btn").click();
 		await expect
 			.poll(async () => {

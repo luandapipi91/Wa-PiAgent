@@ -1,4 +1,5 @@
 ## 2026-12-04
+- feat(frontend): 设置→通用「会话目录」改为只读组合控件——点输入框开目录树、内嵌 × 恢复默认目录，不再允许手改路径；补单测与 E2E
 - fix(frontend): 委派弹窗确认按钮改名「插入任务」；派遣按钮/「+」卡片的智能体列表改用与主智能体切换器共用的带搜索框选择面板（抽出 AgentPickerPanel，AgentDropdown 同步复用）
 - feat(settings): 会话目录改用目录选择器（Electron 原生对话框 / 浏览器回退目录树）+ 左右布局；文案由「新会话目录」简化为「会话目录」（en: Session directory）
 - fix(frontend): 委派弹窗技能/路径菜单改为 portal 到 body 并按任务框坐标 fixed 定位（彻底脱离弹窗 overflow-hidden 裁切；上方不足向下弹、两侧不足取更大一侧，max-h 下限 48，resize/scroll 重量）

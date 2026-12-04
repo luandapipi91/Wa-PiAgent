@@ -3,10 +3,11 @@
 // 2. 通用设置项顺序（自动重试 → 提示音 → 回收站 → 对话导出 → 语言 → 开机自启）
 // 3. 图片导出选项草稿态：点保存后才写入 store
 // 4. 分组标题「对话导出」+ 分组间横线分隔
-import { test, expect, beforeEach, mock } from "bun:test";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { test, expect, beforeEach, afterEach, mock } from "bun:test";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { GeneralSection } from "./GeneralSection";
 import { useUiPrefsStore } from "../../store/ui-prefs";
+import { _setFsTransport } from "../../fs-client";
 
 const getMock = mock();
 const putMock = mock();
@@ -28,6 +29,10 @@ beforeEach(() => {
 		exportTurns: 1,
 		exportIncludeUser: false,
 	});
+});
+
+afterEach(() => {
+	_setFsTransport(null);
 });
 
 test("渲染图片导出选项 tab：默认选中「仅导出 agent 回复」（exportIncludeUser=false）", async () => {
@@ -204,20 +209,103 @@ test("新会话目录输入框：GET /api/settings/session-dir 返回 /tmp/sess 
 		"session-dir-input",
 	)) as HTMLInputElement;
 	expect(input.value).toBe("/tmp/sess");
+	// 只读：路径只能靠选择器给，不允许手改
+	expect(input.readOnly).toBe(true);
 });
 
-test("清空新会话目录（含空白）后保存 → PUT /api/settings/session-dir 收到 trim 后的空串", async () => {
+test("点内嵌「×」清空后保存 → PUT /api/settings/session-dir 收到空串（恢复默认目录）", async () => {
 	getMock.mockImplementation(async (path: string) =>
 		path === "/api/settings/session-dir"
 			? { sessionDir: "/tmp/sess" }
 			: { retry: {}, trash: {} },
 	);
+	const g = window as unknown as { waPiApp?: { showOpenDirectoryDialog?: unknown } };
+	if (g.waPiApp) delete g.waPiApp.showOpenDirectoryDialog;
+
 	render(<GeneralSection />);
-	const input = await screen.findByTestId("session-dir-input");
-	fireEvent.change(input, { target: { value: "   " } });
+	const input = (await screen.findByTestId(
+		"session-dir-input",
+	)) as HTMLInputElement;
+	expect(input.value).toBe("/tmp/sess");
+	fireEvent.click(screen.getByTestId("session-dir-clear"));
+	await waitFor(() => expect(input.value).toBe(""));
+	// 清空不冒泡开选择器
+	expect(screen.queryByTestId("dir-picker")).toBeNull();
 	fireEvent.click(screen.getByTestId("retry-save-btn"));
 	await new Promise((r) => setTimeout(r, 10));
 	expect(putMock).toHaveBeenCalledWith("/api/settings/session-dir", {
 		sessionDir: "",
 	});
+});
+
+// ---------- 新会话目录「浏览」按钮（Electron 原生对话框优先 / 浏览器回退目录树） ----------
+
+/** 伪 fs transport：目录树选择器挂载时拉根目录/home；直接失败也能关掉，这里给最小可用回包 */
+function mockFsTransport() {
+	_setFsTransport({
+		get: async (path: string) => {
+			if (path === "/api/fs/home") return { home: "/Users/co" };
+			if (path === "/api/fs/roots") return { roots: ["/"] };
+			return {};
+		},
+		post: async (path: string) => {
+			if (path === "/api/fs/list-dir")
+				return { entries: [{ name: "tmp", isDir: true }] };
+			return {};
+		},
+		del: async () => ({}),
+	});
+}
+
+test("无 Electron 原生目录对话框时点「浏览」→ 打开目录树选择器，取消后关闭", async () => {
+	mockFsTransport();
+	// 确保当前环境无 Electron 目录对话框 IPC
+	const g = window as unknown as {
+		waPiApp?: { showOpenDirectoryDialog?: unknown };
+	};
+	if (g.waPiApp) delete g.waPiApp.showOpenDirectoryDialog;
+
+	render(<GeneralSection />);
+	const browse = await screen.findByTestId("session-dir-browse");
+	expect(screen.queryByTestId("dir-picker")).toBeNull();
+
+	fireEvent.click(browse);
+	const picker = await screen.findByTestId("dir-picker");
+	expect(picker).toBeTruthy();
+
+	fireEvent.click(screen.getByTestId("dir-cancel"));
+	await waitFor(() => expect(screen.queryByTestId("dir-picker")).toBeNull());
+});
+
+test("点只读输入框本身也能打开目录树选择器（不用非点「浏览」）", async () => {
+	mockFsTransport();
+	const g = window as unknown as {
+		waPiApp?: { showOpenDirectoryDialog?: unknown };
+	};
+	if (g.waPiApp) delete g.waPiApp.showOpenDirectoryDialog;
+
+	render(<GeneralSection />);
+	const input = await screen.findByTestId("session-dir-input");
+	fireEvent.click(input);
+	expect(await screen.findByTestId("dir-picker")).toBeTruthy();
+	fireEvent.click(screen.getByTestId("dir-cancel"));
+	await waitFor(() => expect(screen.queryByTestId("dir-picker")).toBeNull());
+});
+
+test("有 Electron 原生目录对话框时点「浏览」→ 调一次 IPC 并回填输入框", async () => {
+	const show = mock(async () => "/tmp/picked");
+	(window as unknown as { waPiApp?: { showOpenDirectoryDialog?: unknown } }).waPiApp =
+		{ showOpenDirectoryDialog: show };
+
+	render(<GeneralSection />);
+	const browse = await screen.findByTestId("session-dir-browse");
+	fireEvent.click(browse);
+
+	await waitFor(() => {
+		const input = screen.getByTestId("session-dir-input") as HTMLInputElement;
+		expect(input.value).toBe("/tmp/picked");
+	});
+	expect(show).toHaveBeenCalledTimes(1);
+	// 原生对话框已回填，不再弹目录树
+	expect(screen.queryByTestId("dir-picker")).toBeNull();
 });

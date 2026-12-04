@@ -14,6 +14,7 @@ import {
 } from "../../store/ui-prefs";
 import { useToastStore } from "../../store/toast";
 import { previewNeedsAction, previewTaskDone } from "../../util/sound";
+import { DirTreePicker } from "../DirTreePicker";
 
 /** 与 kernel settings-store 的产品约束对齐（重试最多 10 次；间隔 0.5s-60s） */
 const MAX_RETRIES = 10;
@@ -124,6 +125,8 @@ export function GeneralSection() {
 	const [draftCodemode, setDraftCodemode] = useState<CodemodeLevel>("compat");
 	// 新会话目录草稿：全局设置，只影响新建会话（已有会话保持原位置、照常可用）；空串 = 默认目录
 	const [sessionDir, setSessionDir] = useState("");
+	// 浏览器环境（无 Electron 原生目录对话框）下的目录树选择器开关
+	const [sessionDirPickerOpen, setSessionDirPickerOpen] = useState(false);
 
 	// Codemode 档位单独加载（GET /api/settings/codemode），失败静默、沿用默认 compat
 	useEffect(() => {
@@ -217,6 +220,25 @@ export function GeneralSection() {
 		window.waPiApp?.setLoginItem?.(autoLaunch);
 	}, []);
 
+	// 「浏览」选目录：Electron 原生对话框优先，浏览器（无该 IPC）回退 DirTreePicker。
+	// 只改草稿 + 清「已保存」标记，仍要点保存才 PUT（与手输路径同语义）。
+	const browseSessionDir = async () => {
+		const show = (
+			window as {
+				waPiApp?: { showOpenDirectoryDialog?: () => Promise<string | null> };
+			}
+		).waPiApp?.showOpenDirectoryDialog;
+		if (!show) {
+			setSessionDirPickerOpen(true);
+			return;
+		}
+		const dir = await show();
+		if (dir) {
+			setSessionDir(dir);
+			setSaved(false);
+		}
+	};
+
 	const handleSave = async () => {
 		const retries = Number(maxRetries);
 		const delayMs = Math.round(Number(delaySeconds) * 1000);
@@ -298,30 +320,76 @@ export function GeneralSection() {
 				</div>
 			</div>
 			<div className="border-t border-hairline" />
-			{/* 新会话目录：草稿态，点保存才生效（全局设置，只影响新建会话，已有会话保持原位置、照常可用） */}
-			<label className="flex flex-col gap-1 w-72">
-				<span className="text-sm font-medium text-primary">
-					{t("settings.general.sessionDir.label")}
-				</span>
-				<span className="text-xs text-tertiary">
-					{t("settings.general.sessionDir.desc")}
-				</span>
-				<input
-					type="text"
-					value={sessionDir}
-					onChange={(e) => {
-						setSessionDir(e.target.value);
+			{/* 新会话目录：草稿态，点保存才生效（全局设置，只影响新建会话，已有会话保持原位置、照常可用）；
+			    左文案 + 右控件；控件是一个整体：只读路径 + 内嵌清空 + 内嵌「浏览」，点任意处开选择器 */}
+			<div className="flex items-start justify-between gap-4">
+				<div className="flex flex-col gap-1 min-w-0">
+					<span className="text-sm font-medium text-primary">
+						{t("settings.general.sessionDir.label")}
+					</span>
+					<span className="text-xs text-tertiary">
+						{t("settings.general.sessionDir.desc")}
+					</span>
+					<span className="text-xs text-secondary">
+						{t("settings.general.sessionDir.hint")}
+					</span>
+				</div>
+				<div
+					className="flex items-center w-80 shrink-0 rounded-sm border border-hairline bg-surface cursor-pointer"
+					onClick={() => void browseSessionDir()}
+					data-testid="session-dir-control"
+				>
+					<input
+						type="text"
+						readOnly
+						value={sessionDir}
+						placeholder={t("settings.general.sessionDir.placeholder")}
+						aria-label={t("settings.general.sessionDir.label")}
+						spellCheck={false}
+						className="min-w-0 flex-1 px-2 py-1.5 bg-transparent text-sm text-primary outline-none truncate cursor-pointer"
+						data-testid="session-dir-input"
+					/>
+					{sessionDir !== "" && (
+						<button
+							type="button"
+							onClick={(e) => {
+								// 清空后回到默认目录：不能冒泡到外层触发选择器
+								e.stopPropagation();
+								setSessionDir("");
+								setSaved(false);
+							}}
+							title={t("settings.general.sessionDir.clear")}
+							aria-label={t("settings.general.sessionDir.clear")}
+							className="shrink-0 px-1.5 text-tertiary hover:text-primary cursor-pointer"
+							data-testid="session-dir-clear"
+						>
+							×
+						</button>
+					)}
+					<button
+						type="button"
+						onClick={(e) => {
+							e.stopPropagation();
+							void browseSessionDir();
+						}}
+						className="shrink-0 px-2.5 py-1.5 border-l border-hairline text-xs text-secondary hover:text-primary transition-colors cursor-pointer"
+						data-testid="session-dir-browse"
+					>
+						{t("settings.general.sessionDir.browse")}
+					</button>
+				</div>
+			</div>
+			{sessionDirPickerOpen && (
+				<DirTreePicker
+					showFiles={false}
+					onPick={(p) => {
+						setSessionDirPickerOpen(false);
+						setSessionDir(p);
 						setSaved(false);
 					}}
-					placeholder={t("settings.general.sessionDir.placeholder")}
-					spellCheck={false}
-					className="px-2 py-1.5 rounded-sm border border-hairline bg-surface text-sm text-primary outline-none"
-					data-testid="session-dir-input"
+					onCancel={() => setSessionDirPickerOpen(false)}
 				/>
-				<span className="text-xs text-secondary">
-					{t("settings.general.sessionDir.hint")}
-				</span>
-			</label>
+			)}
 			<div className="border-t border-hairline" />
 			{/* 自动重试：草稿态，点保存才生效 */}
 			<div className="flex flex-col gap-1">
