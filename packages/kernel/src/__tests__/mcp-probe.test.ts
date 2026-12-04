@@ -640,6 +640,33 @@ describe("无状态协议（MCP 2026-07-28）", () => {
 		}
 	});
 
+	test("server/discover 的 capabilities 是数组 → failed（capabilities 必须是对象）", async () => {
+		const mock = startMockMcpHttp(async (_pathname, req) => {
+			const body = JSON.parse(await req.text()) as { method?: string };
+			if (body.method === "initialize") {
+				return new Response(
+					JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "拒绝" } }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id: 1,
+					result: { supportedVersions: ["2026-07-28"], capabilities: [] },
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+		try {
+			const res = await probeMcpServer({ name: "s", type: "http", url: `http://127.0.0.1:${mock.port}/mcp` });
+			expect(res.state).toBe("failed");
+			expect(res.error).toContain("server/discover");
+		} finally {
+			mock.close();
+		}
+	});
+
 	test("initialize 以 HTTP 400 拒绝但 body 不是 JSON → failed（文案含 HTTP 400），不发 server/discover", async () => {
 		const mock = startMockMcpHttp(() => new Response("<html>Bad Request</html>", { status: 400 }));
 		try {

@@ -839,6 +839,47 @@ test("delegate: 两个子代理各一条 usage 记录，不再聚合求和", asy
 	});
 });
 
+test("delegate: 混合场景——一个子代理有 usage、另一个采集失败无 usage → usageRecords 只含有 usage 的那条", async () => {
+	const spawn = mock(async (agent: string) => ({
+		text: `${agent}完成`,
+		isError: false,
+		// 只有「代码审查」采集到 usage；「质量验收」采集失败降级（无 usage 字段）
+		...(agent === "代码审查"
+			? {
+					usage: {
+						tokens: { input: 300, output: 10, cacheRead: 100, cacheWrite: 0, total: 410 },
+						costTotal: 0.01,
+						provider: "p",
+						model: "m",
+					},
+				}
+			: {}),
+	}));
+	const tool = makeDelegateTool({ askTo, spawn, sessionId: SID });
+	const res = await tool.execute("tc-u4", {
+		tasks: [
+			{ agent: "代码审查", task: "a" },
+			{ agent: "质量验收", task: "b" },
+		],
+	});
+	// 采集失败的子代理不产生记录（也不抛错），成功的那条照常返回
+	expect(res.usageRecords).toHaveLength(1);
+	expect(res.usageRecords?.[0]).toEqual({
+		kind: "subagent",
+		provider: "p",
+		model: "m",
+		note: "代码审查",
+		usage: {
+			input: 300,
+			output: 10,
+			cacheRead: 100,
+			cacheWrite: 0,
+			totalTokens: 410,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+		},
+	});
+});
+
 test("makeSpawnFn: 派发登记 AbortController 到 abortRegistry，中止信号级联到 runSubagent", async () => {
 	const resolveConfig = mock(async () => ({
 		name: "test-agent",

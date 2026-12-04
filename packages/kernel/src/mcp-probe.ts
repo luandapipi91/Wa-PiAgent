@@ -91,7 +91,8 @@ function isDiscoverSupported(result: unknown): boolean {
   if (!versions.every((v) => typeof v === "string")) return false;
   if (!(versions as string[]).includes(MCP_STATELESS_PROTOCOL_VERSION)) return false;
   const capabilities = (result as { capabilities?: unknown }).capabilities;
-  return typeof capabilities === "object" && capabilities !== null;
+  // 与 pi-mcp 1.8.0 的 isObject 对齐：数组 typeof 也是 "object"，需显式排除
+  return typeof capabilities === "object" && capabilities !== null && !Array.isArray(capabilities);
 }
 
 function extractTools(payload: JsonRpcResponse | null): McpToolSummary[] {
