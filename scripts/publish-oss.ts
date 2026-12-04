@@ -27,6 +27,45 @@ import {
 const PREFIX = "releases";
 const repoRoot = join(import.meta.dir, "..");
 
+/**
+ * 上传前对 Windows 清单做独立复核（幂等）。
+ *
+ * 为什么需要：0.12.0 实测打包侧 `verifyWindowsRelease` 误报「一致」——afterAllArtifactBuild
+ * 二次签名改变安装包字节后，latest.yml 仍记签名前的 sha512（size 恰好相同所以更难发现）。
+ * 错误清单一旦上线，electron-updater 校验必失败 → 已装用户 Windows OTA 断更。
+ * 这里在发版必经之路上再做一道独立校验：发现失配就地对齐（与打包侧同一实现对），
+ * 对齐后仍不一致则拒绝上传。
+ */
+export function guardWinManifest(
+	releaseDir: string,
+	version: string,
+): { status: "ok" | "fixed" | "skipped"; reason?: string } {
+	const ymlPath = join(releaseDir, "latest.yml");
+	if (!existsSync(ymlPath)) return { status: "skipped", reason: "无 latest.yml（mac-only 发版）" };
+	const ymlText = readFileSync(ymlPath, "utf8");
+	const listed =
+		(ymlText.match(/^path:\s*(\S+)/m) || [])[1] ||
+		(ymlText.match(/^\s+- url:\s*(\S+)/m) || [])[1];
+	const installerPath = listed ? join(releaseDir, listed) : "";
+	if (!installerPath || !existsSync(installerPath)) {
+		return { status: "skipped", reason: `清单指向的安装包不存在：${listed ?? "<未声明>"}` };
+	}
+	const { checkWinYmlHash, syncWinYmlHash } = require("../packages/desktop/scripts/win-sign.cjs");
+	const before = checkWinYmlHash({ ymlPath, installerPath });
+	if (before.ok) return { status: "ok" };
+	const synced = syncWinYmlHash({ ymlPath, installerPath });
+	const afterCheck = checkWinYmlHash({ ymlPath, installerPath });
+	if (!afterCheck.ok) {
+		throw new Error(
+			`Windows 清单无法对齐安装包（${afterCheck.reasons.join("、")}）：${listed}，拒绝上传错误清单`,
+		);
+	}
+	console.warn(
+		`⚠ latest.yml 与安装包不一致（${before.reasons.join("、")}）→ 已就地修正${synced.fixed ? "" : "（未改动）"}`,
+	);
+	return { status: "fixed" };
+}
+
 interface Artifact {
 	path: string;
 	/** R2 key（不含 bucket），如 releases/latest.yml */
@@ -251,6 +290,13 @@ if (import.meta.main) {
 	}
 
 	async function main() {
+		// 上传前独立复核 Windows 清单（打包侧漏检的历史实证见 guardWinManifest 注释）
+		const guard = guardWinManifest(releaseDir, version);
+		if (guard.status === "fixed") {
+			console.log("[publish-oss] ✅ Windows 清单已对齐安装包后上传");
+		} else if (guard.status === "skipped") {
+			console.log(`[publish-oss] 跳过 Windows 清单复核：${guard.reason}`);
+		}
 		// 版本历史作为清单类产物，跟 latest*.yml 一起最后上传
 		const artifacts = releaseArtifacts(releaseDir, version, historyFile);
 		if (artifacts.length === 0) {

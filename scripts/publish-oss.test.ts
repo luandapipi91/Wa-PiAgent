@@ -182,3 +182,59 @@ describe("hasWebsiteCorsRule", () => {
 		).toBe(false);
 	});
 });
+
+describe("guardWinManifest（上传前清单复核：堵住打包侧漏检导致 OTA 断更）", () => {
+	it("清单 sha512 与实际安装包不符 → 就地修正后再放行", async () => {
+		const { guardWinManifest } = await import("./publish-oss");
+		const dir = mkdtempSync(join(tmpdir(), "guard-win-"));
+		try {
+			const body = Buffer.from("signed-installer-bytes");
+			writeFileSync(join(dir, "WaPi-Setup-9.9.9.exe"), body);
+			writeFileSync(
+				join(dir, "latest.yml"),
+				"version: 9.9.9\nfiles:\n  - url: WaPi-Setup-9.9.9.exe\n    sha512: WRONG\n    size: 1\npath: WaPi-Setup-9.9.9.exe\nsha512: WRONG\n",
+			);
+			const r = guardWinManifest(dir, "9.9.9");
+			expect(r.status).toBe("fixed");
+			// 修正后清单必须与文件一致
+			const { checkWinYmlHash } = await import("../packages/desktop/scripts/win-sign.cjs");
+			const check = checkWinYmlHash({
+				ymlPath: join(dir, "latest.yml"),
+				installerPath: join(dir, "WaPi-Setup-9.9.9.exe"),
+			});
+			expect(check.ok).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("清单已一致 → 不动文件", async () => {
+		const { guardWinManifest } = await import("./publish-oss");
+		const dir = mkdtempSync(join(tmpdir(), "guard-win-ok-"));
+		try {
+			const body = Buffer.from("bytes");
+			writeFileSync(join(dir, "WaPi-Setup-9.9.9.exe"), body);
+			const { createHash } = await import("node:crypto");
+			const sha = createHash("sha512").update(body).digest("base64");
+			writeFileSync(
+				join(dir, "latest.yml"),
+				`version: 9.9.9\nfiles:\n  - url: WaPi-Setup-9.9.9.exe\n    sha512: ${sha}\n    size: ${body.length}\npath: WaPi-Setup-9.9.9.exe\nsha512: ${sha}\n`,
+			);
+			const r = guardWinManifest(dir, "9.9.9");
+			expect(r.status).toBe("ok");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("无 Windows 清单/安装包（mac-only 发版）→ 跳过", async () => {
+		const { guardWinManifest } = await import("./publish-oss");
+		const dir = mkdtempSync(join(tmpdir(), "guard-win-skip-"));
+		try {
+			const r = guardWinManifest(dir, "9.9.9");
+			expect(r.status).toBe("skipped");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
