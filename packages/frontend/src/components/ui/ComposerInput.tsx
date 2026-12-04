@@ -193,7 +193,7 @@ export function ComposerInput({
 	// 锁定：已有委派卡片 → 编辑器 contenteditable=false（真实浏览器下输入法/键盘/粘贴一律写不进），
 	// 文字置灰但可选中复制；依赖 beforeinput 逐事件拦截的旧方案在真实浏览器/IME 下不可靠，已废弃
 	const delegationLocked = delegationList.length > 0;
-	// 满额：达到 HOST_DELEGATION_MAX → 「+」卡片不渲染、@ 不再弹选择器（提示常驻）
+	// 满额：达到 HOST_DELEGATION_MAX → 「+」卡片不渲染、@ 不再弹选择器（不展示文字提示）
 	const delegationAtMax = delegationList.length >= HOST_DELEGATION_MAX;
 	// 锁定态下拖入/粘贴文件的冲突提示（渲染条件叠加 locked：删除卡片解锁后提示随之消失）
 	const [delegateAttachmentBlocked, setDelegateAttachmentBlocked] = useState(false);
@@ -278,7 +278,7 @@ export function ComposerInput({
 	// 检测当前 text 的触发状态。
 	// @ 智能体触发（委派直达规则，任务 12）仅当「整框只有 @查询词且无附件」时生效：
 	// - 附件存在同样算「有内容」（发附件的普通消息流程，不允许混入委派卡片）
-	// - 已有委派卡片且达到 HOST_DELEGATION_MAX 时 @ 不再弹选择器（显示 delegateMaxHint）
+	// - 已有委派卡片且达到 HOST_DELEGATION_MAX 时 @ 不再弹选择器
 	// 其余情况若末尾仍是 @查询词（前面有文字/附件），触发被阻断并显示 delegateBlockedHint
 	// （由下方 agentTriggerBlocked 派生；@ 被删掉或补上空格后提示自然消失）
 	const trigger: TriggerResult | null = useMemo(
@@ -293,7 +293,7 @@ export function ComposerInput({
 	);
 
 	// @ 触发被内容阻断：末尾是 @查询词但触发未生效（@ 前有文字，或有附件）。
-	// 满额态优先显示 delegateMaxHint（两者互斥，不叠双重提示）
+	// 满额态 @ 不触发选择器，也不显示 blocked 提示（满额不展示任何文字提示）
 	const agentTriggerBlocked = useMemo(() => {
 		if (!/@\S*$/.test(text)) return false;
 		return trigger?.type !== "agent";
@@ -990,7 +990,7 @@ export function ComposerInput({
 							/>
 						))}
 						{/* 「+」卡片入口（未满额时）：虚线边框，点击弹智能体列表（与 @ 列表同源）；
-							满额时不渲染，改显示 composer.delegateMaxHint（见下方提示区） */}
+							满额时不渲染，且不显示文字提示 */}
 						{!delegationAtMax && (
 							<button
 								ref={addCardRef}
@@ -1033,7 +1033,7 @@ export function ComposerInput({
 							title={t("composer.delegateBtnTitle")}
 							data-testid="composer-delegate-btn"
 						>
-							<Icon name="share" size={28} />
+							<Icon name="delegate" size={28} />
 						</button>
 						<RecordButton sessionId={sessionId} projectId={projectId} />
 						<input
@@ -1098,12 +1098,8 @@ export function ComposerInput({
 					{att.uploadError}
 				</div>
 			)}
-			{/* 委派触发/满额提示（互斥）：满额 max 常驻优先于内容 blocked；锁定态附件冲突提示独立展示 */}
-			{delegationAtMax && (
-				<div className="text-xs text-danger mt-2 px-1" data-testid="delegate-max-hint">
-					{t("composer.delegateMaxHint")}
-				</div>
-			)}
+			{/* 委派触发提示：满额时不展示任何文字提示（裁定：只隐藏「+」卡片），故 blocked 提示在满额时被抑制；
+			锁定态附件冲突提示独立展示 */}
 			{!delegationAtMax && agentTriggerBlocked && (
 				<div
 					className="text-xs text-danger mt-2 px-1"

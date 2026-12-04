@@ -1,6 +1,6 @@
 // ComposerInput 委派直达规则的集成测试（任务 1 重构版）：
 // 空框 @ 触发 / 有内容 blocked 提示（新文案指向派遣按钮）/ 锁定态 contenteditable=false /
-// 「+ 添加委派」卡片入口 / 工具栏「派遣」按钮入口 / 满额 max 提示 / 附件算内容 / 删卡片解锁。
+// 「+ 添加委派」卡片入口 / 工具栏「派遣」按钮入口（委派图标）/ 满 5 张无任何文字提示 / 附件算内容 / 删卡片解锁。
 // 面板文案 i18n 锁 zh（.env.test 的 WA_PI_LANG），文案断言直接锁 zh 措辞。
 // 说明：锁定态改为编辑器 contenteditable=false（不可编辑），不再有 beforeinput 拦截，
 // 相关 preventDefault 断言全部以「contenteditable 为 false」断言取代。
@@ -281,13 +281,23 @@ test("「+ 添加委派」卡片：锁定态托盘下方渲染虚线入口；点
 	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
 });
 
-test("delegations 达到 5 张（满额）：「+ 添加委派」卡片不渲染，显示 delegateMaxHint", () => {
+test("delegations 达到 5 张（满额）：「+ 添加委派」卡片不渲染，且不显示任何文字提示（含「最多 5 个」与 blocked 提示）", () => {
 	const five = Array.from({ length: 5 }, (_, i) => draft(`d${i}`));
 	render(<Harness initialDelegations={five} />);
 	expect(screen.queryByTestId("delegation-add-card")).toBeNull();
-	expect(screen.getByTestId("delegate-max-hint").textContent).toBe(
-		"最多 5 个委派",
-	);
+	// 满额不展示任何文字提示：max 提示已删除，blocked 提示也不显示
+	expect(screen.queryByTestId("delegate-max-hint")).toBeNull();
+	expect(screen.queryByText(/最多 5 个/)).toBeNull();
+	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
+});
+
+test("工具栏「派遣」按钮用委派图标（箭头指向小人）：svg data-icon=delegate，不再是 share", () => {
+	render(<Harness />);
+	const btn = screen.getByTestId("composer-delegate-btn");
+	const icon = btn.querySelector("svg");
+	expect(icon).toBeTruthy();
+	expect(icon?.getAttribute("data-icon")).toBe("delegate");
+	expect(btn.querySelector('[data-icon="share"]')).toBeNull();
 });
 
 test("工具栏「派遣」按钮：title 为 delegateBtnTitle；无文字/有文字/有卡片三种状态点击都弹智能体列表；选中 → 调 onAgentMention", async () => {

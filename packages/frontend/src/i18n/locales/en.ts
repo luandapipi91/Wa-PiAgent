@@ -89,7 +89,6 @@ const en = {
 			"Input has content — use the delegate button on the left to add a delegation",
 		delegateLockedPlaceholder:
 			"{{count}} delegation cards added · run in parallel after send · only @ agent allowed",
-		delegateMaxHint: "Up to 5 delegations",
 		delegateAttachmentBlockedHint:
 			"Attachments can't be sent together with delegation cards",
 		delegateBtnTitle: "Delegate to agent",

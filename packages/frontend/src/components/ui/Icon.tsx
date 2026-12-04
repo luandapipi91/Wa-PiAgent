@@ -219,6 +219,15 @@ const ICONS = {
 			<path d="M16 3.13a4 4 0 0 1 0 7.75" />
 		</>
 	),
+	// 派遣/委派：左侧水平箭头指向右侧小人
+	delegate: (
+		<>
+			<path d="M3 12h10" />
+			<path d="M9.5 8.5L13 12l-3.5 3.5" />
+			<circle cx="17.5" cy="7.5" r="3" />
+			<path d="M22.5 20v-1.5a4 4 0 0 0-4-4h-2a4 4 0 0 0-4 4V20" />
+		</>
+	),
 	robot: (
 		<>
 			<rect x="5" y="9" width="14" height="10" rx="2.5" />
@@ -614,6 +623,8 @@ export function Icon({
 			strokeLinejoin="round"
 			className={className}
 			style={style}
+			// 标记图标名：测试与排查可据此定位具体图标（如 data-icon="delegate"）
+			data-icon={name}
 			data-testid={testId}
 			aria-hidden="true"
 		>

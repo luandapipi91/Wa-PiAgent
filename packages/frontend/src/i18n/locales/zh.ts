@@ -85,7 +85,6 @@ const zh = {
 		delegateBlockedHint: "输入框有内容时请点左侧「派遣」按钮添加委派",
 		delegateLockedPlaceholder:
 			"已添加 {{count}} 张委派卡片 · 发送后并行执行 · 只能继续 @ 智能体",
-		delegateMaxHint: "最多 5 个委派",
 		delegateAttachmentBlockedHint: "附件不能与委派卡片同时发送",
 		delegateBtnTitle: "派遣给智能体",
 		delegateAddCard: "+ 添加委派",
