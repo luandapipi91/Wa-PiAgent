@@ -309,6 +309,13 @@ test.describe.serial("@ 智能体直达委派", () => {
 			timeout: 90_000,
 		});
 
+		// 6.5) 不刷新时卡片也变完成态（P-F1：agent_settled 静默重拉，权威行替换乐观行）。
+		// 审查建议修改 5：此前该断言只在 reload 后（盲区）——若 agent_settled 重拉信号
+		// 时序漂移（同会话内卡片永远「执行中」），E2E 不会红。等待上限 15s（重拉在 settle
+		// 之后异步完成）。
+		await expect(card.getByText("执行中")).toHaveCount(0, { timeout: 15_000 });
+		await expect(card.getByText("完成").first()).toBeVisible({ timeout: 15_000 });
+
 		// 7) reload → 卡片与回复仍在（历史回放：权威行完成态）
 		await page.reload();
 		await openSession(page, projectName, sessionId);
