@@ -151,6 +151,66 @@ test("打开附带开关：步进器默认 3，范围 1–10；显示「预计 �
 	expect(preview.textContent).toContain("好的，我来看一下日志。");
 });
 
+test("附带预览与「复制」按钮同口径：助手行是正文首行，不显示「调用 … ×N」工具统计行", () => {
+	// 一轮里有工具调用的 assistant（思考 + toolCall，无 text）与最终回复 assistant
+	const history = [
+		msg("user", "继续"),
+		{
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "内部思考" },
+					{ type: "toolCall", id: "c1", name: "bash", arguments: {} },
+				],
+			},
+		} as unknown as SessionMessage,
+		{
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "## 实现已完成\n验收证据齐全" }],
+			},
+		} as unknown as SessionMessage,
+	];
+	renderDialog({ history });
+	fireEvent.click(
+		screen.getByTestId("delegation-attach-toggle") as HTMLInputElement,
+	);
+	const preview = screen.getByTestId("delegation-attach-preview");
+	expect(preview.textContent).toContain("## 实现已完成");
+	expect(preview.textContent).not.toContain("调用");
+});
+
+test("附带预览：用户轮的图片附件在同行渲染为小缩略图，非图片附件渲染为回形针 + 文件名；附件尾段不当正文显示", () => {
+	const PNG = "I:/proj/.wa-pi/uploads/{A11F6-DB}.png";
+	const TXT = "I:/proj/notes.txt";
+	const history = [
+		// 只有图片、没有文字（首行为空）——正是用户反馈里显示成空「用户 ·」的形态
+		msg("user", `\n\nAttachments:\n[path:${PNG}]`),
+		msg("assistant", "截图里是个运行时报错。"),
+		msg("user", `另外还有个文件\n\nAttachments:\n[path:${TXT}]`),
+		msg("assistant", "收到。"),
+	];
+	renderDialog({ history });
+	fireEvent.click(
+		screen.getByTestId("delegation-attach-toggle") as HTMLInputElement,
+	);
+	const preview = screen.getByTestId("delegation-attach-preview");
+	// 图片：行内小缩略图（src 经 pathToUploadUrl 编码），无气泡 chip 的「图片N」文字标签
+	const imgs = preview.querySelectorAll("img");
+	expect(imgs).toHaveLength(1);
+	expect(imgs[0]!.getAttribute("src")).toContain(encodeURIComponent(PNG));
+	expect(preview.textContent).not.toContain("图片1");
+	// 缩略图与「用户 ·」标签同一行（同一个行容器），不单独占一行
+	const userLine = imgs[0]!.parentElement!;
+	expect(userLine.textContent).toContain("用户");
+	expect(userLine.textContent).not.toContain("助手");
+	// 尾段不作为正文显示（否则首行会是「Attachments:」）
+	expect(preview.textContent).not.toContain("Attachments:");
+	// 非图片附件：回形针 + 文件名
+	expect(preview.textContent).toContain("notes.txt");
+	expect(preview.querySelector('[data-testid="attach-preview-file"]')).toBeTruthy();
+});
+
 test("isHistoryAvailable=false：附带开关禁用并显示「新会话暂无历史记录」", () => {
 	renderDialog({ isHistoryAvailable: false });
 	const toggle = screen.getByTestId(

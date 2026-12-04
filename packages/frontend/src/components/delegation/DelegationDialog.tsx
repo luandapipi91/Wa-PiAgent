@@ -35,11 +35,19 @@ import { Icon } from "../ui/Icon";
 import { FilePicker } from "../ui/FilePicker";
 import { useAttachmentInput } from "../ui/use-attachment-input";
 import { imageOrdinals } from "../ui/attachment-labels";
-import { resolveAbsolutePath } from "../blocks/FilePill";
+import {
+	attachmentThumbSrc,
+	resolveAbsolutePath,
+} from "../blocks/FilePill";
 import { pathToUploadUrl } from "../../fs-client";
 import { useImageRevisionStore } from "../../store/image-revision";
 import { detectTrigger, filterItems } from "../../quick-invoke/trigger";
-import { textToHtml, expandTokens } from "../../quick-invoke/tokens";
+import {
+	parseAttachmentTailPaths,
+	renderAttachmentTail,
+	textToHtml,
+	expandTokens,
+} from "../../quick-invoke/tokens";
 import {
 	useSkillsStore,
 	selectAvailableSkillsForProject,
@@ -361,32 +369,30 @@ export function DelegationDialog(props: {
 	return (
 		<Modal onClose={props.onCancel} width={560} data-testid="delegation-dialog">
 			<div className="p-5 flex flex-col gap-3">
-				{/* 标题：头像 + 「委派给 · 名称」 */}
-				<header className="flex items-center gap-2">
+				{/* 标题行：头像 + 「委派给 · 名称」，右侧同一行是模型 / 思考选择器（默认 = 会话委派设置链） */}
+				<header className="flex items-center gap-3">
 					<AgentAvatar
 						avatar={agent.avatar}
 						background={agent.avatarColor}
-						className="w-6 h-6 rounded-full"
+						className="w-6 h-6 rounded-full shrink-0"
 						iconSize={16}
 						testId="delegation-dialog-avatar"
 					/>
-					<h2 className="text-sm font-medium text-primary truncate">
+					<h2 className="text-sm font-medium text-primary truncate min-w-0">
 						{t("delegation.dialog.title", { agent: agent.name })}
 					</h2>
+					<div className="ml-auto shrink-0 max-w-[60%]">
+						<DelegateSelector
+							model={model}
+							thinking={thinking}
+							models={models}
+							onChange={(patch) => {
+								if ("model" in patch) setModel(patch.model ?? null);
+								if ("thinking" in patch) setThinking(patch.thinking ?? null);
+							}}
+						/>
+					</div>
 				</header>
-
-				{/* 模型 / 思考：默认 = 会话委派设置链（defaults） */}
-				<div>
-					<DelegateSelector
-						model={model}
-						thinking={thinking}
-						models={models}
-						onChange={(patch) => {
-							if ("model" in patch) setModel(patch.model ?? null);
-							if ("thinking" in patch) setThinking(patch.thinking ?? null);
-						}}
-					/>
-				</div>
 
 				{/* 任务编辑区：右下角回形针；拖入文件在此容器上传 */}
 				<div
@@ -565,32 +571,62 @@ export function DelegationDialog(props: {
 					)}
 				</div>
 
-				{/* 只读预览：「用户 · 首行」/「助手 · 首行」各截 40 字 */}
-				{attachEnabled && isHistoryAvailable && previewRounds.length > 0 && (
-					<div
-						data-testid="delegation-attach-preview"
-						className="max-h-32 overflow-y-auto rounded-lg bg-surface-hover px-3 py-2 text-xs text-secondary flex flex-col gap-1"
-					>
-						{previewRounds.map((r, i) => (
-							<div key={i} className="flex flex-col gap-0.5">
-								<div className="truncate">
-									<span className="text-tertiary">
-										{t("delegation.dialog.attachPreviewUser")} ·{" "}
-									</span>
-									{clipLine(r.user)}
-								</div>
-								{r.assistant && (
-									<div className="truncate">
-										<span className="text-tertiary">
-											{t("delegation.dialog.attachPreviewAssistant")} ·{" "}
-										</span>
-										{clipLine(r.assistant)}
+					{/* 只读预览：「用户：首行」/「助手：首行」各截 40 字；用户轮的附件尾段不进正文：
+					    图片 → 行内 24px 小缩略图，非图片 → 回形针 + 文件名，都跟在用户行末尾（只读预览，不用气泡 chip 样式） */}
+					{attachEnabled && isHistoryAvailable && previewRounds.length > 0 && (
+						<div
+							data-testid="delegation-attach-preview"
+							className="max-h-32 overflow-y-auto rounded-lg bg-surface-hover px-3 py-2 text-xs text-secondary flex flex-col gap-1"
+						>
+							{previewRounds.map((r, i) => {
+								const { body } = renderAttachmentTail(r.user);
+								const thumbs: string[] = [];
+								const files: string[] = [];
+								for (const p of parseAttachmentTailPaths(r.user)) {
+									const src = attachmentThumbSrc(p, props.sessionId);
+									if (src) thumbs.push(src);
+									else files.push(p.split(/[\\/]/).pop() || p);
+								}
+								return (
+									<div key={i} className="flex flex-col gap-0.5">
+										<div className="flex items-center gap-1.5 min-w-0">
+											<span className="text-tertiary shrink-0">
+												{t("delegation.dialog.attachPreviewUser")}：
+											</span>
+											<span className="truncate min-w-0">{clipLine(body)}</span>
+											{thumbs.map((src, k) => (
+												<img
+													key={k}
+													src={src}
+													alt=""
+													draggable={false}
+													className="h-6 w-6 rounded-md object-cover border border-hairline shrink-0"
+												/>
+											))}
+											{files.map((name) => (
+												<span
+													key={name}
+													data-testid="attach-preview-file"
+													className="shrink-0 inline-flex items-center gap-0.5 px-1.5 rounded bg-surface text-tertiary"
+												>
+													<Icon name="paperclip" size={10} />
+													{name}
+												</span>
+											))}
+										</div>
+										{r.assistant && (
+											<div className="truncate">
+												<span className="text-tertiary">
+													{t("delegation.dialog.attachPreviewAssistant")}：
+												</span>
+												{clipLine(r.assistant)}
+											</div>
+										)}
 									</div>
-								)}
-							</div>
-						))}
-					</div>
-				)}
+								);
+							})}
+						</div>
+					)}
 
 				{/* 底部按钮（右对齐） */}
 				<footer className="flex justify-end gap-2">
