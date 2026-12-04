@@ -600,9 +600,14 @@ export function ComposerInput({
 		// @ 之后继续打查询词放行（最终审查 P-F2）：text 处于 /^@\S*$/ 形态时，
 		// insertText 只会积累查询词字符（裸 @/查询词被发送守卫视为空，语义自洽），
 		// 不破坏锁定态——否则第 2–5 张卡片无法打字过滤，只能裸 @ 滚列表。
-		// 敲过空格（如 "@E x"）形态已破坏，选择器已关，仍拦截。
+		// insertCompositionText 一并放行（审查建议修改 3）：中文 IME 组词期间的
+		// beforeinput inputType 是 insertCompositionText（≠ insertText），本产品
+		// 主用户群用 IME 打拼音过滤中文 displayName，不放行则 P-F2 只修了一半
+		//（preventDefault 对 composition 事件的效果跨浏览器不一致，Chromium 可能真拦）。
+		// 敲过空格（如 "@E x"）形态已破坏，选择器已关，仍拦截（含 IME）。
 		if (
-			native.inputType === "insertText" &&
+			(native.inputType === "insertText" ||
+				native.inputType === "insertCompositionText") &&
 			/^@\S*$/.test(text)
 		)
 			return;

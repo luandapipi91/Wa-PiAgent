@@ -349,6 +349,27 @@ test("锁定态 @ 后续查询词输入放行：text=@（/^@\S*$/ 形态）inser
 	);
 });
 
+test("锁定态中文 IME 组词放行：/^@\S*$/ 形态下 insertCompositionText 不被阻止；含空格后仍被拦截（审查建议 3）", () => {
+	render(<Harness initialDelegations={[draft("d1")]} />);
+	const editor = screen.getByRole("textbox");
+	typeText(editor, "@");
+	// IME 组词期间（inputType=insertCompositionText，data 为拼音串）在 / 定形下放行——
+	// 中文用户打拼音过滤智能体名（菜单项是中文 displayName）不被拦
+	expect(
+		fireBeforeInput(editor, "insertCompositionText", "zhw").defaultPrevented,
+	).toBe(false);
+	// text="@智能"（组词已上屏、仍无空格）继续组词同样放行
+	typeText(editor, "@智能");
+	expect(
+		fireBeforeInput(editor, "insertCompositionText", "zhwenti").defaultPrevented,
+	).toBe(false);
+	// 敲过空格（"@智能 x"，形态已破坏）→ IME 组词也拦
+	typeText(editor, "@智能 x");
+	expect(
+		fireBeforeInput(editor, "insertCompositionText", "y").defaultPrevented,
+	).toBe(true);
+});
+
 test("锁定态回形针按钮禁用（附件与卡片互斥）；删卡片后恢复可用", async () => {
 	render(<Harness initialDelegations={[draft("d1")]} />);
 	const attachBtn = screen.getByTestId(
