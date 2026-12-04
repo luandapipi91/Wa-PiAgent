@@ -4,7 +4,7 @@ import { useSessionStore } from "../../store/session";
 import { Icon } from "../ui/Icon";
 import { mediaKindOf, parseFilePath } from "./file-path";
 import type { MediaItem } from "./media-utils";
-import { statFilesBatched } from "../../fs-client";
+import { statFilesBatched, pathToUploadUrl } from "../../fs-client";
 import { openFileOrPreview } from "../../open-file-preview";
 import { resolveSessionCwd as resolveSessionCwdPure } from "@wa-pi/shared";
 
@@ -42,6 +42,18 @@ export function resolveAbsolutePath(path: string, sessionId: string): string {
   const cwd = resolveSessionCwd(sessionId);
   if (!cwd) return path;
   return normalizeSlashes(cwd.replace(/\/+$/, "") + "/" + path);
+}
+
+/** 附件路径 → 图片缩略图 URL（供 innerHTML 注入的附件 chip 用）：按扩展名判图片，
+ *  非图片返回 undefined（调用方按「附件:文件名」渲染）。与 TaskChips / AttachmentChip 的
+ *  thumbnailSrc 同一口径：resolveAbsolutePath → pathToUploadUrl（路径经 encodeURIComponent，
+ *  含 {}、空格、# 的上传文件名也能加载）。 */
+export function attachmentThumbSrc(
+  rawPath: string,
+  sessionId: string,
+): string | undefined {
+  const abs = resolveAbsolutePath(rawPath, sessionId);
+  return mediaKindOf(abs) === "image" ? pathToUploadUrl(abs) : undefined;
 }
 
 /** 文件路径胶囊：stat 探测文件存在性，不存在则回退纯文本。

@@ -74,7 +74,7 @@ import {
 import { ToolCallsSegment } from "./blocks/ToolCallNested";
 import { AnsiText } from "./ui/AnsiText";
 import { mediaKindOf } from "./blocks/file-path";
-import { resolveAbsolutePath } from "./blocks/FilePill";
+import { attachmentThumbSrc, resolveAbsolutePath } from "./blocks/FilePill";
 import { openFileOrPreview } from "../open-file-preview";
 import {
 	textToHtml,
@@ -1623,6 +1623,8 @@ export const MessageRow = memo(function MessageRow({
 		// body 传入后续链路（替代原 stripAttachmentRefs 的剥除职责）
 		const { body, html: attachmentHtml } = renderAttachmentTail(
 			typeof m.content === "string" ? m.content : (m.content?.[0]?.text ?? ""),
+			// 图片附件渲染为「缩略图 + 图片:文件名」，非图片维持「附件:文件名」
+			{ thumbnailSrc: (p) => attachmentThumbSrc(p, sessionId) },
 		);
 		const displayText = restoreFilePathTokens(
 			restoreKnownCommands(
@@ -1645,6 +1647,7 @@ export const MessageRow = memo(function MessageRow({
 					(row.main.attachments ?? [])
 						.filter((a) => "path" in a)
 						.map((a) => (a as { path: string }).path),
+					{ thumbnailSrc: (p) => attachmentThumbSrc(p, sessionId) },
 				);
 		const chipHtml = attachmentHtml || localChipHtml;
 		const displayHtml = chipHtml ? `${base} ${chipHtml}` : base;
