@@ -1,4 +1,5 @@
 ## 2026-12-04
+- chore(release): 0.12.1 发版——随包收入编辑卡片 diff 高亮主题色修复（6ac56306）与发版清单复核守卫（dd470d81）；发布说明按实际改动写（修复 1）
 - fix(frontend): edit 卡片行内差异高亮（<mark>）改用主题色——原来的 `bg-success/30` / `bg-danger/30` 在 Tailwind 3 下对 `var(--success)` 不生成（颜色值无 alpha 占位符），mark 退回浏览器默认黄底，深色主题（像素）下黄块配浅字看不清；改为 `diff-mark/-add/-del` 语义类，styles.css 用 `color-mix(in srgb, var(--success|danger) 26%, transparent)` 生成半透明底、文字继承行内色；新增组件测试 2 例 + E2E 按 7 套主题断言合成底色非 UA 黄且 WCAG AA 对比度 ≥4.5（8 passed）
 - fix(scripts): 发版前新增 Windows 清单独立复核 guardWinManifest——0.12.0 实测打包侧 verifyWindowsRelease 误报「一致」（afterAllArtifactBuild 二次签名改了安装包字节，latest.yml 仍记签名前 sha512 且 size 恰好相同），错误清单上线会让 electron-updater 校验失败即 Windows OTA 断更；publish-oss 上传前用同一实现对就地校正、校正不了就拒绝上传，3 条单测（失配修正/已一致不动/mac-only 跳过）
 - chore(release): 0.12.0 发版——随包收入 @ 直达委派（v0.11.0 后 90+ 提交主体）、会话目录设置、pi 1.8.0 升级与委派交互全套修复；发布说明按实际改动写（新增 2 / 改进 3 / 修复 4）；mac zip 208926414 / win exe 188232680
