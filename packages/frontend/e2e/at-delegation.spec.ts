@@ -1,6 +1,6 @@
 // @ 智能体直达委派 E2E（Layer 4，任务 15）
 //
-// 五个用例：
+// 六个用例：
 //   ① 全流程：空框 @ → 选择器 → 选 Explore → 弹窗填任务 → 确认 → 卡片 + 锁定占位
 //      → 点托盘「+」卡片加第二张 → 发送 → 卡片执行中 → 两行完成 → 主智能体回复 → reload 后卡片与回复仍在
 //   ② 有内容时 @ 不触发：阻断提示可见（引导点「派遣」按钮的新文案）、无选择器
@@ -9,6 +9,9 @@
 //   ⑤ 文字 + 派遣按钮：输入文字 → 工具栏「派遣」→ 选 Explore → 确认后锁定
 //      （contenteditable=false、文字保留）→ 发送 → 卡片消失、编辑器恢复可编辑且文字保留
 //      → 卡片完成 + 主回复 → 再点发送为普通消息（prompt 无 delegations）
+//   ⑥ 新会话页直达委派：new-session-pane 发送（不走 optimisticSend、只写回滚凭据）
+//      → 执行期间（回合未结束）消息列表出现合成的委派卡片（执行中 + 任务行）
+//      → 点任务行「详情」开转录弹窗（标题含 Explore）→ 回合结束后卡片变完成态
 //
 // 不依赖真模型（确定性、零成本）：beforeAll 起本地假 OpenAI 兼容服务（Node http，
 // 移植自 packages/kernel/src/__tests__/host-delegation-delivery.integration.test.ts 的
@@ -612,5 +615,84 @@ test.describe.serial("@ 智能体直达委派", () => {
 				{ timeout: 90_000 },
 			)
 			.toContain(PNG_SIG);
+	});
+
+	test("新会话页直达委派：执行期间合成卡片可见 → 详情弹窗 → 完成态", async ({
+		page,
+	}) => {
+		test.setTimeout(180_000);
+		const projectName = `e2e-at-new-${randomUUID().slice(0, 8)}`;
+		await createProject(projectName, `/tmp/${projectName}`);
+		// 不预建会话壳：走「开始新会话」页路径——NewSessionPane 不走 optimisticSend，
+		// 只写回滚凭据（hostEchoBySession），卡片行须由进度事件合成（任务 2 修复的路径）
+
+		await setUiPrefs(page, "zh", { collapseProcessByDefault: false });
+		await page.goto("/");
+		await expect(page.getByTestId("new-session-pane")).toBeVisible({
+			timeout: 15_000,
+		});
+		await selectModel(page, MODEL_ID);
+
+		// 挂起子代理请求，拉大「回合未结束」的断言窗口（复用用例③的 holdMs 机制）
+		holdMs = 8_000;
+
+		// 空框 @ → 选 Explore → 弹窗填任务 → 确认（托盘卡片）
+		const textbox = page.locator(
+			'[data-testid="composer-input"] [contenteditable]',
+		);
+		await textbox.fill("@");
+		const menu = page.getByTestId("quick-invoke-menu");
+		await expect(menu).toBeVisible();
+		await menu.getByText(EXPLORE_ITEM, { exact: true }).click();
+		await expect(page.getByTestId("delegation-dialog")).toBeVisible();
+		await page
+			.getByTestId("delegation-task-input")
+			.fill(`${STOP_TASK_MARK} 只回复 DIRECT-OK`);
+		await page.getByTestId("delegation-confirm").click();
+		await expect(
+			page.getByTestId("delegation-tray").getByTestId("delegation-card"),
+		).toHaveCount(1);
+
+		// 发送 → 乐观建会话并进入会话视图
+		await page.getByTestId("composer-send").click();
+		await expect(page.getByTestId("session-view")).toBeVisible({
+			timeout: 15_000,
+		});
+
+		// 回合结束前：合成的委派卡片行可见（修复点：新会话页路径此前无卡片），
+		// 主回复未出现、btn-stop 仍在
+		const card = page.getByTestId("delegate-card");
+		await expect(card).toBeVisible({ timeout: 30_000 });
+		await expect(page.getByTestId("btn-stop")).toBeVisible();
+		await expect(
+			page.getByTestId("text-block").filter({ hasText: /^DIRECT-OK$/ }),
+		).toHaveCount(0);
+		// 执行中 meta + 任务行（首个进度帧即合成，任务行随之渲染）
+		await expect(card.getByText("执行中").first()).toBeVisible();
+		const progress = card.locator('[data-testid^="delegate-progress-"]');
+		await expect(progress).toBeVisible({ timeout: 30_000 });
+		await expect(progress.getByText(/任务 1：/)).toBeVisible();
+
+		// 点任务行「详情」（整行 aria-label=委托详情 Explore）→ 转录弹窗（标题含 Explore）
+		await progress.getByRole("button", { name: /委托详情/ }).click();
+		const modal = page.getByTestId("subagent-transcript-modal");
+		await expect(modal).toBeVisible({ timeout: 15_000 });
+		await expect(modal.getByText("委托详情")).toBeVisible();
+		await expect(modal.getByTestId("transcript-meta")).toContainText("Explore");
+		// 关闭弹窗再等回合结束（弹窗有轮询，关闭避免干扰后续断言）
+		await modal.getByRole("button", { name: "关闭" }).click();
+		await expect(modal).toHaveCount(0);
+
+		// 回合结束 → 卡片变完成态（复用用例①口径：exact 匹配避开任务行统计文案子串）
+		holdMs = 0;
+		await expect(page.getByTestId("btn-stop")).toHaveCount(0, {
+			timeout: 90_000,
+		});
+		await expect(card.getByText("执行中", { exact: true })).toHaveCount(0, {
+			timeout: 15_000,
+		});
+		await expect(card.getByText("完成", { exact: true })).toBeVisible({
+			timeout: 15_000,
+		});
 	});
 });
