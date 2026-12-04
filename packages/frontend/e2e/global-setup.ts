@@ -63,6 +63,16 @@ async function globalSetup() {
 	mkdirSync(join(E2E_WA_PI_DIR, "agents"), { recursive: true });
 	writeFileSync(join(E2E_WA_PI_DIR, "agents", "dev.md"), DEV_AGENT_MD, "utf8");
 
+	// 关闭 pi 自动缩图（images.autoResize）：缩图在 worker 线程里加载 photon wasm，E2E 内核拉起的
+	// 主智能体进程里加载失败，图片会被换成「[Image omitted]」占位——主智能体收图链路在 E2E 里
+	// 不可用。关掉后 PNG/JPEG 原样内联（normalizeImage 不依赖 wasm）。kernel 启动会读该文件
+	// 补齐 shellPath/defaultTools 等默认键，不会抹掉这里的设置。
+	writeFileSync(
+		join(E2E_WA_PI_DIR, "settings.json"),
+		JSON.stringify({ images: { autoResize: false } }, null, 2),
+		"utf8",
+	);
+
 	// 预置「存量受限智能体」：显式白名单且没配 agent-browser（升级前的存量形态）。
 	// kernel 启动迁移（configStore.migrateAgentBrowserTools）会给它回填 mcp__agent_browser__*
 	// （默认打开），供智能体 MCP tab 的组开关「显示开启」断言——验证回填迁移 + UI 通配展开完整链路。
