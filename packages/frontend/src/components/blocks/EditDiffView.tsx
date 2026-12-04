@@ -327,8 +327,8 @@ function renderCode(
 			<mark
 				className={
 					row.kind === "del"
-						? "bg-danger/30 rounded-[2px] text-inherit"
-						: "bg-success/30 rounded-[2px] text-inherit"
+						? "diff-mark diff-mark-del"
+						: "diff-mark diff-mark-add"
 				}
 			>
 				{changed}

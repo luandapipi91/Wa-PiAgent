@@ -197,4 +197,101 @@ test.describe.serial("edit 卡片新版 diff 渲染", () => {
 			),
 		});
 	});
+
+	// 行内高亮回归：<mark> 曾经用了 bg-success/30 / bg-danger/30，而 Tailwind 3
+	// 不给 var(--success) 这类颜色生成 /opacity 类，类名不生效 → mark 退回浏览器
+	// 默认的黄底 + 浅字，深色主题（像素等）下整块看不清。这里在真实浏览器里按主题
+	// 逐个断言最终合成出的底色不是 UA 黄，且与文字对比度达到 WCAG AA。
+	const MARK_THEMES = [
+		"light",
+		"dark",
+		"newspaper",
+		"pixel",
+		"cyber",
+		"gilded",
+		"tactical",
+	] as const;
+	for (const theme of MARK_THEMES) {
+		test(`${theme} 主题下词级高亮可见且可读（不是 UA 黄底）`, async ({
+			page,
+		}) => {
+			seedSession();
+			await injectMessages(page);
+
+			await setUiPrefs(page, "zh", { themeMode: theme });
+			await page.goto("/");
+			await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+			const row = page.getByTestId(`session-${SESSION_ID}`);
+			await expect(row).toBeVisible({ timeout: 10_000 });
+			await row.click();
+			await expect(page.getByTestId("session-view")).toBeVisible({
+				timeout: 10_000,
+			});
+			await page.getByTestId("turn-summary").click();
+			const card = page.getByTestId(`toolcall-${TOOLCALL_ID}`);
+			await expect(card).toBeVisible({ timeout: 10_000 });
+			await page.getByTestId(`toolcall-${TOOLCALL_ID}-header`).click();
+			const body = page.getByTestId(`toolcall-${TOOLCALL_ID}-body`);
+			await expect(body).toBeVisible();
+
+			const marks = body.locator("mark");
+			await expect(marks).toHaveCount(2);
+
+			// 从 mark 往上逐层合成半透明背景，得到实际呈现的底色，再算 WCAG 对比度。
+			const measured = await marks.first().evaluate((el) => {
+				const parse = (c: string) => {
+					const n = (c.match(/[\d.]+/g) ?? ["0", "0", "0"]).map(Number);
+					return { r: n[0], g: n[1], b: n[2], a: n[3] ?? 1 };
+				};
+				const over = (
+					top: { r: number; g: number; b: number; a: number },
+					bottom: { r: number; g: number; b: number; a: number },
+				) => ({
+					r: top.r * top.a + bottom.r * (1 - top.a),
+					g: top.g * top.a + bottom.g * (1 - top.a),
+					b: top.b * top.a + bottom.b * (1 - top.a),
+					a: 1,
+				});
+				const layers: { r: number; g: number; b: number; a: number }[] = [];
+				let node: HTMLElement | null = el as HTMLElement;
+				while (node) {
+					const c = parse(getComputedStyle(node).backgroundColor);
+					if (c.a > 0) layers.push(c);
+					node = node.parentElement;
+				}
+				// layers[0] 是 mark 自己，依次往上叠；最底下补一个不透明画布兜底
+				let bg = { r: 0, g: 0, b: 0, a: 1 };
+				for (let i = layers.length - 1; i >= 0; i--) bg = over(layers[i], bg);
+
+				const cs = getComputedStyle(el);
+				const fg = parse(cs.color);
+				const lum = (c: { r: number; g: number; b: number }) => {
+					const f = (v: number) => {
+						const s = v / 255;
+						return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+					};
+					return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+				};
+				const l1 = lum(fg);
+				const l2 = lum(bg);
+				return {
+					markBg: cs.backgroundColor,
+					fg: cs.color,
+					ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05),
+				};
+			});
+
+			// 不能再是 UA 默认的纯黄
+			expect(measured.markBg).not.toMatch(/255,\s*255,\s*0/);
+			// 11px 等宽小字按 WCAG AA 正文标准要有 4.5:1
+			expect(measured.ratio).toBeGreaterThanOrEqual(4.5);
+
+			await card.screenshot({
+				path: join(
+					process.env.TEMP || "/tmp",
+					`edit-diff-card-${theme}-${Date.now()}.png`,
+				),
+			});
+		});
+	}
 });

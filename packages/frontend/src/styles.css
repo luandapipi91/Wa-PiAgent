@@ -1753,6 +1753,28 @@ input[type="range"]::-moz-range-thumb {
 	border-radius: var(--rounded-sm);
 }
 
+
+/* ===== 行内差异高亮（EditDiffView 的 <mark>）=====
+   不能用 Tailwind 的 bg-success/30 / bg-danger/30：Tailwind 3 不给 var(--success)
+   这类颜色生成 /opacity 类，类名不生效，<mark> 会退回浏览器默认的黄底——在深色主题
+   （像素等）上黄块配浅字看不清。这里用 color-mix 基于各主题 token 生成半透明底，
+   文字沿用行内文字色（.diff-mark 的 color: inherit），八套主题下都有足够对比。
+   位置：放在跨主题收敛段内，不能落到文件末尾的战术装饰切片里。 */
+.diff-mark {
+	/* 显式清掉 UA 默认的黄底黑字，color-mix 不可用时退化为无底但文字仍可读 */
+	background-color: transparent;
+	color: inherit;
+	border-radius: 2px;
+}
+
+.diff-mark-add {
+	background-color: color-mix(in srgb, var(--success) 26%, transparent);
+}
+
+.diff-mark-del {
+	background-color: color-mix(in srgb, var(--danger) 26%, transparent);
+}
+
 /* 标题栏（设计稿 .tb-title）：衬线金字 wordmark + 金色副标，居中单行 */
 :root[data-theme="gilded"] .titlebar-wordmark {
 	font-family: var(--font-serif);
