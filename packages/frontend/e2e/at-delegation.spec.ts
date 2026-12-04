@@ -1,11 +1,14 @@
 // @ 智能体直达委派 E2E（Layer 4，任务 15）
 //
-// 四个用例（简报 task-15）：
+// 五个用例：
 //   ① 全流程：空框 @ → 选择器 → 选 Explore → 弹窗填任务 → 确认 → 卡片 + 锁定占位
-//      → 再 @ 第二张 → 发送 → 卡片执行中 → 两行完成 → 主智能体回复 → reload 后卡片与回复仍在
-//   ② 有内容时 @ 不触发：阻断提示可见、无选择器
+//      → 点托盘「+」卡片加第二张 → 发送 → 卡片执行中 → 两行完成 → 主智能体回复 → reload 后卡片与回复仍在
+//   ② 有内容时 @ 不触发：阻断提示可见（引导点「派遣」按钮的新文案）、无选择器
 //   ③ 执行中点停止：卡片中断态（历史权威行）、主回合不继续
 //   ④ 拖图片到弹窗任务编辑区：chip 出现、子代理请求体携带图片内容
+//   ⑤ 文字 + 派遣按钮：输入文字 → 工具栏「派遣」→ 选 Explore → 确认后锁定
+//      （contenteditable=false、文字保留）→ 发送 → 卡片消失、编辑器恢复可编辑且文字保留
+//      → 卡片完成 + 主回复 → 再点发送为普通消息（prompt 无 delegations）
 //
 // 不依赖真模型（确定性、零成本）：beforeAll 起本地假 OpenAI 兼容服务（Node http，
 // 移植自 packages/kernel/src/__tests__/host-delegation-delivery.integration.test.ts 的
@@ -264,9 +267,8 @@ test.describe.serial("@ 智能体直达委派", () => {
 		await expect(tray.getByTestId("delegation-card")).toHaveCount(1);
 		await expect(textbox).toHaveAttribute("data-placeholder", /委派卡片/);
 
-		// 3) 锁定态再 @ 一张（只能继续 @ 智能体）
-		await textbox.click();
-		await textbox.pressSequentially("@");
+		// 3) 点托盘「+」卡片加第二张（锁定态编辑器不可编辑，追加入口是 delegation-add-card）
+		await page.getByTestId("delegation-add-card").click();
 		await expect(menu).toBeVisible();
 		await menu.getByText(EXPLORE_ITEM, { exact: true }).click();
 		await expect(page.getByTestId("delegation-dialog")).toBeVisible();
