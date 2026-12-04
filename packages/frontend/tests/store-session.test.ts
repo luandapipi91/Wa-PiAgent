@@ -440,7 +440,7 @@ test("agent_settled：已空闲则不产生状态变更（避免无效渲染）"
 	expect(after.streamingBySession).toBe(before.streamingBySession);
 });
 
-// ── agent_settled × 委派卡片终态兜底（P-F1）：静默重拉历史 + 清凭据 ──
+// ── agent_settled × 委派卡片终态兜底（P-F1）：静默重拉历史 + 按批次清凭据（多槽） ──
 
 test("agent_settled：存在乐观 host 行（subagents=[]）→ 静默重拉历史，权威行替换乐观行并清除凭据", async () => {
 	getCalls = 0;
@@ -448,7 +448,7 @@ test("agent_settled：存在乐观 host 行（subagents=[]）→ 静默重拉历
 		statusBySession: { s1: "thinking" },
 		thinkingSinceBySession: { s1: 333 },
 		hostEchoBySession: {
-			s1: { delegationId: "host_a", drafts: [] },
+			s1: { host_a: [] },
 		},
 		messagesBySession: {
 			s1: [
@@ -523,13 +523,13 @@ test("agent_settled：存在乐观 host 行（subagents=[]）→ 静默重拉历
 	mockMessages.messages = [];
 });
 
-test("agent_settled：仅凭据记录（运行中排队发送的批次，无乐观行）→ 同样触发重拉并清凭据", async () => {
+test("agent_settled：仅凭据记录（运行中排队发送的批次，行未出现）→ 触发重拉但凭据保留（只清已结束批次）", async () => {
 	getCalls = 0;
 	useSessionStore.setState({
 		statusBySession: { s1: "thinking" },
 		thinkingSinceBySession: { s1: 333 },
 		hostEchoBySession: {
-			s1: { delegationId: "host_q", drafts: [] },
+			s1: { host_q: [] },
 		},
 		messagesBySession: {},
 	});
@@ -537,8 +537,12 @@ test("agent_settled：仅凭据记录（运行中排队发送的批次，无乐�
 		.getState()
 		.handleSDKEvent("s1", envelope({ type: "agent_settled" }));
 	await new Promise((r) => setTimeout(r, 0));
+	// 重拉发生（凭据触发），但批次行尚未出现（无 custom 行）→ 凭据保留：
+	// 该批次校验失败窗口未过，且重拉在途时新写入的凭据不被误清（多槽竞态关闭）
 	expect(getCalls).toBeGreaterThan(0);
-	expect(useSessionStore.getState().hostEchoBySession["s1"]).toBeUndefined();
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toEqual({
+		host_q: [],
+	});
 	useSessionStore.setState({ hostEchoBySession: {} });
 });
 

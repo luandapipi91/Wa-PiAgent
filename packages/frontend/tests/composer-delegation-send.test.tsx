@@ -27,6 +27,7 @@ import { useComposerPrefsStore } from "../src/store/composer-prefs";
 import type { DelegationDraft } from "../src/store/composer-prefs";
 import type { AgentConfig, DelegationSpec } from "@wa-pi/shared";
 import { buildHostDelegationUserText } from "@wa-pi/shared";
+import type { SDKEventEnvelope } from "@wa-pi/shared";
 import { expandTokens } from "../src/quick-invoke/tokens";
 
 const sent: { path: string; body?: any }[] = [];
@@ -231,6 +232,8 @@ beforeEach(() => {
 		statusBySession: {},
 		optimisticEchoBySession: {},
 		queueBySession: {},
+		// 多槽凭据跨用例清空：单槽时同会话新写入会覆盖旧键，多槽后残留会污染断言
+		hostEchoBySession: {},
 	});
 	useCommandsStore.setState({ commands: [], allCommands: [], loading: false });
 	useSkillsStore.setState({
@@ -395,9 +398,9 @@ test("optimisticSend 带 host：store 立即出现 user 消息与 role=custom(wa
 	expect(custom.details.subagents).toEqual([]);
 	expect(custom.details.interrupted).toBe(false);
 	// 回滚凭据已记录
+	// 多槽：按批次 id 分键
 	expect(useSessionStore.getState().hostEchoBySession["s1"]).toEqual({
-		delegationId: "host_x1",
-		drafts: [d],
+		host_x1: [d],
 	});
 });
 
@@ -450,7 +453,7 @@ test("rollbackHostDelegation：删除末尾匹配的乐观 user+custom 行、返
 					},
 				],
 			},
-			hostEchoBySession: { s1: { delegationId: "host_x2", drafts: [d] } },
+			hostEchoBySession: { s1: { host_x2: [d] } },
 		});
 	});
 	const drafts2 = useSessionStore.getState().rollbackHostDelegation("s1");
@@ -783,12 +786,132 @@ test("rollbackHostDelegation：expectedDelegationId 与凭据不等 → 返回 n
 	).toBeNull();
 	expect(useSessionStore.getState().messagesBySession["s1"]!.length).toBe(2);
 	expect(useSessionStore.getState().hostEchoBySession["s1"]).toEqual({
-		delegationId: "host_A",
-		drafts: [d],
+		host_A: [d],
 	});
 	// 匹配（或未传）→ 正常回滚
 	expect(
 		useSessionStore.getState().rollbackHostDelegation("s1", "host_A"),
 	).toEqual([d]);
 	expect(useSessionStore.getState().messagesBySession["s1"]).toEqual([]);
+});
+
+/** 构造 sdk:event 信封的便捷工厂（多槽 settle 用例用，同 store-session.test.ts） */
+function envelope(
+	event: SDKEventEnvelope["event"],
+	sessionId = "s1",
+): SDKEventEnvelope {
+	return {
+		type: "sdk:event",
+		projectId: "p1",
+		sessionId,
+		agentName: "dev",
+		event,
+	};
+}
+
+// ── 回滚凭据多槽（审查建议修改 4）：busy 排队连发不覆盖、按批次精确回滚、settle 只清已结束批次 ──
+
+test("回滚凭据多槽：忙时连发两条 host（排队）→ 两条凭据都在，互不覆盖", () => {
+	useSessionStore.setState({ hostEchoBySession: {} });
+	const dA = { ...makeDraft(), id: "dA" };
+	const dB = { ...makeDraft(), id: "dB" };
+	act(() => {
+		useSessionStore.getState().optimisticSend("s1", "已委派：批次 A", "dev", undefined, {
+			delegationId: "host_A",
+			delegations: [expectedSpec(dA)],
+			drafts: [dA],
+		});
+	});
+	// 第二批排队发送（不追加乐观行，只补写凭据——Composer 排队分支同形状）
+	act(() => {
+		useSessionStore.getState().recordHostDelegationEcho("s1", "host_B", [dB]);
+	});
+	const byId = useSessionStore.getState().hostEchoBySession["s1"]!;
+	expect(Object.keys(byId).sort()).toEqual(["host_A", "host_B"]);
+	expect(byId["host_A"]).toEqual([dA]);
+	expect(byId["host_B"]).toEqual([dB]);
+	useSessionStore.setState({ hostEchoBySession: {} });
+});
+
+test("回滚凭据多槽：带批次 A 的 delegationId 的错误 → 只还 A 的卡片，B 的凭据保留", () => {
+	const dA = { ...makeDraft(), id: "dA" };
+	const dB = { ...makeDraft(), id: "dB" };
+	act(() => {
+		useSessionStore.getState().optimisticSend("s1", "已委派：批次 A", "dev", undefined, {
+			delegationId: "host_A",
+			delegations: [expectedSpec(dA)],
+			drafts: [dA],
+		});
+		act(() => {
+			useSessionStore.getState().recordHostDelegationEcho("s1", "host_B", [dB]);
+		});
+	});
+	// 批次 A 校验失败（错误带 delegationId=host_A）
+	const drafts = useSessionStore.getState().rollbackHostDelegation("s1", "host_A");
+	expect(drafts).toEqual([dA]);
+	// A 的乐观 user + custom 两行被删（B 排队无行）
+	expect(useSessionStore.getState().messagesBySession["s1"]).toEqual([]);
+	// A 的键被消费、B 的凭据保留（B 后续失败仍可还卡片）
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toEqual({
+		host_B: [dB],
+	});
+	useSessionStore.setState({ hostEchoBySession: {} });
+});
+
+test("agent_settled 重拉后只清已结束批次：A 权威行（subagents 非空）清除，B 乐观行（subagents=[]）保留", async () => {
+	const dA = { ...makeDraft(), id: "dA" };
+	const dB = { ...makeDraft(), id: "dB" };
+	// A 已结束（权威行 subagents=[...] 已落盘）；B 仍是乐观行（subagents=[]）
+	useSessionStore.setState({
+		statusBySession: { s1: "thinking" },
+		thinkingSinceBySession: { s1: 333 },
+		hostEchoBySession: {
+			s1: { host_A: [dA], host_B: [dB] },
+		},
+		messagesBySession: {
+			s1: [
+				{
+					message: {
+						role: "custom",
+						customType: "wa-pi-delegation",
+						content: "【委派结果】",
+						display: true,
+						timestamp: 100,
+						details: {
+							toolCallId: "host_A",
+							delegations: [],
+							subagents: [{ status: "completed" }],
+							interrupted: false,
+						},
+					},
+					sessionId: "s1",
+				},
+				{
+					message: {
+						role: "custom",
+						customType: "wa-pi-delegation",
+						content: "",
+						display: true,
+						timestamp: 200,
+						details: {
+							toolCallId: "host_B",
+							delegations: [],
+							subagents: [],
+							interrupted: false,
+						},
+					},
+					sessionId: "s1",
+				},
+			],
+		},
+	});
+	useSessionStore
+		.getState()
+		.handleSDKEvent("s1", envelope({ type: "agent_settled" }));
+	await new Promise((r) => setTimeout(r, 0));
+	// 只清已结束批次：A 的键清除、B 的键保留
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toEqual({
+		host_B: [dB],
+	});
+	useSessionStore.setState({ hostEchoBySession: {} });
 });

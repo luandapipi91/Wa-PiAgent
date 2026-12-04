@@ -308,10 +308,10 @@ test("重发：请求体带新批次 delegationId（host_ 前缀，不等于历�
 	expect(card.details.toolCallId).toBe(newId); // 卡片行 id 与请求体一致
 	expect(card.details.delegations).toEqual(delegations);
 	expect(card.details.subagents).toEqual([]);
-	// 回滚凭据：delegationId + drafts（由 specs 还原，展示名还原不出 → agentLabel 用标识兑底）
+	// 回滚凭据：按批次 id 分键（多槽），值 = 卡片草稿（由 specs 还原，展示名还原不出 → agentLabel 用标识兑底）
 	const echo = useSessionStore.getState().hostEchoBySession["s1"]!;
-	expect(echo.delegationId).toBe(newId);
-	expect(echo.drafts).toEqual([
+	expect(Object.keys(echo)).toEqual([newId]);
+	expect(echo[newId]).toEqual([
 		{
 			id: expect.any(String),
 			agent: "代码审查",
