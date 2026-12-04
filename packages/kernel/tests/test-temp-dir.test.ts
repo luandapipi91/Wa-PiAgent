@@ -28,6 +28,7 @@ import {
 	cleanupIsolatedWaPiDir,
 	createIsolatedWaPiDir,
 	hasSharedModel,
+	isLinkTo,
 	linkSharedAssets,
 	prepareSharedAssets,
 	seedSharedModels,
@@ -130,8 +131,9 @@ describe("共享资产链接", () => {
 				linkSharedAssets(dir, shared);
 
 				expect(lstatSync(join(dir, "models")).isSymbolicLink()).toBe(true);
-				expect(lstatSync(join(dir, "bin", "rg")).isSymbolicLink()).toBe(true);
-				expect(lstatSync(join(dir, "bin", "fd")).isSymbolicLink()).toBe(true);
+				// rg/fd 是文件：POSIX 符号链接，Windows 无特权时是硬链接——按「链接到共享根」的意图断言
+				expect(isLinkTo(join(dir, "bin", "rg"), join(shared.bin, "rg"))).toBe(true);
+				expect(isLinkTo(join(dir, "bin", "fd"), join(shared.bin, "fd"))).toBe(true);
 				// 链接过去的占位二进制仍满足 tool-binaries 的「体积达标即已存在」判定
 				// （它用 statSync 跟链接，见 src/tool-binaries.ts）
 				expect(statSync(join(dir, "bin", "rg")).size).toBeGreaterThanOrEqual(1_000_000);
@@ -180,8 +182,8 @@ describe("linkSharedAssets 的 models 开关", () => {
 			try {
 				linkSharedAssets(dir, shared, { models: false });
 				expect(existsSync(join(dir, "models"))).toBe(false);
-				// bin 依然接上
-				expect(lstatSync(join(dir, "bin", "rg")).isSymbolicLink()).toBe(true);
+				// bin 依然接上（rg 是文件：符号链接或 Windows 硬链接）
+				expect(isLinkTo(join(dir, "bin", "rg"), join(shared.bin, "rg"))).toBe(true);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}

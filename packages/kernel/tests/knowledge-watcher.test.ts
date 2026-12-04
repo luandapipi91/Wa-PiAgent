@@ -7,7 +7,8 @@ import { KB_SCHEMA_SQL } from "../src/knowledge/schema";
 import { KnowledgeStore, resetJobOwnerStateForTest } from "../src/knowledge/store";
 import { runIndex, type KbContext, type EmbedFn, type IndexResult } from "../src/knowledge/indexer";
 import { watchKb, restoreWatchers, shouldAdvanceBaseline, type WatchKbOptions } from "../src/knowledge/watcher";
-import { closeAllKbDbs, openKbDb } from "../src/knowledge/kb-db";
+import { closeAllKbDbs } from "../src/knowledge/kb-db";
+import { kbDbPath } from "../src/knowledge/paths";
 import { mirrorDirFor, mirrorMdPath } from "../src/knowledge/mirror";
 import { EMBED_DIM } from "../src/memory/schema";
 
@@ -73,6 +74,22 @@ function spyIndexFn(): { calls: () => number; fn: NonNullable<WatchKbOptions["in
 
 async function writeMd(name: string, content: string): Promise<void> {
   await Bun.write(join(srcDir, name), content);
+}
+
+/** 查某文件的块数：用私有只读连接（WAL 下读写并行不互斥），不碰 openKbDb 的缓存句柄——
+ *  缓存连接归 runIndex 整轮持有，测试侧 close() 会把正在跑的索引打断（Windows 一轮索引 >100ms
+ *  轮询间隔时必撞；kb-db.ts 文件头有言）。库文件/表尚未建出时按 0 处理，交给 waitFor 继续轮询。 */
+function countChunks(dir: string, id: string, filePath: string): number {
+  const path = kbDbPath(dir, id);
+  if (!existsSync(path)) return 0;
+  const db = new Database(path, { readonly: true });
+  try {
+    return (db.query("SELECT COUNT(*) c FROM chunks WHERE file_path = ?").get(filePath) as { c: number }).c;
+  } catch {
+    return 0; // chunks 表尚未建出（首建进行中）
+  } finally {
+    db.close();
+  }
 }
 
 test("watchKb：源目录新增 md 文件后触发 update 并索引到新内容", async () => {
@@ -210,7 +227,7 @@ test("重入协调：手动索引进行中的变更不丢，手动完成后 watc
   await waitFor(() => store.getKb(kbId)!.chunkCount > afterManual, 10_000);
   expect(store.getJob(kbId)).toBeNull();
   w.stop();
-});
+}, 15_000);
 
 test("cancelIndex 仅中止当前轮自动索引，watcher（监听/轮询）继续存活", async () => {
   await initialIndex();
@@ -248,7 +265,7 @@ test("cancelIndex 仅中止当前轮自动索引，watcher（监听/轮询）继
   } finally {
     w.stop();
   }
-});
+}, 30_000);
 
 test("基线推进判定：只有成功才推进——取消（正常 resolve）与失败都不推进", () => {
   // runIndex 取消是「正常 resolve 但 ok:false」，若不判定 ok 就推进基线，
@@ -274,27 +291,22 @@ test("取消后同批变更不被轮询立刻重试（尊重用户取消），�
       return runIndex(ctx, kbId, fakeEmbed) as Promise<IndexResult>;
     },
   });
-  await sleep(300); // 等挂载基线就绪再写入（高负载下基线晚到会把变更吞掉，同 cancelIndex 用例）
-  await writeMd("b.md", "# B\n\n取消前的新文件。");
-  // 20s：打包 gate 并行下轮询被饿死，窗口给足
-  await waitFor(() => calls >= 1, 20_000);
-  // 跨过多个轮询周期：同批变更不得自动重试（否则「取消」形同虚设）
-  await sleep(1200);
-  expect(calls).toBe(1);
-  // 新变更到来：基线未推进 → 差异重新触发，且这轮会把取消前那批一起索引
-  await writeMd("c.md", "# C\n\n又一个文件。");
-  await waitFor(() => calls >= 2, 20_000);
-  await waitFor(() => {
-    const db = openKbDb(waPiDir, kbId);
-    try {
-      const n = (db.query("SELECT COUNT(*) c FROM chunks WHERE file_path = 'b.md'").get() as { c: number }).c;
-      return n > 0;
-    } finally {
-      db.close();
-    }
-  }, 6000);
-  w.stop();
-});
+  try {
+    await sleep(300); // 等挂载基线就绪再写入（高负载下基线晚到会把变更吞掉，同 cancelIndex 用例）
+    await writeMd("b.md", "# B\n\n取消前的新文件。");
+    // 20s：打包 gate 并行下轮询被饿死，窗口给足
+    await waitFor(() => calls >= 1, 20_000);
+    // 跨过多个轮询周期：同批变更不得自动重试（否则「取消」形同虚设）
+    await sleep(1200);
+    expect(calls).toBe(1);
+    // 新变更到来：基线未推进 → 差异重新触发，且这轮会把取消前那批一起索引
+    await writeMd("c.md", "# C\n\n又一个文件。");
+    await waitFor(() => calls >= 2, 20_000);
+    await waitFor(() => countChunks(waPiDir, kbId, "b.md") > 0, 6000);
+  } finally {
+    w.stop(); // 超时/断言失败也要拆 watcher：泄漏的轮询会跨用例乱入
+  }
+}, 30_000);
 
 test("轮询兜底不清理 owner 存活的活任务 job 行", async () => {
   const initialCount = await initialIndex();
@@ -370,7 +382,7 @@ test("基线持久化：自动索引成功后 last_snapshot 落库", async () =>
   } finally {
     w.stop();
   }
-});
+}, 15_000);
 
 test("重启续接：持久化基线 A + 离线变更 → 重挂首轮轮询即自动补偿索引", async () => {
   // 第一次挂载 + 成功索引 → 基线 A 持久化
@@ -391,15 +403,7 @@ test("重启续接：持久化基线 A + 离线变更 → 重挂首轮轮询即�
   try {
     // 新文件被转换+分块：mirror 含副本、chunks 含新块
     await waitFor(() => existsSync(mirrorMdPath(mirrorDirFor(srcDir), "b-offline.txt")), 15_000);
-    await waitFor(() => {
-      const db = openKbDb(waPiDir, kbId);
-      try {
-        const n = (db.query("SELECT count(*) c FROM chunks WHERE file_path = 'b-offline.txt'").get() as { c: number }).c;
-        return n > 0;
-      } finally {
-        db.close();
-      }
-    }, 10_000);
+    await waitFor(() => countChunks(waPiDir, kbId, "b-offline.txt") > 0, 10_000);
     // 基线更新为 B（含离线变更文件，≠ A）
     await waitFor(() => {
       const snap = store.getLastSnapshot(kbId);
@@ -409,7 +413,7 @@ test("重启续接：持久化基线 A + 离线变更 → 重挂首轮轮询即�
   } finally {
     w2.stop();
   }
-});
+}, 30_000);
 
 test("无持久化基线（首次挂载）维持现状拍内存基线，不误触发", async () => {
   // 手动建库后首次挂载：last_snapshot 仍为空（持久化只在 watcher 成功推进基线时发生）

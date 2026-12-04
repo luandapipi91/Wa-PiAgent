@@ -41,13 +41,12 @@ await writeFile(
 	}),
 );
 
-// root 之外的「机密文件」：验证 symlink 逃逸出 root 被 forbidden 拦截。
+// root 之外的「机密文件」：验证链接逃逸出 root 被 forbidden 拦截。
 // 不能用 /preview/<enc>/../x 这类路径做 HTTP 穿越用例——WHATWG URL 会把
 // .. 与 %2E%2E 段规范化掉，服务端根本收不到 ..，真实 HTTP 下的越权只能靠链接。
-const OUTSIDE_SECRET = join(
-	tmpdir(),
-	`preview-secret-${basename(TMP_ROOT)}.txt`,
-);
+// 放在独立目录里：Windows 无符号链接特权时用指向该目录的 junction 替代文件 symlink（见下）。
+const OUTSIDE_DIR = join(tmpdir(), `preview-outside-${basename(TMP_ROOT)}`);
+const OUTSIDE_SECRET = join(OUTSIDE_DIR, "secret.txt");
 
 // 获取一个临时空闲端口供 startKernel 使用，避免与正在运行的 wa-pi（9776）冲突。
 // 接受 listen(0) → close → 复用端口之间的微小竞争窗口（测试可接受）。
@@ -89,7 +88,7 @@ afterAll(async () => {
 	process.env.PI_EXPERIMENTAL = ORIG_ENV.PI_EXPERIMENTAL ?? "";
 	await rm(join(KERNEL_DATA_DIR, "projects.json"), { force: true }).catch(() => {}); // startKernel().stop() 不停 fs.watch 等句柄，Windows 锁目录到进程退出，清理尽力而为
 	await rm(TMP_ROOT, { recursive: true, force: true }).catch(() => {}); // startKernel().stop() 不停 fs.watch 等句柄，Windows 锁目录到进程退出，清理尽力而为
-	await rm(OUTSIDE_SECRET, { recursive: true, force: true }).catch(() => {}); // startKernel().stop() 不停 fs.watch 等句柄，Windows 锁目录到进程退出，清理尽力而为
+	await rm(OUTSIDE_DIR, { recursive: true, force: true }).catch(() => {}); // startKernel().stop() 不停 fs.watch 等句柄，Windows 锁目录到进程退出，清理尽力而为
 });
 
 // happy-dom（root 测试环境的全局 preload）会替换 globalThis.fetch，
@@ -108,8 +107,18 @@ maybeTest(
 	async () => {
 		await mkdir(`${TMP_ROOT}/dist`, { recursive: true });
 		await writeFile(`${TMP_ROOT}/dist/index.html`, "<h1>hi</h1>");
+		await mkdir(OUTSIDE_DIR, { recursive: true });
 		await writeFile(OUTSIDE_SECRET, "top-secret");
-		await symlink(OUTSIDE_SECRET, `${TMP_ROOT}/escape`);
+		// 逃逸链接：优先文件 symlink；Windows 未开开发者模式时 symlink EPERM，退而用目录 junction
+		// （无特权可建，realpath 同样解析到 root 外，走的是同一道 403 检查）
+		let escapeRel = "escape";
+		try {
+			await symlink(OUTSIDE_SECRET, `${TMP_ROOT}/escape`);
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code !== "EPERM") throw e;
+			await symlink(OUTSIDE_DIR, `${TMP_ROOT}/escape`, "junction");
+			escapeRel = "escape/secret.txt";
+		}
 		const enc = encodeURIComponent(TMP_ROOT);
 		const freePort = await getFreePort();
 		const started = await startKernel({ port: freePort });
@@ -127,8 +136,8 @@ maybeTest(
 		// 1b) html 响应注入 inspect 脚本（本地 html 预览的元素选中能力）
 		expect(okBody).toContain('<script src="/preview-inspect.js"></script>');
 
-		// 2) symlink 逃逸出 root：403
-		const esc = await fetch(`${base}/preview/${enc}/escape`);
+		// 2) 链接逃逸出 root：403
+		const esc = await fetch(`${base}/preview/${enc}/${escapeRel}`);
 		expect(esc.status).toBe(403);
 
 		// 3) 不存在：404

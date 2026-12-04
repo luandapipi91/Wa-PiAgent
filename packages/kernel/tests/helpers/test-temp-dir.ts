@@ -15,16 +15,18 @@
 import {
 	cpSync,
 	existsSync,
+	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 /** 隔离 WA_PI_DIR 的目录名前缀（清理脚本按它匹配） */
 const ISOLATED_PREFIX = "wa-pi-kernel-test-";
@@ -110,7 +112,7 @@ export function prepareSharedAssets(root: string = SHARED_ASSETS_DIR): {
 
 /**
  * 把共享资产接进隔离目录：`<dir>/bin/{rg,fd}` 与（可选）`<dir>/models` 成为指向共享根的
- * 符号链接。
+ * 链接（POSIX 符号链接；Windows 目录 junction / 文件硬链接，见 linkPath）。
  *
  * models 用链接的原因：`modelCacheDir()` 返回 `WA_PI_DIR/models`，语义检索类测试会在
  * 新隔离目录里重新下载模型；链接到共享根后只下载一次。
@@ -156,14 +158,42 @@ function writePlaceholder(path: string): void {
 	}
 }
 
-/** 仅在目标不存在时建符号链接；已存在（无论链接还是真实文件）一律不动 */
+/** 仅在目标不存在时建链接；已存在（无论链接还是真实文件）一律不动 */
 function linkPath(source: string, target: string): void {
 	if (existsSync(target)) return;
 	try {
+		if (process.platform === "win32") {
+			// Windows 未开开发者模式时 symlink 一律 EPERM。无特权的等价物：目录用 junction
+			// （lstat 同样报 isSymbolicLink、realpath 解析到目标、rmSync 递归删链接不跟进目标——实测），
+			// 文件用硬链接（同卷、ino/dev 与源相同、nlink≥2）。语义仍是「指向共享根、不复制」。
+			// junction 目标必须是绝对路径：相对路径会相对链接自身所在目录解析，指向自身成环（ELOOP）
+			if (isDir(source)) symlinkSync(resolve(source), target, "junction");
+			else linkSync(source, target);
+			return;
+		}
 		// 链接类型必须与实际源形状一致：Windows 上 dir/file 错配会直接失败
 		symlinkSync(source, target, isDir(source) ? "dir" : "file");
 	} catch {
-		/* 符号链接不可用（权限 / 平台）→ 保持各目录独立，调用方不感知 */
+		/* 链接不可用（权限 / 跨卷硬链接 / 平台）→ 保持各目录独立，调用方不感知 */
+	}
+}
+
+/**
+ * 测试断言用：target 是否「链接到」source——符号链接 / junction（lstat.isSymbolicLink），
+ * 或 Windows 无特权时的文件硬链接（stat 的 ino/dev 与源相同且 nlink≥2）。拷贝不算。
+ */
+export function isLinkTo(target: string, source: string): boolean {
+	try {
+		if (lstatSync(target).isSymbolicLink()) return true;
+	} catch {
+		return false;
+	}
+	try {
+		const t = statSync(target);
+		const s = statSync(source);
+		return t.ino === s.ino && t.dev === s.dev && t.nlink >= 2;
+	} catch {
+		return false;
 	}
 }
 

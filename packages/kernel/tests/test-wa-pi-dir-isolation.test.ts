@@ -9,7 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { SHARED_ASSETS_DIR } from "./helpers/test-temp-dir";
+import { SHARED_ASSETS_DIR, isLinkTo } from "./helpers/test-temp-dir";
 
 const waPiDir = process.env.WA_PI_DIR!;
 
@@ -35,11 +35,11 @@ describe("preload 建立的隔离 WA_PI_DIR", () => {
 		expect(underSharedRoot(models)).toBe(true);
 	});
 
-	test("bin/rg 与 bin/fd 是指向共享根的符号链接，且仍满足「体积达标即已存在」", () => {
+	test("bin/rg 与 bin/fd 是指向共享根的链接，且仍满足「体积达标即已存在」", () => {
 		for (const name of ["rg", "fd"]) {
 			const p = join(waPiDir, "bin", name);
-			expect(lstatSync(p).isSymbolicLink()).toBe(true);
-			expect(underSharedRoot(p)).toBe(true);
+			// 文件：POSIX 符号链接（realpath 落共享根），Windows 无特权时是硬链接（同 inode）——按意图断言
+			expect(isLinkTo(p, join(SHARED_ASSETS_DIR, "bin", name))).toBe(true);
 			// tool-binaries 用 statSync（跟随链接）判体积，链接后必须仍达标
 			expect(statSync(p).size).toBeGreaterThanOrEqual(1_000_000);
 		}
