@@ -313,8 +313,15 @@ test.describe.serial("@ 智能体直达委派", () => {
 		// 审查建议修改 5：此前该断言只在 reload 后（盲区）——若 agent_settled 重拉信号
 		// 时序漂移（同会话内卡片永远「执行中」），E2E 不会红。等待上限 15s（重拉在 settle
 		// 之后异步完成）。
-		await expect(card.getByText("执行中")).toHaveCount(0, { timeout: 15_000 });
-		await expect(card.getByText("完成").first()).toBeVisible({ timeout: 15_000 });
+		// exact: true：权威行任务行完成统计文案本身含「执行中 0」子串（「已完成 调用了…
+		// 执行中 0 · 点击查看回复」），子串匹配会误命中；meta 是独立 span 文案，用精确匹配
+		// 定位乐观/权威形态的差异（乐观=执行中，权威=完成）。
+		await expect(card.getByText("执行中", { exact: true })).toHaveCount(0, {
+			timeout: 15_000,
+		});
+		await expect(card.getByText("完成", { exact: true })).toBeVisible({
+			timeout: 15_000,
+		});
 
 		// 7) reload → 卡片与回复仍在（历史回放：权威行完成态）
 		await page.reload();
