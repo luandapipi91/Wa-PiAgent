@@ -302,9 +302,10 @@ test("回形针按钮位于任务框右下角，textarea 底部留内边距避�
 	expect(input.className).toContain("pb-");
 });
 
-test("$ / # 菜单按剩余空间决定方向：任务框靠视口顶部向下弹，靠下/下方空间小则向上或压缩 max-h", () => {
+test("$ / # 菜单 portal 到 body、按任务框屏幕坐标固定定位：靠顶向下弹、靠底向上弹、空间都不足则取更大一侧并压缩 max-h", () => {
 	renderDialog();
 	const box = screen.getByTestId("delegation-task-box") as HTMLElement;
+	const wrap = () => screen.getByTestId("delegation-menu-portal") as HTMLElement;
 	const menu = () => screen.getByTestId("quick-invoke-menu") as HTMLElement;
 	// happy-dom 无布局：手动 mock 任务框矩形与视口高度
 	const prevInnerHeight = window.innerHeight;
@@ -314,30 +315,37 @@ test("$ / # 菜单按剩余空间决定方向：任务框靠视口顶部向下�
 		writable: true,
 	});
 	try {
-		// 场景 1：靠近视口顶部（上方空间 60 < 240）→ 向下弹
+		// 场景 1：靠近视口顶部（上方 52 < 240，下方 560）→ 向下弹，贴任务框底边
 		box.getBoundingClientRect = () =>
 			({ top: 60, bottom: 200, left: 20, right: 540, width: 520, height: 140 }) as DOMRect;
 		typeTask("$");
-		expect(menu().className).toContain("top-full");
-		expect(menu().className).not.toContain("bottom-full");
-		// max-h 取 min(320, 下方可用)：768 − 200 = 568 → 320px
+		// 脱离弹窗裁切：portal 挂在 document.body 下、fixed 定位、层级高于弹窗
+		expect(wrap().parentElement).toBe(document.body);
+		expect(wrap().className).toContain("fixed");
+		expect(wrap().className).toContain("z-[60]");
+		expect(wrap().style.left).toBe("20px");
+		expect(wrap().style.width).toBe("520px");
+		expect(wrap().style.top).toBe("208px");
+		expect(wrap().style.bottom).toBe("");
+		// 菜单自身不再用 absolute 定位（由外层 fixed 容器负责位置），仍可滚动
+		expect(menu().className).not.toContain("absolute");
+		expect(menu().className).toContain("overflow-y-auto");
+		// max-h 取 min(320, 下方可用 560) = 320px
 		expect(menu().style.maxHeight).toBe("320px");
-		// 场景 2：靠近视口底部（下方空间 68 < 240）→ 向上弹
+		// 场景 2：靠近视口底部（上方 642 ≥ 240）→ 向上弹，贴任务框顶边
 		box.getBoundingClientRect = () =>
 			({ top: 650, bottom: 720, left: 20, right: 540, width: 520, height: 70 }) as DOMRect;
 		typeTask("$x"); // query 变化触发重量
-		expect(menu().className).toContain("bottom-full");
-		expect(menu().className).not.toContain("top-full");
-		// 上方可用 650 − 8 = 642 → min(320, 642) = 320px
+		expect(wrap().style.top).toBe("");
+		expect(wrap().style.bottom).toBe("126px"); // 768 − 650 + 8
 		expect(menu().style.maxHeight).toBe("320px");
-		// 场景 3：向下弹但下方空间更小 → max-h 被压到可用空间且仍可滚动
+		// 场景 3：上方 52、下方仅 30 → 两侧都不足，取更大的一侧（上方），max-h 压到 52px
 		box.getBoundingClientRect = () =>
 			({ top: 60, bottom: 730, left: 20, right: 540, width: 520, height: 670 }) as DOMRect;
 		typeTask("$xy");
-		expect(menu().className).toContain("top-full");
-		expect(menu().className).toContain("overflow-y-auto");
-		// 768 − 730 = 38 → 38 − 8 = 30px
-		expect(menu().style.maxHeight).toBe("30px");
+		expect(wrap().style.bottom).toBe("716px"); // 768 − 60 + 8
+		expect(wrap().style.top).toBe("");
+		expect(menu().style.maxHeight).toBe("52px");
 	} finally {
 		Object.defineProperty(window, "innerHeight", {
 			value: prevInnerHeight,

@@ -28,6 +28,7 @@ import { Modal } from "../ui/Modal";
 import { DelegateSelector } from "../ui/DelegateSelector";
 import { ComposerTextarea } from "../ui/ComposerTextarea";
 import { QuickInvokeMenu, type MenuItem } from "../ui/QuickInvokeMenu";
+import { createPortal } from "react-dom";
 import { AttachmentChip } from "../ui/AttachmentChip";
 import { AgentAvatar } from "../ui/AgentAvatar";
 import { Icon } from "../ui/Icon";
@@ -181,28 +182,66 @@ export function DelegationDialog(props: {
 		triggerType === "file" ? fileResults : triggerType === "skill" ? skillItems : [];
 	const menuOpen = triggerType !== null && !dismissed;
 
-	// === $ / # 菜单方向定位：量任务框矩形，按剩余空间决定向上/向下弹 ===
-	// 弹窗靠近屏幕上方时固定 bottom-full 会被视口裁掉，故同主输入框显式菜单一样量位：
-	// 上方空间不足以容纳菜单（MENU_NEEDED_HEIGHT）则向下弹，max-h 取 min(320, 可用空间)
-	// 且仍可滚动。技能与 # 两类菜单共用此定位。happy-dom 无布局（rect 全 0）→ 向上空间
-	// 不足走向下分支，测试通过 mock getBoundingClientRect 驱动两个方向。
+	// === $ / # 菜单定位：portal 到 document.body，按任务框屏幕坐标 fixed 定位 ===
+	// 弹窗（Modal）的内容层是 overflow-hidden，菜单若以 absolute 渲染在任务框内，向上/向下
+	// 一伸出任务框就会被弹窗裁掉（表现为技能/路径列表顶部缺一截）。所以这里把菜单挂到
+	// body 下脱离弹窗的裁切，用任务框的 getBoundingClientRect 算出 fixed 坐标：
+	// - 上方空间足够（≥ MENU_NEEDED_HEIGHT）向上弹，贴任务框顶边；否则向下弹贴底边；
+	//   两侧都不足时取空间更大的一侧；
+	// - max-h 取 min(MENU_MAX_HEIGHT, 所弹方向可用空间)，下限 48px，超出仍可滚动。
+	// 技能与 # 两类菜单共用此定位。菜单打开期间监听 resize/scroll 重新量位。
+	// happy-dom 无布局（rect 全 0）：测试通过 mock getBoundingClientRect/innerHeight 驱动。
 	const taskBoxRef = useRef<HTMLDivElement | null>(null);
 	const MENU_NEEDED_HEIGHT = 240;
 	const MENU_MAX_HEIGHT = 320;
-	const [menuPlacement, setMenuPlacement] = useState<"up" | "down">("up");
-	const [menuMaxHeight, setMenuMaxHeight] = useState(MENU_MAX_HEIGHT);
+	const MENU_GAP = 8;
+	type MenuPos = {
+		left: number;
+		width: number;
+		top?: number;
+		bottom?: number;
+		maxHeight: number;
+	};
+	const [menuPos, setMenuPos] = useState<MenuPos | null>(null);
 	useLayoutEffect(() => {
-		if (!menuOpen) return;
+		if (!menuOpen) {
+			setMenuPos(null);
+			return;
+		}
 		const box = taskBoxRef.current;
 		if (!box) return;
-		const rect = box.getBoundingClientRect();
-		const spaceAbove = rect.top;
-		const spaceBelow = window.innerHeight - rect.bottom;
-		const openDownward = spaceAbove < MENU_NEEDED_HEIGHT;
-		setMenuPlacement(openDownward ? "down" : "up");
-		setMenuMaxHeight(
-			Math.min(MENU_MAX_HEIGHT, (openDownward ? spaceBelow : spaceAbove) - 8),
-		);
+		const measure = () => {
+			const rect = box.getBoundingClientRect();
+			const above = rect.top - MENU_GAP;
+			const below = window.innerHeight - rect.bottom - MENU_GAP;
+			const openDownward = above < MENU_NEEDED_HEIGHT && below > above;
+			const maxHeight = Math.max(
+				48,
+				Math.min(MENU_MAX_HEIGHT, openDownward ? below : above),
+			);
+			setMenuPos(
+				openDownward
+					? {
+							left: rect.left,
+							width: rect.width,
+							top: rect.bottom + MENU_GAP,
+							maxHeight,
+						}
+					: {
+							left: rect.left,
+							width: rect.width,
+							bottom: window.innerHeight - rect.top + MENU_GAP,
+							maxHeight,
+						},
+			);
+		};
+		measure();
+		window.addEventListener("resize", measure);
+		window.addEventListener("scroll", measure, true);
+		return () => {
+			window.removeEventListener("resize", measure);
+			window.removeEventListener("scroll", measure, true);
+		};
 		// 菜单持续打开时任务框位置不变；query 变化仅为测试重量入口，不影响结果
 	}, [menuOpen, triggerType, trigger?.query]);
 
@@ -393,32 +432,40 @@ export function DelegationDialog(props: {
 							{att.uploadError}
 						</div>
 					)}
-					{/* $ / # 候选菜单：方向由 useLayoutEffect 按任务框剩余空间决定（上方空间不足
-					    240px 向下弹，否则向上）。弹窗窄容器（560px 卡片 − p-5 内边距）：菜单覆写为
-					    与任务框等宽（默认 w-[560px] 会比任务框两侧各溢出 20px 贴弹窗边），描述最多
-					    两行换行（默认单行 truncate 会把长描述截成 …）；max-h 由 positionStyle 按可用
-					    空间压缩，超出仍可滚动 */}
-					{menuOpen && (
-						<QuickInvokeMenu
-							type={triggerType!}
-							items={menuItems}
-							highlightedIndex={highlightedIndex}
-							onSelect={handleSelect}
-							onHover={setHighlightedIndex}
-							emptyText={
-								triggerType === "file"
-									? t("composer.emptyFile")
-									: t("composer.emptySkill")
-							}
-							wrapDescription
-							positionStyle={{ maxHeight: menuMaxHeight }}
-							positionClassName={
-								menuPlacement === "down"
-									? "absolute top-full left-0 mt-2 w-full max-w-full overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl z-50 p-1.5"
-									: "absolute bottom-full left-0 mb-2 w-full max-w-full overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl z-50 p-1.5"
-							}
-						/>
-					)}
+					{/* $ / # 候选菜单：portal 到 body、fixed 定位（坐标由上方 useLayoutEffect 量出），
+					    脱离弹窗 overflow-hidden 的裁切；菜单本体只负责视觉（等宽于任务框、描述最多两行
+					    换行、max-h 按可用空间压缩、超出可滚动），层级 z-[60] 高于弹窗（z-50） */}
+					{menuOpen &&
+						menuPos &&
+						createPortal(
+							<div
+								data-testid="delegation-menu-portal"
+								className="fixed z-[60]"
+								style={{
+									left: menuPos.left,
+									width: menuPos.width,
+									top: menuPos.top,
+									bottom: menuPos.bottom,
+								}}
+							>
+								<QuickInvokeMenu
+									type={triggerType!}
+									items={menuItems}
+									highlightedIndex={highlightedIndex}
+									onSelect={handleSelect}
+									onHover={setHighlightedIndex}
+									emptyText={
+										triggerType === "file"
+											? t("composer.emptyFile")
+											: t("composer.emptySkill")
+									}
+									wrapDescription
+									positionStyle={{ maxHeight: menuPos.maxHeight }}
+									positionClassName="relative w-full max-w-full overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl p-1.5"
+								/>
+							</div>,
+							document.body,
+						)}
 				</div>
 
 				{/* 附件 chip 列表（编辑区下方） */}
