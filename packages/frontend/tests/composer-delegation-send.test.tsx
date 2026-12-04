@@ -1094,3 +1094,44 @@ test("agent_settled 重拉后只清已结束批次：A 权威行（subagents 非
 	});
 	useSessionStore.setState({ hostEchoBySession: {} });
 });
+
+// 发送锁不能依赖定时器复位：无头/后台页里 setTimeout 会被延迟，复位前再点发送会被静默吞掉
+// （E2E 实测：紧接着的第二次 UI 发送没有发出任何请求）。锁按时间戳判断：距上次发送不足 500ms 拦，
+// 超过即可再发——不依赖任何定时器跑过。
+test("发送锁按时间戳判定：发送后 100ms 内再点被拦；600ms 后即使复位定时器一次都没跑也能再次发送", async () => {
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		text: "",
+		delegations: [makeDraft()],
+	};
+	render(<Composer sessionId="s1" agentName="dev" />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	// 接管 Date.now：时间只按测试推进，真实定时器在这里一个都不会触发
+	const realNow = Date.now;
+	let now = 1_000_000;
+	Date.now = () => now;
+	try {
+		fireEvent.click(screen.getByTestId("composer-send"));
+		expect(lastPromptBody()).toBeTruthy();
+		// 再放一张卡片，模拟紧接着的下一次发送
+		sent.length = 0;
+		act(() => {
+			useComposerPrefsStore.getState().setSessionPrefs("s1", {
+				delegations: [makeDraft()],
+			});
+		});
+		now += 100;
+		fireEvent.click(screen.getByTestId("composer-send"));
+		expect(sent.length).toBe(0);
+		now += 600;
+		fireEvent.click(screen.getByTestId("composer-send"));
+		expect(lastPromptBody()).toBeTruthy();
+	} finally {
+		Date.now = realNow;
+	}
+});

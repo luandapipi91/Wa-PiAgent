@@ -76,6 +76,9 @@ export function pickDefaultAgent(
 	return agents[0]?.displayName ?? null;
 }
 
+/** 发送锁窗口（ms）：与 Composer 同口径——按时间戳判定，不靠 setTimeout 复位 */
+const SEND_LOCK_MS = 500;
+
 export function NewSessionPane({
 	pendingAgent = null,
 	onConsumePendingAgent,
@@ -179,7 +182,8 @@ export function NewSessionPane({
 	const [sessionId, setSessionId] = useState(
 		() => newSessionIds[newSessionKey] ?? randomSessionId(),
 	);
-	const sendingRef = useRef(false);
+	// 发送锁按时间戳判定（见 Composer.sendingAtRef 说明）
+	const sendingAtRef = useRef(0);
 	// === 草稿持久化 ===
 	const draftRestoredRef = useRef(false); // 当前草稿 session 是否已尝试恢复（按 sessionId 重置）
 	const textRef = useRef(""); // 始终同步最新 text，供 cleanup flush
@@ -342,10 +346,10 @@ export function NewSessionPane({
 			(!text.trim() && attachments.length === 0 && delegations.length === 0) ||
 			!isModelAvailable(model, providers) ||
 			!agentName ||
-			sendingRef.current
+			Date.now() - sendingAtRef.current < SEND_LOCK_MS
 		)
 			return;
-		sendingRef.current = true;
+		sendingAtRef.current = Date.now();
 		// @ 智能体直达委派（任务 13）：有卡片时构造本批次 host。
 		// 卡片存在时输入框文本一律视为空：text 用构造的委派消息文本
 		const specs = delegations.map(toDelegationSpec);
@@ -458,9 +462,6 @@ export function NewSessionPane({
 		useComposerPrefsStore
 			.getState()
 			.setSessionPrefs(finalId, { delegateModel, delegateThinking });
-		setTimeout(() => {
-			sendingRef.current = false;
-		}, 500);
 	};
 
 	return (

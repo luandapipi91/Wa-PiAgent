@@ -35,6 +35,9 @@ interface Props {
   disabled?: boolean;
 }
 
+/** 发送锁窗口（ms）：距上次发送不足此时长的再次点击视为连点，拦截。与 NewSessionPane 同口径 */
+const SEND_LOCK_MS = 500;
+
 export function Composer({
   sessionId,
   agentName,
@@ -49,7 +52,9 @@ export function Composer({
   const textRef = useRef(""); // 始终同步最新 text，供 cleanup flush
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevSessionIdRef = useRef(sessionId);
-  const sendingRef = useRef(false);
+  // 发送锁：按时间戳判定而非 setTimeout 复位——后台/无头页面里定时器会被延迟，
+  // 复位前的下一次发送会被静默吞掉（E2E 实测紧接着的第二次发送没发出请求）
+  const sendingAtRef = useRef(0);
   const { sessions, currentProjectId } = useProjectsStore();
   const session = sessions.find((s) => s.id === sessionId);
   const projectId = session?.projectId ?? currentProjectId ?? "";
@@ -173,7 +178,7 @@ export function Composer({
       useToastStore.getState().add(t("app.sessionNotFound"), "error");
       return;
     }
-    sendingRef.current = true;
+    sendingAtRef.current = Date.now();
     // 已注册扩展命令（如 /uidemo、内置插件的 /goal）：pi 拦截直接执行 handler、不产生
     // user 回声，跳过乐观插入——否则聊天窗会多出一条并不存在的用户消息
     // （与 kernel 侧 session:echo_user 抑制规则一致）。
@@ -302,9 +307,6 @@ export function Composer({
       setSessionPrefs(sessionId, { attachments: [] });
       setSessionPrefs(sessionId, { delegations: [] });
     }
-    setTimeout(() => {
-      sendingRef.current = false;
-    }, 500);
   };
 
   const handleSend = () => {
@@ -320,7 +322,7 @@ export function Composer({
     if (
       !hasContent ||
       !isModelAvailable(model, providers) ||
-      sendingRef.current ||
+      Date.now() - sendingAtRef.current < SEND_LOCK_MS ||
       !projectId
     )
       return;
@@ -337,7 +339,7 @@ export function Composer({
     if (
       !hasContent ||
       !isModelAvailable(model, providers) ||
-      sendingRef.current ||
+      Date.now() - sendingAtRef.current < SEND_LOCK_MS ||
       !projectId
     )
       return;
