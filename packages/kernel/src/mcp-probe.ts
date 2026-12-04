@@ -43,7 +43,16 @@ export interface McpProbeOpts {
 }
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
-const MCP_PROTOCOL_VERSION = "2024-11-05";
+/** initialize 握手用的协议版本（对齐 pi-mcp 1.8.0 的 LATEST_PROTOCOL_VERSION） */
+export const MCP_PROTOCOL_VERSION = "2025-11-25";
+/** 无状态协议版本（pi-mcp 1.8.0 的 STATELESS_PROTOCOL_VERSION）：拒绝 initialize 的服务器走 server/discover */
+const MCP_STATELESS_PROTOCOL_VERSION = "2026-07-28";
+/** server/discover 请求的 _meta：无状态协议要求带协议版本 / 客户端身份 / 客户端能力三键 */
+const DISCOVER_META = {
+  "io.modelcontextprotocol/protocolVersion": MCP_STATELESS_PROTOCOL_VERSION,
+  "io.modelcontextprotocol/clientInfo": { name: "wa-pi-probe", version: "1.0.0" },
+  "io.modelcontextprotocol/clientCapabilities": {},
+};
 
 interface JsonRpcResponse {
   id?: number | string | null;
@@ -72,6 +81,18 @@ function parseRpcPayload(text: string): JsonRpcResponse | null {
     }
     return null;
   }
+}
+
+/** server/discover 结果校验：result 是对象、supportedVersions 为含 2026-07-28 的字符串数组、capabilities 为对象 */
+function isDiscoverSupported(result: unknown): boolean {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return false;
+  const versions = (result as { supportedVersions?: unknown }).supportedVersions;
+  if (!Array.isArray(versions)) return false;
+  if (!versions.every((v) => typeof v === "string")) return false;
+  if (!(versions as string[]).includes(MCP_STATELESS_PROTOCOL_VERSION)) return false;
+  const capabilities = (result as { capabilities?: unknown }).capabilities;
+  // 与 pi-mcp 1.8.0 的 isObject 对齐：数组 typeof 也是 "object"，需显式排除
+  return typeof capabilities === "object" && capabilities !== null && !Array.isArray(capabilities);
 }
 
 function extractTools(payload: JsonRpcResponse | null): McpToolSummary[] {
@@ -151,6 +172,62 @@ async function probeHttp(
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), Math.max(1, deadline - Date.now()));
   try {
+    // 成功收尾：tools/list 拿工具名与摘要。此步失败不影响「已连接」的结论（tools 记为空）
+    const finishConnected = async (sessionId?: string): Promise<McpProbeResult> => {
+      const headers = buildHeaders();
+      if (sessionId) headers["mcp-session-id"] = sessionId;
+      let toolSummaries: McpToolSummary[] = [];
+      if (deadline - Date.now() > 0) {
+        try {
+          const toolsRes = await fetch(url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+            signal: ac.signal,
+          });
+          if (toolsRes.ok) {
+            toolSummaries = extractTools(parseRpcPayload(await toolsRes.text()));
+          }
+        } catch {
+          // tools/list 失败不改变 connected 结论
+        }
+      }
+      return { state: "connected", tools: toolSummaries.map((t) => t.name), toolSummaries };
+    };
+
+    // server/discover（无状态协议）：请求 + 校验 + tools/list。prefix 区分直接无状态与 initialize 回退的失败文案
+    const runDiscover = async (prefix: string): Promise<McpProbeResult> => {
+      const headers = buildHeaders();
+      // 无状态协议要求每个请求都带 MCP-Protocol-Version 头
+      headers["MCP-Protocol-Version"] = MCP_STATELESS_PROTOCOL_VERSION;
+      const discoverRes = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "server/discover",
+          params: { _meta: DISCOVER_META },
+        }),
+        signal: ac.signal,
+      });
+      if (discoverRes.status === 401 || discoverRes.status === 403) {
+        return { state: "needs-auth", tools: [], toolSummaries: [] };
+      }
+      const payload = parseRpcPayload(await discoverRes.text());
+      let message: string;
+      if (!discoverRes.ok) message = `HTTP ${discoverRes.status}`;
+      else if (payload?.error) message = payload.error.message ?? "server/discover 被拒绝";
+      else if (!isDiscoverSupported(payload?.result)) message = "响应不是有效的 server/discover 结果";
+      else return await finishConnected();
+      return failed(`${prefix}：${message}`);
+    };
+
+    // 显式无状态：跳过 initialize，直接 server/discover
+    if (config.protocol === MCP_STATELESS_PROTOCOL_VERSION) {
+      return await runDiscover("server/discover 失败");
+    }
+
     const initRes = await fetch(url, {
       method: "POST",
       headers: buildHeaders(),
@@ -169,32 +246,25 @@ async function probeHttp(
     if (initRes.status === 401 || initRes.status === 403) {
       return { state: "needs-auth", tools: [], toolSummaries: [] };
     }
-    if (!initRes.ok) return failed(`HTTP ${initRes.status}`);
+    if (!initRes.ok) {
+      // HTTP 400 且 body 可解析出 JSON-RPC error → 服务器只讲无状态协议，回退 server/discover；
+      // body 不是 JSON（普通错误页）则维持原有 HTTP 失败判定，不回退
+      if (initRes.status === 400) {
+        const rejected = parseRpcPayload(await initRes.text());
+        if (rejected?.error) {
+          return await runDiscover("initialize 被拒绝，且 server/discover 失败");
+        }
+      }
+      return failed(`HTTP ${initRes.status}`);
+    }
     const sessionId = initRes.headers.get("mcp-session-id") ?? undefined;
     const initPayload = parseRpcPayload(await initRes.text());
-    if (initPayload?.error) return failed(initPayload.error.message ?? "initialize 被拒绝");
-    if (!initPayload?.result) return failed("响应不是有效的 MCP initialize 结果");
-
-    // tools/list：拿工具名与摘要。此步失败不影响「已连接」的结论（tools 记为空）
-    const headers = buildHeaders();
-    if (sessionId) headers["mcp-session-id"] = sessionId;
-    let toolSummaries: McpToolSummary[] = [];
-    if (deadline - Date.now() > 0) {
-      try {
-        const toolsRes = await fetch(url, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
-          signal: ac.signal,
-        });
-        if (toolsRes.ok) {
-          toolSummaries = extractTools(parseRpcPayload(await toolsRes.text()));
-        }
-      } catch {
-        // tools/list 失败不改变 connected 结论
-      }
+    // 2xx 但 JSON-RPC error：同样回退无状态协议
+    if (initPayload?.error) {
+      return await runDiscover("initialize 被拒绝，且 server/discover 失败");
     }
-    return { state: "connected", tools: toolSummaries.map((t) => t.name), toolSummaries };
+    if (!initPayload?.result) return failed("响应不是有效的 MCP initialize 结果");
+    return await finishConnected(sessionId);
   } catch (err) {
     const e = err as Error;
     if (e?.name === "AbortError" || e?.name === "TimeoutError") {
@@ -222,9 +292,8 @@ async function probeStdio(
   deadline: number,
   opts: McpProbeOpts,
 ): Promise<McpProbeResult> {
-  let proc: Bun.Subprocess<"pipe", "pipe", "ignore">;
-  try {
-    proc = Bun.spawn([config.command!, ...(config.args ?? [])], {
+  const spawnProc = (): Bun.Subprocess<"pipe", "pipe", "ignore"> =>
+    Bun.spawn([config.command!, ...(config.args ?? [])], {
       env: { ...process.env, ...(config.env ?? {}) },
       cwd: stdioCwd(config, opts),
       stdin: "pipe",
@@ -232,6 +301,9 @@ async function probeStdio(
       // stderr 直接丢弃：mock server 与真 server 的调试输出不应阻塞管道（同 McpAdmin 的取舍）
       stderr: "ignore",
     });
+  let proc: Bun.Subprocess<"pipe", "pipe", "ignore">;
+  try {
+    proc = spawnProc();
   } catch (err) {
     return failed(`无法启动命令：${errorMessage(err)}`);
   }
@@ -248,7 +320,7 @@ async function probeStdio(
     }
   };
 
-  const reader = proc.stdout.getReader();
+  let reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   // 到点一次性 reject 的 deadline promise：所有读操作与它 race，保证单台总截止
@@ -262,18 +334,20 @@ async function probeStdio(
     const stdin = proc.stdin;
     if (!stdin) return failed("子进程 stdin 不可用");
     const send = (msg: unknown) => {
-      stdin.write(`${JSON.stringify(msg)}\n`);
+      try {
+        proc.stdin?.write(`${JSON.stringify(msg)}\n`);
+      } catch {
+        // 进程已退出（写死管道）：后续 readLine 会以 done 收场，由无状态回退决定是否重启
+      }
     };
-    send({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: "wa-pi-probe", version: "1.0.0" },
-      },
-    });
+    const sendDiscover = () => {
+      send({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "server/discover",
+        params: { _meta: DISCOVER_META },
+      });
+    };
 
     // 按行读 stdout：race 读流与到点；进程提前退出时 pipe 关闭，read 返回 done → 视为握手失败
     const readLine = async (): Promise<string | null> => {
@@ -291,19 +365,82 @@ async function probeStdio(
       }
     };
 
+    // server/discover 响应处理：校验 supportedVersions → tools/list → connected。
+    // prefix 区分直接无状态与 initialize 回退的失败文案
+    const finishDiscover = async (
+      payload: JsonRpcResponse | null,
+      prefix: string,
+    ): Promise<McpProbeResult> => {
+      if (!isDiscoverSupported(payload?.result)) {
+        return failed(
+          `${prefix}：${payload?.error?.message ?? "响应不是有效的 server/discover 结果"}`,
+        );
+      }
+      send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+      const toolsLine = await readLine();
+      if (toolsLine === null) return { state: "connected", tools: [], toolSummaries: [] };
+      const toolSummaries = extractTools(parseRpcPayload(toolsLine));
+      return { state: "connected", tools: toolSummaries.map((t) => t.name), toolSummaries };
+    };
+
+    // 显式无状态：跳过 initialize，只发 server/discover
+    if (config.protocol === MCP_STATELESS_PROTOCOL_VERSION) {
+      sendDiscover();
+      const line = await readLine();
+      if (line === null) return failed("server/discover 失败：握手超时或进程提前退出");
+      return await finishDiscover(parseRpcPayload(line), "server/discover 失败");
+    }
+
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "wa-pi-probe", version: "1.0.0" },
+      },
+    });
+
     const initLine = await readLine();
     if (initLine === null) return failed("握手超时或进程提前退出");
     const initPayload = parseRpcPayload(initLine);
-    if (initPayload?.error) return failed(initPayload.error.message ?? "initialize 被拒绝");
-    if (!initPayload?.result) return failed("响应不是有效的 MCP initialize 结果");
+    if (!initPayload?.error) {
+      if (!initPayload?.result) return failed("响应不是有效的 MCP initialize 结果");
+      // 标准顺序：initialized 通知（无 id，server 不回）→ tools/list
+      send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+      const toolsLine = await readLine();
+      if (toolsLine === null) return { state: "connected", tools: [], toolSummaries: [] };
+      const toolSummaries = extractTools(parseRpcPayload(toolsLine));
+      return { state: "connected", tools: toolSummaries.map((t) => t.name), toolSummaries };
+    }
 
-    // 标准顺序：initialized 通知（无 id，server 不回）→ tools/list
-    send({ jsonrpc: "2.0", method: "notifications/initialized" });
-    send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-    const toolsLine = await readLine();
-    if (toolsLine === null) return { state: "connected", tools: [], toolSummaries: [] };
-    const toolSummaries = extractTools(parseRpcPayload(toolsLine));
-    return { state: "connected", tools: toolSummaries.map((t) => t.name), toolSummaries };
+    // initialize 被拒：先在同一连接上试 server/discover；进程已退出（或同一管道没回）再
+    // cleanup 后重启一次、直接发 server/discover。仅重启一次，第二次仍失败才 failed。
+    sendDiscover();
+    let line = await readLine();
+    if (line === null) {
+      cleanup();
+      try {
+        proc = spawnProc();
+      } catch (err) {
+        return failed(
+          `initialize 被拒绝，且 server/discover 失败：无法重启命令：${errorMessage(err)}`,
+        );
+      }
+      reader = proc.stdout.getReader();
+      buffer = "";
+      sendDiscover();
+      line = await readLine();
+    }
+    if (line === null) {
+      return failed("initialize 被拒绝，且 server/discover 失败：握手超时或进程提前退出");
+    }
+    return await finishDiscover(
+      parseRpcPayload(line),
+      "initialize 被拒绝，且 server/discover 失败",
+    );
   } catch (err) {
     return failed(errorMessage(err));
   } finally {

@@ -31,7 +31,12 @@ import {
 	type BackgroundTaskCancelBy,
 } from "@wa-pi/shared";
 import { KernelError } from "./kernel-error";
-import { detectBash } from "./shell-detect";
+import {
+	detectBash,
+	resolveCommandTransport,
+	WINDOWS_BASH_COMMAND_RUNNER,
+	WINDOWS_BASH_COMMAND_ENV_VAR,
+} from "./shell-detect";
 import { atomicWrite } from "./scheduler-assets";
 
 /** 会话记录目录：<WA_PI_DIR>/background-tasks/<sessionId> */
@@ -57,6 +62,17 @@ function newTaskId(): string {
 
 function changedEvent(rec: BackgroundTaskRecord): WSServerEvent {
 	return { type: "background-task:changed", sessionId: rec.sessionId, task: rec };
+}
+
+/** 后台任务的 shell 启动计划：env 传输把命令放进环境变量、args 只留引导脚本（见 shell-detect.ts） */
+export function shellSpawnPlan(
+	shell: string,
+	command: string,
+	platform: string = process.platform,
+): { args: string[]; commandEnv?: Record<string, string> } {
+	if (resolveCommandTransport(shell, platform) === "env")
+		return { args: ["-c", WINDOWS_BASH_COMMAND_RUNNER], commandEnv: { [WINDOWS_BASH_COMMAND_ENV_VAR]: command } };
+	return { args: ["-c", command] };
 }
 
 /** 裁出一行末尾 ≤maxBytes 的 UTF-8 片段（截点落在多字节字符内时产生替换符，字节数不超预算） */
@@ -248,11 +264,13 @@ export class BackgroundTaskManager {
 		let child: ChildProcess;
 		try {
 			fd = openSync(logPath, "a");
-			child = spawn(shell, ["-c", input.command], {
+			// Windows bash.exe 走 env 传输（镜像 pi 1.8.0 #12340）：命令放环境变量，避免 Cygwin 运行时截断 >8KB 引用参数
+			const plan = shellSpawnPlan(shell, input.command);
+			child = spawn(shell, plan.args, {
 				cwd: input.cwd,
 				detached: process.platform !== "win32",
 				windowsHide: true,
-				env,
+				env: plan.commandEnv ? { ...env, ...plan.commandEnv } : env,
 				stdio: ["ignore", fd, fd],
 			});
 			if (!child.pid) {

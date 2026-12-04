@@ -847,6 +847,42 @@ test("computeSessionUsage：usage 条目（cache_warm）计入主代理统计（
 	expect(split.subagent.total).toBe(0);
 });
 
+test("computeSessionUsage：usage 条目 kind=subagent 计入子代理拆分，其它 kind 计入主代理；旧形态 toolResult.usage 同样计入子代理", async () => {
+	const file = join(dir, "s-usage-kind.jsonl");
+	writeFileSync(
+		file,
+		[
+			msg("m1", null, "user", "你好", 1),
+			// pi 1.8.0 appendUsage 落盘的子代理用量条目（kind=subagent）
+			usageEntry("u1", "m1", "subagent", { input: 10, output: 5 }, 2),
+			// 其它 kind 仍归主代理（usageEntry 形状要求 output 必填，cache_warm 用 output:0）
+			usageEntry("u2", "m1", "cache_warm", { input: 100, output: 0 }, 3),
+			// 1.8.0 之前旧会话形态：toolResult 消息携带子代理 usage（兼容读取）
+			JSON.stringify({
+				type: "message",
+				id: "m2",
+				parentId: "m1",
+				timestamp: new Date(4).toISOString(),
+				message: {
+					role: "toolResult",
+					toolCallId: "call_1",
+					toolName: "delegate",
+					content: [{ type: "text", text: "子代理结果" }],
+					isError: false,
+					timestamp: 4,
+					usage: { input: 7, output: 3 },
+					stopReason: "end_turn",
+				},
+			}),
+		].join("\n"),
+	);
+	const split = await computeSessionUsage(file);
+	// 子代理拆分 = kind=subagent 条目（10/5） + 旧形态 toolResult.usage（7/3）
+	expect(split.subagent).toMatchObject({ input: 17, output: 8 });
+	// 其它 kind（cache_warm）仍归主代理
+	expect(split.main).toMatchObject({ input: 100 });
+});
+
 test("readSessionHistory：role=system 条目（pi 0.86+ 系统提示落盘）不进聊天历史", async () => {
 	const file = join(dir, "s-system.jsonl");
 	const systemMsg = JSON.stringify({

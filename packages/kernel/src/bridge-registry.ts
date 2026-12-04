@@ -24,8 +24,8 @@ import type { KnowledgeSearchOptions, KnowledgeToolContext } from "./knowledge/t
 export interface BridgeToolResult {
   content: Array<{ type: "text"; text: string }>;
   details?: unknown;
-  /** 工具内嵌 LLM 用量（delegate/fleet 子代理消耗）：pi 官方 stats 原生计入累计 */
-  usage?: unknown;
+  /** 子代理用量记录（delegate/fleet）：pi 侧薄壳逐条 pi.appendUsage() */
+  usageRecords?: unknown;
 }
 
 /** 单个会话的宿主工具执行上下文（由 AgentManager 在会话启动时注册） */

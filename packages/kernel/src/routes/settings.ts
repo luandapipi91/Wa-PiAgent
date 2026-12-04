@@ -3,6 +3,7 @@
  */
 import type { RouteRegistrar } from "./types";
 import { readJsonBody } from "./types";
+import { KernelError } from "@wa-pi/shared";
 import {
 	loadTrashSettings,
 	saveTrashSettings,
@@ -17,6 +18,8 @@ import {
 	saveLanguage,
 	loadCodemodeLevel,
 	saveCodemodeLevel,
+	loadSessionDir,
+	saveSessionDir,
 } from "../settings-store";
 import { getProxyStatus } from "../proxy-relay";
 
@@ -58,6 +61,33 @@ export const registerSettingsRoutes: RouteRegistrar = (r, callApi, ctx) => {
 		await applySystemProxy();
 		ctx.markAllDirty?.();
 		return Response.json({ proxy: saved });
+	});
+	// 新会话目录（直接读写 settings.json；只影响新建会话的落盘位置并向 pi 追加
+	// --session-dir，不迁移已有会话、不改变运行中进程行为 → 不标脏重建；
+	// ctx.settingsFile 供测试注入隔离文件）
+	r.add("GET", "/api/settings/session-dir", async () => {
+		const sessionDir = await loadSessionDir(ctx.settingsFile);
+		return Response.json({ sessionDir });
+	});
+	r.add("PUT", "/api/settings/session-dir", async (req) => {
+		const b = await readJsonBody(req);
+		let saved: string;
+		try {
+			saved = await saveSessionDir(b.sessionDir, ctx.settingsFile);
+		} catch (e) {
+			// 相对路径/非绝对路径 → 前端表单校验错误（400 + field），其它错误照常冒泡（500）
+			if (e instanceof KernelError && e.code === "settings.sessionDir.relative") {
+				return Response.json(
+					{
+						error: e.message,
+						errors: [{ field: "sessionDir", message: e.message }],
+					},
+					{ status: 400 },
+				);
+			}
+			throw e;
+		}
+		return Response.json({ sessionDir: saved });
 	});
 	// 产物分享配置（直接读写 settings.json，不走 WS callApi；ctx.settingsFile 供测试注入隔离文件）
 	// 安全：GET 不下发 token 明文，脱敏为 hasToken 布尔（渲染进程拿不到凭据）；

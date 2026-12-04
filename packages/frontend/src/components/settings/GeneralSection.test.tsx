@@ -190,3 +190,34 @@ test("Codemode 草稿态：点「关闭」只改草稿，点保存后 PUT { leve
 	expect(calls).toHaveLength(1);
 	expect(calls[0][1]).toEqual({ level: "off" });
 });
+
+// ---------- 新会话目录（只影响新建会话；空串 = 默认目录） ----------
+
+test("新会话目录输入框：GET /api/settings/session-dir 返回 /tmp/sess 时初值为其值", async () => {
+	getMock.mockImplementation(async (path: string) =>
+		path === "/api/settings/session-dir"
+			? { sessionDir: "/tmp/sess" }
+			: { retry: {}, trash: {} },
+	);
+	render(<GeneralSection />);
+	const input = (await screen.findByTestId(
+		"session-dir-input",
+	)) as HTMLInputElement;
+	expect(input.value).toBe("/tmp/sess");
+});
+
+test("清空新会话目录（含空白）后保存 → PUT /api/settings/session-dir 收到 trim 后的空串", async () => {
+	getMock.mockImplementation(async (path: string) =>
+		path === "/api/settings/session-dir"
+			? { sessionDir: "/tmp/sess" }
+			: { retry: {}, trash: {} },
+	);
+	render(<GeneralSection />);
+	const input = await screen.findByTestId("session-dir-input");
+	fireEvent.change(input, { target: { value: "   " } });
+	fireEvent.click(screen.getByTestId("retry-save-btn"));
+	await new Promise((r) => setTimeout(r, 10));
+	expect(putMock).toHaveBeenCalledWith("/api/settings/session-dir", {
+		sessionDir: "",
+	});
+});

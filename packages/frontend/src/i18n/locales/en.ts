@@ -676,6 +676,11 @@ const en = {
 		toolExposureRemoveTitle: "Remove this override",
 		timeoutLabel: "Timeout (seconds)",
 		timeoutPlaceholder: "30",
+		protocolLabel: "Protocol",
+		protocolAuto: "Auto (initialize first, stateless if rejected)",
+		protocolStateless: "Stateless 2026-07-28 (skip handshake)",
+		protocolHint:
+			"Only change this when the server rejects initialize or speaks the stateless revision only",
 		enabledLabel: "Enable this server",
 		cancel: "Cancel",
 		save: "Save",
@@ -1140,6 +1145,13 @@ const en = {
 					"Lets the model write JavaScript to call tools in parallel and filter large output in a sandbox. Compat = tools stay directly callable; Off = disabled (tool_search is used to discover MCP tools automatically). Applies after sessions rebuild on save.",
 				compat: "Compat",
 				off: "Off",
+			},
+			sessionDir: {
+				label: "New session directory",
+				desc:
+					"Where session files (.jsonl) for new sessions are stored, for all projects. Existing sessions stay where they are and keep working. Leave empty for the default directory.",
+				placeholder: "Empty = default directory",
+				hint: "Must be an absolute path; takes effect for new sessions immediately after saving",
 			},
 			retry: {
 				label: "Auto retry",

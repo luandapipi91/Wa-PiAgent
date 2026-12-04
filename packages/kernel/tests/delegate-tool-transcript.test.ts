@@ -55,6 +55,9 @@ const usage = {
 		total: 1430,
 	},
 	costTotal: 0.01,
+	// pi 1.8.0 SubagentUsage 必填字段（本用例聚焦 XML 渲染，取值随意）
+	provider: "p",
+	model: "m",
 };
 
 describe("耗时 / 用量格式化", () => {

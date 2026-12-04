@@ -15,7 +15,7 @@
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, win32 as pathWin32 } from "node:path";
 import { WA_PI_DIR } from "@wa-pi/shared";
 import { KernelError } from "./kernel-error";
 import {
@@ -65,6 +65,7 @@ interface SettingsJson {
 	httpIdleTimeoutMs?: number;
 	useSystemProxy?: boolean;
 	httpProxy?: string;
+	sessionDir?: string;
 	knowledgeRerank?: { enabled?: boolean };
 	[key: string]: unknown;
 }
@@ -404,6 +405,53 @@ export async function saveProxySettings(
 	await mkdir(dirname(file), { recursive: true });
 	await writeFile(file, JSON.stringify(settings, null, 2), "utf8");
 	return normalized;
+}
+
+/** 新会话目录设置：trim 后空串 = 默认 WA_PI_DIR/sessions（只影响新建会话，不迁移已有会话） */
+export function normalizeSessionDir(input: unknown): string {
+	const dir = typeof input === "string" ? input.trim() : "";
+	// 非空且不是绝对路径 → 拒绝：相对路径会落在 pi 子进程 cwd（每会话唯一目录）下，
+	// 用户无法预期；~ 开头同理（shell 才展开，这里必须用户写全）。
+	// posix 与 win32 规则取或：posix 认 /a/b，win32 在任意平台都认「X:\…」盘符路径。
+	if (dir && !isAbsolute(dir) && !pathWin32.isAbsolute(dir)) {
+		throw new KernelError("settings.sessionDir.relative", { value: dir });
+	}
+	return dir;
+}
+
+/** 读取新会话目录设置（缺省/非法类型 → 空串 = 默认目录；
+ *  读路径宽容：settings.json 里的非法值只能来自手改/外部写入，抛错会阻断 kernel 启动、
+ *  createSession 与主会话 spawn，故回退空串走默认目录——写路径 saveSessionDir 仍严格拒绝） */
+export async function loadSessionDir(
+	file: string = SETTINGS_FILE,
+): Promise<string> {
+	const raw = await readSettingsJson(file);
+	try {
+		return normalizeSessionDir(raw.sessionDir);
+	} catch (e) {
+		if (e instanceof KernelError) return "";
+		throw e;
+	}
+}
+
+/** 保存新会话目录设置（read-modify-write，保留其他字段；相对路径抛 settings.sessionDir.relative） */
+export async function saveSessionDir(
+	dir: unknown,
+	file: string = SETTINGS_FILE,
+): Promise<string> {
+	const normalized = normalizeSessionDir(dir);
+	const settings = await readSettingsJson(file);
+	settings.sessionDir = normalized;
+	await mkdir(dirname(file), { recursive: true });
+	await writeFile(file, JSON.stringify(settings, null, 2), "utf8");
+	return normalized;
+}
+
+/** 解析新建会话的落盘目录：自定义设置优先，空回退 WA_PI_DIR/sessions */
+export async function resolveSessionsDir(
+	file: string = SETTINGS_FILE,
+): Promise<string> {
+	return (await loadSessionDir(file)) || `${WA_PI_DIR}/sessions`;
 }
 
 /**

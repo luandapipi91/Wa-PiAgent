@@ -122,6 +122,8 @@ export function GeneralSection() {
 	const [purgeDays, setPurgeDays] = useState("30");
 	// Codemode 三档草稿：kernel 侧设置，点保存才 PUT（与重试/代理/语言同模式）
 	const [draftCodemode, setDraftCodemode] = useState<CodemodeLevel>("compat");
+	// 新会话目录草稿：全局设置，只影响新建会话（已有会话保持原位置、照常可用）；空串 = 默认目录
+	const [sessionDir, setSessionDir] = useState("");
 
 	// Codemode 档位单独加载（GET /api/settings/codemode），失败静默、沿用默认 compat
 	useEffect(() => {
@@ -131,6 +133,21 @@ export function GeneralSection() {
 			.then((res) => {
 				const level = (res as { level?: CodemodeLevel })?.level;
 				if (!cancelled && level) setDraftCodemode(level);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+
+	// 新会话目录单独加载（GET /api/settings/session-dir），失败静默、沿用空串（默认目录）
+	useEffect(() => {
+		let cancelled = false;
+		api
+			.get("/api/settings/session-dir")
+			.then((res) => {
+				const dir = (res as { sessionDir?: string })?.sessionDir;
+				if (!cancelled && dir) setSessionDir(dir);
 			})
 			.catch(() => {});
 		return () => {
@@ -221,6 +238,8 @@ export function GeneralSection() {
 			// 图片导出范围草稿生效（仅当与当前值不同时才写入）
 			if (draftExportIncludeUser !== exportIncludeUser)
 				setExportIncludeUser(draftExportIncludeUser);
+			// 新会话目录：trim 后保存（空串 = 默认目录）；只影响新建会话，不标脏重建
+			await api.put("/api/settings/session-dir", { sessionDir: sessionDir.trim() });
 			// Codemode 三档：保存后 kernel 标脏重建 pi 进程生效
 			await api.put("/api/settings/codemode", { level: draftCodemode });
 			setSaved(true);
@@ -278,6 +297,31 @@ export function GeneralSection() {
 					))}
 				</div>
 			</div>
+			<div className="border-t border-hairline" />
+			{/* 新会话目录：草稿态，点保存才生效（全局设置，只影响新建会话，已有会话保持原位置、照常可用） */}
+			<label className="flex flex-col gap-1 w-72">
+				<span className="text-sm font-medium text-primary">
+					{t("settings.general.sessionDir.label")}
+				</span>
+				<span className="text-xs text-tertiary">
+					{t("settings.general.sessionDir.desc")}
+				</span>
+				<input
+					type="text"
+					value={sessionDir}
+					onChange={(e) => {
+						setSessionDir(e.target.value);
+						setSaved(false);
+					}}
+					placeholder={t("settings.general.sessionDir.placeholder")}
+					spellCheck={false}
+					className="px-2 py-1.5 rounded-sm border border-hairline bg-surface text-sm text-primary outline-none"
+					data-testid="session-dir-input"
+				/>
+				<span className="text-xs text-secondary">
+					{t("settings.general.sessionDir.hint")}
+				</span>
+			</label>
 			<div className="border-t border-hairline" />
 			{/* 自动重试：草稿态，点保存才生效 */}
 			<div className="flex flex-col gap-1">

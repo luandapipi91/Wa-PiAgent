@@ -1,23 +1,45 @@
 // mcp-probe 单元测试（TDD 先红）：单台 MCP 探测器——测试/查看工具不再依赖全量
 // `pi mcp list`，一台卡住（如 OAuth 刷新挂 60s）不再拖垮其他台。
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { probeMcpServer } from "../mcp-probe";
+import { MCP_PROTOCOL_VERSION, probeMcpServer } from "../mcp-probe";
 import { WA_PI_DIR } from "@wa-pi/shared";
 import type { McpServerConfig } from "@wa-pi/shared";
+
+/** 夹具记录的请求摘要：解析出的 method / params + MCP-Protocol-Version 请求头 */
+interface RecordedRequest {
+	method?: string;
+	protocolVersionHeader: string | null;
+	params?: unknown;
+}
 
 /** 起一个可编程的 mock MCP streamable-http server：按 script 序列响应 POST */
 function startMockMcpHttp(
 	handler: (pathname: string, req: Request) => Response | Promise<Response>,
-): { port: number; close: () => void; requests: Request[] } {
-	const requests: Request[] = [];
+): { port: number; close: () => void; requests: RecordedRequest[] } {
+	const requests: RecordedRequest[] = [];
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(req) {
-			requests.push(req);
+			// clone 读 body 做记录；handler 仍拿原 req（body 未被消费，可继续读）
+			const probe = req.clone();
+			let method: string | undefined;
+			let params: unknown;
+			try {
+				const parsed = JSON.parse(await probe.text()) as { method?: string; params?: unknown };
+				method = parsed?.method;
+				params = parsed?.params;
+			} catch {
+				// 非 JSON body（纯文本错误页等）→ method / params 记 undefined
+			}
+			requests.push({
+				method,
+				protocolVersionHeader: req.headers.get("mcp-protocol-version"),
+				params,
+			});
 			return handler(new URL(req.url).pathname, req);
 		},
 	});
@@ -62,6 +84,68 @@ process.stdin.on("data", (chunk) => {
       }) + "\\n");
     }
     // notifications（无 id）静默忽略
+  }
+});
+`;
+
+/** 无状态协议 mock 变体 A：initialize 一律拒绝，但进程存活，同一连接应答 server/discover */
+const STDIO_STATELESS_KEEPALIVE_SCRIPT = `// initialize 拒绝但进程存活：同一连接上应答 server/discover / tools/list
+const dec = new TextDecoder();
+let buf = "";
+process.stdin.on("data", (chunk) => {
+  buf += dec.decode(chunk);
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "协议版本不受支持" } }) + "\\n");
+    } else if (msg.method === "server/discover") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } } }) + "\\n");
+    } else if (msg.method === "tools/list") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "tool_a" }] } }) + "\\n");
+    }
+  }
+});
+`;
+
+/** 无状态协议 mock 变体 B：initialize 拒绝后退出；重启实例直接应答 server/discover。计数文件记录 spawn 次数 */
+const STDIO_STATELESS_RESTART_SCRIPT = `// initialize 拒绝后退出；重启实例直接应答 server/discover（argv[2] = 计数文件）
+const fs = require("node:fs");
+const countPath = process.argv[2];
+let spawns = 0;
+try { spawns = parseInt(fs.readFileSync(countPath, "utf8"), 10) || 0; } catch {}
+spawns += 1;
+fs.writeFileSync(countPath, String(spawns));
+const firstRun = spawns === 1;
+const dec = new TextDecoder();
+let buf = "";
+process.stdin.on("data", (chunk) => {
+  buf += dec.decode(chunk);
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "协议版本不受支持" } }) + "\\n");
+      // 延迟退出：先 flush stdout 的 error 行，再退出模拟「拒绝后崩」
+      if (firstRun) setTimeout(() => process.exit(0), 10);
+    } else if (msg.method === "server/discover") {
+      if (firstRun) {
+        // 真实「拒绝后退出」的服务器退出前不会应答后续请求：首次实例对 discover 静默，
+        // 探测的同一管道 readLine 会拿到 pipe 关闭 → 走重启路径
+      } else {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } } }) + "\\n");
+      }
+    } else if (msg.method === "tools/list") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "tool_a" }] } }) + "\\n");
+    }
   }
 });
 `;
@@ -413,6 +497,190 @@ describe("probeMcpServer", () => {
 				mock.close();
 			}
 		});
+	});
+});
+
+describe("无状态协议（MCP 2026-07-28）", () => {
+	test("http：initialize 返回 400 + JSON-RPC error → server/discover 成功 → connected，且带 MCP-Protocol-Version 头", async () => {
+		const mock = startMockMcpHttp(async (_pathname, req) => {
+			const body = JSON.parse(await req.text()) as { method?: string };
+			if (body.method === "initialize") {
+				return new Response(
+					JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "协议版本不受支持" } }),
+					{ status: 400, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (body.method === "server/discover") {
+				return new Response(
+					JSON.stringify({
+						jsonrpc: "2.0",
+						id: 1,
+						result: { supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, serverInfo: { name: "m", version: "1" } },
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify({ jsonrpc: "2.0", id: 2, result: { tools: [{ name: "tool_a" }] } }),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+		try {
+			const res = await probeMcpServer({ name: "s", type: "http", url: `http://127.0.0.1:${mock.port}/mcp` });
+			expect(res.state).toBe("connected");
+			expect(res.tools).toEqual(["tool_a"]);
+			const discover = mock.requests.find((r) => r.method === "server/discover");
+			expect(discover?.protocolVersionHeader).toBe("2026-07-28");
+			expect(
+				(discover?.params as { _meta: Record<string, unknown> })._meta[
+					"io.modelcontextprotocol/protocolVersion"
+				],
+			).toBe("2026-07-28");
+		} finally {
+			mock.close();
+		}
+	});
+
+	test("protocol: 2026-07-28 → 跳过 initialize 直接 server/discover", async () => {
+		const mock = startMockMcpHttp(async (_pathname, req) => {
+			const body = JSON.parse(await req.text()) as { method?: string };
+			if (body.method === "server/discover") {
+				return new Response(
+					JSON.stringify({
+						jsonrpc: "2.0",
+						id: 1,
+						result: { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } },
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify({ jsonrpc: "2.0", id: 2, result: { tools: [{ name: "tool_a" }] } }),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+		try {
+			const res = await probeMcpServer({
+				name: "s",
+				type: "http",
+				url: `http://127.0.0.1:${mock.port}/mcp`,
+				protocol: "2026-07-28",
+			});
+			expect(res.state).toBe("connected");
+			expect(mock.requests.some((r) => r.method === "initialize")).toBe(false);
+		} finally {
+			mock.close();
+		}
+	});
+
+	test("stdio：拒绝 initialize 后同一连接应答 server/discover → connected", async () => {
+		const scriptPath = join(tmpdir(), `mcp-probe-stateless-keepalive-${process.pid}.ts`);
+		writeFileSync(scriptPath, STDIO_STATELESS_KEEPALIVE_SCRIPT);
+		try {
+			const res = await probeMcpServer({
+				name: "stateless-keepalive",
+				type: "stdio",
+				command: process.execPath,
+				args: [scriptPath],
+			});
+			expect(res.state).toBe("connected");
+			expect(res.tools).toEqual(["tool_a"]);
+		} finally {
+			rmSync(scriptPath, { force: true });
+		}
+	});
+
+	test("stdio：拒绝 initialize 后进程退出 → 重启一次直接 server/discover → connected", async () => {
+		const scriptPath = join(tmpdir(), `mcp-probe-stateless-restart-${process.pid}.ts`);
+		const countPath = join(tmpdir(), `mcp-probe-stateless-restart-count-${process.pid}.txt`);
+		rmSync(countPath, { force: true });
+		writeFileSync(scriptPath, STDIO_STATELESS_RESTART_SCRIPT);
+		try {
+			const res = await probeMcpServer({
+				name: "stateless-restart",
+				type: "stdio",
+				command: process.execPath,
+				args: [scriptPath, countPath],
+			});
+			expect(res.state).toBe("connected");
+			expect(res.tools).toEqual(["tool_a"]);
+			// 计数文件断言 spawn 2 次（首次拒绝退出 + 重启一次），不多不少
+			expect(readFileSync(countPath, "utf8")).toBe("2");
+		} finally {
+			rmSync(scriptPath, { force: true });
+			rmSync(countPath, { force: true });
+		}
+	});
+
+	test("server/discover 的 supportedVersions 不含 2026-07-28 → failed 且错误文案含 server/discover", async () => {
+		const mock = startMockMcpHttp(async (_pathname, req) => {
+			const body = JSON.parse(await req.text()) as { method?: string };
+			if (body.method === "initialize") {
+				// 2xx + JSON-RPC error：另一条回退触发路径
+				return new Response(
+					JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "拒绝" } }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id: 1,
+					result: { supportedVersions: ["2024-11-05"], capabilities: {} },
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+		try {
+			const res = await probeMcpServer({ name: "s", type: "http", url: `http://127.0.0.1:${mock.port}/mcp` });
+			expect(res.state).toBe("failed");
+			expect(res.error).toContain("server/discover");
+		} finally {
+			mock.close();
+		}
+	});
+
+	test("server/discover 的 capabilities 是数组 → failed（capabilities 必须是对象）", async () => {
+		const mock = startMockMcpHttp(async (_pathname, req) => {
+			const body = JSON.parse(await req.text()) as { method?: string };
+			if (body.method === "initialize") {
+				return new Response(
+					JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "拒绝" } }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id: 1,
+					result: { supportedVersions: ["2026-07-28"], capabilities: [] },
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+		try {
+			const res = await probeMcpServer({ name: "s", type: "http", url: `http://127.0.0.1:${mock.port}/mcp` });
+			expect(res.state).toBe("failed");
+			expect(res.error).toContain("server/discover");
+		} finally {
+			mock.close();
+		}
+	});
+
+	test("initialize 以 HTTP 400 拒绝但 body 不是 JSON → failed（文案含 HTTP 400），不发 server/discover", async () => {
+		const mock = startMockMcpHttp(() => new Response("<html>Bad Request</html>", { status: 400 }));
+		try {
+			const res = await probeMcpServer({ name: "s", type: "http", url: `http://127.0.0.1:${mock.port}/mcp` });
+			expect(res.state).toBe("failed");
+			expect(res.error).toContain("HTTP 400");
+			expect(mock.requests.some((r) => r.method === "server/discover")).toBe(false);
+		} finally {
+			mock.close();
+		}
+	});
+
+	test("initialize 仍是 2025-11-25（与 pi-mcp 1.8.0 一致）", () => {
+		expect(MCP_PROTOCOL_VERSION).toBe("2025-11-25");
 	});
 });
 

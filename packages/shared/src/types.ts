@@ -1049,6 +1049,10 @@ export interface ProxySettings {
 	useSystemProxy: boolean; // 是否使用系统代理
 	httpProxy: string; // 代理地址（如 http://127.0.0.1:7890），空 = 直连
 }
+/** 新会话目录设置（持久化在 settings.json 顶层 sessionDir）：只影响新建会话，不迁移已有会话 */
+export interface SessionDirSettings {
+	sessionDir: string; // 会话记录文件（.jsonl）目录的绝对路径；空串 = pi 默认目录（WA_PI_DIR/sessions）
+}
 /** 读取通用设置 */
 export interface SettingsGetRequest {
 	type: "settings:get";

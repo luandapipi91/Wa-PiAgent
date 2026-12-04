@@ -114,7 +114,7 @@ import { hasProjectMcpFile } from "./mcp-file";
 import { browserSessionName, closeBrowserSession, resolveAgentBrowserBinary } from "./agent-browser-session";
 import { mcpEntryToolsOf, MCP_HARD_FILTER_ENTRY, mcpServerPatternsOf, mcpToolNamesOf } from "./mcp-tool-names";
 import { applyCodemodeToolSelection } from "./codemode";
-import { loadCodemodeLevel } from "./settings-store";
+import { loadCodemodeLevel, loadSessionDir } from "./settings-store";
 import {
 	registerBridgeSession,
 	unregisterBridgeSession,
@@ -179,6 +179,10 @@ export interface ImPushInjection {
 /** 上层事件回调携带的事件类型：pi RPC 事件 + kernel 合成的 queue_update */
 export type AgentManagerEvent = RpcEvent;
 
+/** 新会话目录读取器缺省实现：读全局设置（空 → undefined = 不向 pi 传 --session-dir） */
+const defaultSessionDirLoader = async (): Promise<string | undefined> =>
+	(await loadSessionDir()) || undefined;
+
 export interface AgentManagerOpts {
 	projectStore: ProjectStore;
 	// configStore 可空：测试用 mock client 时不需要真实配置
@@ -217,6 +221,10 @@ export interface AgentManagerOpts {
 	/** codemode 档位读取器：生产默认读 settings.json.codemodeLevel（默认 compat）；
 	 *  测试注入固定档位（默认档行为测试不注入，靠 tests/setup.ts 的 WA_PI_DIR 隔离）。 */
 	codemodeLevelLoader?: () => Promise<CodemodeLevel>;
+	/** 新会话目录读取器（全局设置，只影响新建会话、不迁移已有会话）：非空时主会话
+	 *  向 pi 追加 --session-dir；空/缺省不传。子代理路径不加（--no-session）。
+	 *  生产默认读 settings.json.sessionDir；测试可注入固定值。 */
+	sessionDir?: () => Promise<string | undefined>;
 	/** MCP 工具清单延时刷新的延迟（ms）：缺省 {@link MCP_TOOL_REFRESH_DELAY_MS}；测试注入小值 */
 	mcpToolRefreshDelayMs?: number;
 	// 惰性取 bridge 回调地址（kernel WS 端口在 AgentManager 构造后才确定）
@@ -1876,6 +1884,9 @@ export class AgentManager {
 			runtime: resolvePiRuntime(),
 			args: buildPiArgs({
 				sessionFile: sessionEntity.piSessionFile,
+				// 自定义会话目录（全局设置）：非空时新建会话落该目录并向 pi 传 --session-dir；空不传。
+				// 落盘目录在 project-store 创建时已推导，这里只负责告知 pi 派生（/new、/fork、/clone）落点。
+				sessionDir: await (this.opts.sessionDir ?? defaultSessionDirLoader)(),
 				systemPromptFile: promptFile,
 				appendSystemPrompt: memorySnapshotFile,
 				extensionPaths: extensionPaths,

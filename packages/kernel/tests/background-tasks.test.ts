@@ -14,9 +14,11 @@ import { atomicWrite } from "../src/scheduler-assets";
 import { KernelError } from "../src/kernel-error";
 import {
 	BackgroundTaskManager,
+	shellSpawnPlan,
 	tailOf,
 	type BackgroundTaskManagerDeps,
 } from "../src/background-tasks";
+import { WINDOWS_BASH_COMMAND_RUNNER } from "../src/shell-detect";
 import type { BackgroundTaskRecord, WSServerEvent } from "@wa-pi/shared";
 import { errorCodeOf } from "./helpers/kernel-error-code";
 
@@ -568,4 +570,17 @@ describe("tailOf", () => {
 		expect(Buffer.byteLength(tail[0], "utf8")).toBeLessThanOrEqual(3072);
 		expect(tailOf("")).toEqual([]);
 	});
+});
+
+test("shellSpawnPlan：env 传输时命令进环境变量、args 只剩引导脚本；argv 传输保持 bash -c <命令>", () => {
+	const envPlan = shellSpawnPlan("C:\\Program Files\\Git\\bin\\bash.exe", "echo hi", "win32");
+	expect(envPlan.args).toEqual(["-c", WINDOWS_BASH_COMMAND_RUNNER]);
+	expect(envPlan.commandEnv).toEqual({ PI_BASH_COMMAND: "echo hi" });
+	const argvPlan = shellSpawnPlan("bash", "echo hi", "linux");
+	expect(argvPlan.args).toEqual(["-c", "echo hi"]);
+	expect(argvPlan.commandEnv).toBeUndefined();
+});
+test("shellSpawnPlan：以 - 开头、含 cmd.exe 特殊字符的命令在 env 传输下逐字到达", () => {
+	const cmd = "-x echo %PATH% !v! ^& \"q\"";
+	expect(shellSpawnPlan("C:\\Git\\bin\\bash.exe", cmd, "win32").commandEnv?.PI_BASH_COMMAND).toBe(cmd);
 });

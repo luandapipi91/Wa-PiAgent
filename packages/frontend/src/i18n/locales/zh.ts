@@ -649,6 +649,10 @@ const zh = {
 		toolExposureRemoveTitle: "移除这条覆盖",
 		timeoutLabel: "超时 (秒)",
 		timeoutPlaceholder: "30",
+		protocolLabel: "协议版本",
+		protocolAuto: "自动（先握手，被拒则改无状态）",
+		protocolStateless: "无状态 2026-07-28（跳过握手）",
+		protocolHint: "仅在服务器拒绝 initialize 或只支持无状态协议时需要改",
 		enabledLabel: "启用该服务器",
 		cancel: "取消",
 		save: "保存",
@@ -1105,6 +1109,13 @@ const zh = {
 					"让模型编写 JavaScript 在沙箱中并行调用工具、过滤大输出。兼容=其他工具照常直接调用；关闭=不启用（存在 MCP 时自动用 tool_search 发现工具）。保存后重建会话生效。",
 				compat: "兼容",
 				off: "关闭",
+			},
+			sessionDir: {
+				label: "新会话目录",
+				desc:
+					"新建会话的记录文件（.jsonl）存放目录，对全部项目生效；只影响新建会话，已有会话保持原位置、照常可用。留空使用默认目录。",
+				placeholder: "留空 = 默认目录",
+				hint: "必须是绝对路径；保存后立即对新建会话生效",
 			},
 			retry: {
 				label: "自动重试",

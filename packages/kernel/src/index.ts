@@ -41,6 +41,7 @@ import {
 	normalizeLegacyCodemode,
 	startSystemProxyWatcher,
 	refreshSystemProxyOnFailure,
+	loadSessionDir,
 } from "./settings-store";
 import { classifySdkError } from "./sdk-errors";
 import { onProxyStatus, setUpstreamFailHook } from "./proxy-relay";
@@ -187,6 +188,19 @@ export async function startKernel(opts?: {
 	await mkdir(BUILTIN_SKILLS_DIR, { recursive: true });
 	// 确保 sessions 目录存在（Pi SDK SessionManager.open 需要）
 	await mkdir(`${WA_PI_DIR}/sessions`, { recursive: true });
+	// 自定义新会话目录（全局设置，只影响新建会话）：pi 1.8.0 打开会话时不再建目录、
+	// 首写才建，提前建一次避免用户看到「目录不存在」类错误；空串（默认目录）不处理。
+	// 若用户把一个已存在的普通文件路径（如 D:\notes.txt）填进了会话目录，这里会拋
+	// EEXIST——提前建目录只是保险，pi 1.8.0 首写会自己 mkdirSync(dirname, {recursive:true})，
+	// 建不成不应阻断 kernel 启动，告警后继续。
+	const customSessionDir = await loadSessionDir();
+	if (customSessionDir) {
+		try {
+			await mkdir(customSessionDir, { recursive: true });
+		} catch (err) {
+			console.warn(`[kernel] 自定义会话目录创建失败（不影响启动，首次写会话时 pi 会重试创建）: ${customSessionDir}`, err);
+		}
+	}
 
 	const configStore = new ConfigStore();
 	// 永久删除会话时级联清理其子代理转录目录（规格 §10；软删除不清理）。

@@ -50,6 +50,12 @@ export interface SubagentUsage {
 		total: number;
 	};
 	costTotal: number;
+	/** pi 1.8.0 UsageRecord 必填：provider 来源优先子进程 get_state.model.provider，
+	 *  回退 config.model 拆分，再回退 "unknown" */
+	provider: string;
+	/** pi 1.8.0 UsageRecord 必填：model 来源优先子进程 get_state.model.id，
+	 *  回退 config.model 拆分，再回退 "unknown" */
+	model: string;
 }
 
 /** 执行结果（与 delegate-tool 的 DelegateSpawnResult 对齐） */
@@ -486,6 +492,21 @@ export async function runSubagentAgent(
 		let usage: SubagentUsage | undefined;
 		try {
 			const stats = await client.getSessionStats();
+			// provider/model 取值链（pi 1.8.0 UsageRecord 必填）：优先子进程 get_state.model，
+			// 缺省回退 config.model 的 "provider/modelId" 拆分，仍缺省用 "unknown"。
+			// get_state 失败与 stats 同一个 catch：整体降级 undefined，不影响主流程。
+			const state = await client.command({ type: "get_state" });
+			let provider = state?.model?.provider;
+			let model = state?.model?.id;
+			if (
+				(!provider || !model) &&
+				typeof config.model === "string" &&
+				config.model.includes("/")
+			) {
+				const sep = config.model.indexOf("/");
+				provider ??= config.model.slice(0, sep);
+				model ??= config.model.slice(sep + 1);
+			}
 			const t = stats?.tokens;
 			if (t) {
 				usage = {
@@ -499,6 +520,8 @@ export async function runSubagentAgent(
 					// pi SessionStats.cost 可能是数值或 { total } 对象，防御性兼容
 					costTotal:
 						typeof stats?.cost === "number" ? stats.cost : (stats?.cost?.total ?? 0),
+					provider: provider ?? "unknown",
+					model: model ?? "unknown",
 				};
 			}
 		} catch {

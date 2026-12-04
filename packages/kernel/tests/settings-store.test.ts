@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { WA_PI_DIR } from "@wa-pi/shared";
 import {
 	BASE_DELAY_MAX_MS,
 	BASE_DELAY_MIN_MS,
@@ -15,6 +17,9 @@ import {
 	ensureHttpIdleTimeout,
 	loadLanguage,
 	saveLanguage,
+	loadSessionDir,
+	saveSessionDir,
+	resolveSessionsDir,
 } from "../src/settings-store";
 import { errorCodeOf } from "./helpers/kernel-error-code";
 
@@ -464,4 +469,44 @@ test("pi 1.6.1：迁移后的 settings.json（无旧键、只有 notices）不�
 	expect("showCacheMissNotices" in after).toBe(false);
 	expect(after.notices).toEqual({ cacheMisses: false });
 	expect(after.language).toBe("en");
+});
+
+// ---------- 新会话目录（sessionDir：全局设置，只影响新建会话，不迁移已有会话） ----------
+
+test("loadSessionDir / saveSessionDir：缺省空串；trim 后写入；read-modify-write 保留其它字段", async () => {
+	expect(await loadSessionDir(file)).toBe("");
+	await writeFileSync(file, JSON.stringify({ httpProxy: "http://x", sessionDir: "  /tmp/sess  " }));
+	expect(await loadSessionDir(file)).toBe("/tmp/sess");
+	await saveSessionDir("", file);
+	const raw = JSON.parse(readFileSync(file, "utf8"));
+	expect(raw.sessionDir).toBe("");
+	expect(raw.httpProxy).toBe("http://x");
+});
+
+test("saveSessionDir：相对路径与 ~ 开头抛 settings.sessionDir.relative，Windows 盘符路径与尾斜杠合法", async () => {
+	await expect(saveSessionDir("sessions/x", file)).rejects.toMatchObject({ code: "settings.sessionDir.relative" });
+	await expect(saveSessionDir("~/sess", file)).rejects.toMatchObject({ code: "settings.sessionDir.relative" });
+	expect(await saveSessionDir("D:\\sessions", file)).toBe("D:\\sessions");
+	expect(await saveSessionDir("/a/b/", file)).toBe("/a/b/");
+});
+
+test("resolveSessionsDir：空设置回退 WA_PI_DIR/sessions", async () => {
+	expect(await resolveSessionsDir(file)).toBe(`${WA_PI_DIR}/sessions`);
+});
+
+test("loadSessionDir 读路径宽容：settings.json 存量非法值（手改的相对路径）回退空串不抛错，saveSessionDir 仍严格拒绝", async () => {
+	// 读路径宽容：settings.json 只能经 PUT 路由写入合法值，非法值只能来自手改/外部写入；
+	// 读脏数据抛错会让 kernel 启动（index.ts await loadSessionDir）、createSession、主会话
+	// spawn 全部失败——本文件既有惯例是读脏数据宽容回退默认（readSettingsJson catch → {}）
+	await writeFileSync(file, JSON.stringify({ sessionDir: "sessions/x" }));
+	expect(await loadSessionDir(file)).toBe("");
+	await writeFileSync(file, JSON.stringify({ sessionDir: "~/sess" }));
+	expect(await loadSessionDir(file)).toBe("");
+	// 回退空串后 sessions 目录解析到默认位置
+	await writeFileSync(file, JSON.stringify({ sessionDir: "sessions/x" }));
+	expect(await resolveSessionsDir(file)).toBe(`${WA_PI_DIR}/sessions`);
+	// 写路径仍严格：saveSessionDir 拒绝相对路径
+	await expect(saveSessionDir("sessions/x", file)).rejects.toMatchObject({
+		code: "settings.sessionDir.relative",
+	});
 });

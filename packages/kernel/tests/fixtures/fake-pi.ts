@@ -22,12 +22,21 @@ function handle(cmd: any): void {
   }
   switch (cmd.type) {
     case "get_state":
+      // 场景化：cwd 含 "with-model" 标记时返回 model（用量采集的 provider/model 取值链测试用，
+      // 见 subagent-runner.test.ts「usage 带 provider/model」用例）；其余场景保持 model: null
       emit({
         id: cmd.id,
         type: "response",
         command: "get_state",
         success: true,
-        data: { model: null, thinkingLevel: "medium", isStreaming: false, pendingMessageCount: 0 },
+        data: {
+          model: process.cwd().includes("with-model")
+            ? { provider: "deepseek", id: "deepseek-chat" }
+            : null,
+          thinkingLevel: "medium",
+          isStreaming: false,
+          pendingMessageCount: 0,
+        },
       });
       break;
     case "get_session_stats":

@@ -87,6 +87,17 @@ describe("McpFile", () => {
 		expect(raw.mcpServers.keep.name).toBeUndefined(); // 名字由 map 键表达，不写进条目
 	});
 
+	test("protocol 字段往返：显式保存写入盘上；不带 protocol 的保存按已知键语义删除该键", async () => {
+		const { file, globalPath } = await setup({ mcpServers: {} });
+		await file.save({ name: "s", command: "x", protocol: "2026-07-28" });
+		let raw = JSON.parse(await readFile(globalPath, "utf8"));
+		expect(raw.mcpServers.s).toEqual({ command: "x", protocol: "2026-07-28" });
+		// 同名条目再保存一次（不带 protocol）→ 该键被删除（已知键替换语义）
+		await file.save({ name: "s", command: "x" });
+		raw = JSON.parse(await readFile(globalPath, "utf8"));
+		expect(raw.mcpServers.s).toEqual({ command: "x" });
+	});
+
 	test("列表按作用域隔离", async () => {
 		const { file } = await setup({ mcpServers: { g: { command: "a" } } });
 		await file.save({ name: "p", url: "https://x/mcp" }, "p1");
