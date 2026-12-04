@@ -428,11 +428,25 @@ export function NewSessionPane({
 			clearTimeout(debounceRef.current);
 			debounceRef.current = null;
 		}
-		setText("");
-		useComposerPrefsStore.getState().setSessionPrefs(sessionId, { text: "" });
+		// 发送后清理（B 轮规则）：卡片与附件两个分支都清空；text 仅无卡片时清空——
+		// 带卡片发送只触发委托（请求体 text 已是委派摘要、标题取摘要前 20 字），
+		// 用户文字保留（裸「@」/纯空白/空视为空清掉）。保留分支显式写回原文：
+		// 防抖已被上方取消，不写回则草稿会落后于输入框显示的内容。
 		setAttachments([]);
 		// 卡片已随消息发出，清空草稿（校验失败时由 App.tsx 回滚还回）
 		useComposerPrefsStore.getState().setSessionPrefs(sessionId, { delegations: [] });
+		if (host) {
+			const raw = text.trim();
+			if (raw === "" || raw === "@") {
+				setText("");
+				useComposerPrefsStore.getState().setSessionPrefs(sessionId, { text: "" });
+			} else {
+				useComposerPrefsStore.getState().setSessionPrefs(sessionId, { text });
+			}
+		} else {
+			setText("");
+			useComposerPrefsStore.getState().setSessionPrefs(sessionId, { text: "" });
+		}
 		// thinking 在用户改档位时已写入 thinkingByModel[当前模型]，这里只记 model
 		setDefaults({ model });
 		// existed 分支下 finalId 与草稿 sessionId 分叉（草稿 id 残留已发送会话）：

@@ -310,6 +310,51 @@ test("有卡片时发送：请求体含 delegationId(host_ 前缀) 与 delegatio
 	expect(lastPromptBody()!.text).not.toBe("@");
 });
 
+// B 轮规则（2026-12-04）：有文字时也可插入卡片（文字置灰锁定），点发送只触发委托——
+// 请求体 text 仍是委派摘要（用户文字不发出），发送后卡片移除、用户文字保留并恢复可编辑。
+test("带文字+卡片发送：请求体 text 仍为委派摘要（不含用户文字）；发送后用户文字保留、卡片与附件清空、输入框恢复可编辑", async () => {
+	const d = makeDraft();
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		text: "帮我分析这段代码",
+		delegations: [d],
+	};
+	render(<Composer sessionId="s1" agentName="dev" />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	const editor = screen
+		.getByTestId("composer-input")
+		.querySelector('[role="textbox"]') as HTMLElement;
+	// 有卡片：文字置灰不可编辑（锁定态），文字仍在输入框
+	await waitFor(() =>
+		expect(editor.getAttribute("contenteditable")).toBe("false"),
+	);
+	await waitFor(() => expect(editor.textContent).toBe("帮我分析这段代码"));
+	fireEvent.click(screen.getByTestId("composer-send"));
+	await waitFor(() => expect(lastPromptBody()).toBeTruthy());
+	const spec = expectedSpec(d);
+	const expectedText = buildHostDelegationUserText([spec]);
+	// 请求体 text 仍是委派摘要（用户文字不发出）
+	expect(lastPromptBody()!.text).toBe(expectedText);
+	expect(lastPromptBody()!.text).not.toContain("帮我分析这段代码");
+	expect(lastPromptBody()!.delegationId).toMatch(/^host_/);
+	expect(lastPromptBody()!.delegations).toEqual([spec]);
+	// 发送后：卡片与附件清空，用户文字保留
+	const prefs = useComposerPrefsStore.getState().bySession["s1"]!;
+	expect(prefs.delegations).toEqual([]);
+	expect(prefs.attachments).toEqual([]);
+	expect(prefs.text).toBe("帮我分析这段代码");
+	// 输入框恢复可编辑（卡片清空后 delegationLocked=false），文字仍在输入框
+	await waitFor(() =>
+		expect(editor.getAttribute("contenteditable")).toBe("true"),
+	);
+	expect(editor.textContent).toBe("帮我分析这段代码");
+});
+
 test("有卡片且会话运行中：走 prompt 端点而不是 /steer（不调用 steer 的 api.post）", async () => {
 	const d = makeDraft();
 	composerDbSessions["s1"] = {
@@ -489,6 +534,42 @@ test("NewSessionPane：仅卡片发送时标题取 buildHostDelegationUserText �
 	).toEqual([]);
 });
 
+// B 轮规则：NewSessionPane 带文字+卡片发送同样只发委托、文字保留、标题取摘要前 20 字
+test("NewSessionPane 带文字+卡片发送：只发委派摘要、用户文字保留、标题取摘要前 20 字", async () => {
+	composerDbNewSessionIds["p1"] = "draft-s1";
+	const d = makeDraft();
+	composerDbSessions["draft-s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		text: "帮我分析这段代码",
+		delegations: [d],
+	};
+	render(<NewSessionPane />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["draft-s1"]?.delegations
+				?.length,
+		).toBe(1),
+	);
+	fireEvent.click(screen.getByTestId("composer-send"));
+	await waitFor(() => expect(lastPromptBody()).toBeTruthy());
+	const spec = expectedSpec(d);
+	const expectedText = buildHostDelegationUserText([spec]);
+	const body = lastPromptBody()!;
+	// 请求体 text 仍是委派摘要（用户文字不发出）
+	expect(body.text).toBe(expectedText);
+	expect(body.text).not.toContain("帮我分析这段代码");
+	expect(body.delegationId).toMatch(/^host_/);
+	expect(body.delegations).toEqual([spec]);
+	// 标题仍取摘要前 20 字（不以用户文字为题）
+	const session = useProjectsStore.getState().sessions.at(-1)!;
+	expect(session.title).toBe(expectedText.slice(0, 20));
+	// 发送后：卡片清空、用户文字保留
+	const prefs = useComposerPrefsStore.getState().bySession["draft-s1"]!;
+	expect(prefs.delegations).toEqual([]);
+	expect(prefs.text).toBe("帮我分析这段代码");
+});
+
 test("弹窗接线：空框 @ 选中内置类型 → 打开 DelegationDialog；确认新建卡片（新 id）；点卡片编辑确认后保留原 id", async () => {
 	composerDbSessions["s1"] = { model: "openai/gpt-4o", attachments: [] };
 	render(<Composer sessionId="s1" agentName="dev" />);
@@ -617,6 +698,67 @@ test("校验失败回滚：error(session.delegationsInvalid) → 乐观卡片行
 	expect(useComposerPrefsStore.getState().bySession["s1"]?.delegations).toEqual([d]);
 });
 
+// B 轮规则：带文字发送后文字保留；校验失败回滚后卡片回到输入框、文字仍在（重新置灰锁定）
+test("校验失败回滚（带文字）：卡片回到输入框、用户文字仍在且重新锁定置灰", async () => {
+	const d = makeDraft();
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		text: "帮我分析这段代码",
+		delegations: [d],
+	};
+	// App 一体化渲染：projects 带 s1 + currentSessionId=s1 → SessionView 内含真实 Composer，
+	// error 事件监听也随之注册（/messages mock 返回空历史，SessionView 不崩）
+	projectsFixture.projects = [{ id: "p1", name: "p1", cwd: "/proj/p1", createdAt: 0 }];
+	projectsFixture.sessions = [{ id: "s1", projectId: "p1", primaryAgent: "dev", title: "t", createdAt: 0, lastActivity: 0, piSessionFile: "" }];
+	useProjectsStore.setState({
+		projects: [{ id: "p1", name: "p1", cwd: "/proj/p1", createdAt: 0 }],
+		sessions: [{ id: "s1", projectId: "p1", primaryAgent: "dev", title: "t", createdAt: 0, lastActivity: 0, piSessionFile: "" }],
+		currentProjectId: "p1",
+		currentSessionId: "s1",
+	});
+	await act(async () => {
+		render(<App />);
+		await new Promise((r) => setTimeout(r, 0));
+	});
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	// 排空 mount 期的异步加载（同排队用例：避免飞行中 loadSession 合并回预置值）
+	await act(async () => {
+		await new Promise((r) => setTimeout(r, 80));
+	});
+	fireEvent.click(screen.getByTestId("composer-send"));
+	await waitFor(() => expect(lastPromptBody()).toBeTruthy());
+	const delegationId = lastPromptBody()!.delegationId as string;
+	// 发送后：卡片清空、文字保留（B 轮规则）
+	expect(useComposerPrefsStore.getState().bySession["s1"]?.delegations).toEqual([]);
+	expect(useComposerPrefsStore.getState().bySession["s1"]?.text).toBe("帮我分析这段代码");
+	// kernel 校验失败广播（带 delegationId）
+	act(() => {
+		emitEventForTesting({
+			type: "error",
+			code: "session.delegationsInvalid",
+			message: "delegations invalid",
+			delegationId,
+			sessionId: "s1",
+			agentName: "dev",
+		} as any);
+	});
+	// 卡片还回输入框（凭据记录被消费）
+	expect(useComposerPrefsStore.getState().bySession["s1"]?.delegations).toEqual([d]);
+	// 用户文字仍在
+	expect(useComposerPrefsStore.getState().bySession["s1"]?.text).toBe("帮我分析这段代码");
+	// 有卡片 → 锁定恢复（文字重新置灰不可编辑）
+	const editor = screen
+		.getByTestId("composer-input")
+		.querySelector('[role="textbox"]') as HTMLElement;
+	expect(editor.getAttribute("contenteditable")).toBe("false");
+	expect(useSessionStore.getState().hostEchoBySession["s1"]).toBeUndefined();
+});
+
 test("HTTP 发送失败（网络错误）：带卡片时乐观卡片行回滚、卡片草稿还回输入框（P-F5）", async () => {
 	const d = makeDraft();
 	composerDbSessions["s1"] = {
@@ -647,6 +789,49 @@ test("HTTP 发送失败（网络错误）：带卡片时乐观卡片行回滚、
 	expect(useSessionStore.getState().hostEchoBySession["s1"]).toBeUndefined();
 	// failTurn 照常复位状态
 	expect(useSessionStore.getState().statusBySession["s1"]).toBe("idle");
+});
+
+// B 轮规则：带文字发送 HTTP 失败回滚后，卡片回到输入框、用户文字仍在且重新锁定置灰
+test("带文字+卡片 HTTP 失败回滚：卡片回到输入框、用户文字仍在且重新锁定置灰", async () => {
+	const d = makeDraft();
+	composerDbSessions["s1"] = {
+		model: "openai/gpt-4o",
+		attachments: [],
+		text: "帮我分析这段代码",
+		delegations: [d],
+	};
+	render(<Composer sessionId="s1" agentName="dev" />);
+	await waitFor(() =>
+		expect(
+			useComposerPrefsStore.getState().bySession["s1"]?.delegations?.length,
+		).toBe(1),
+	);
+	// 等草稿恢复到输入框（用户看到文字才点发送；否则 textRef 尚未同步，
+	// 发送会走「视为空」分支把草稿清掉，与真实操作序列不符）
+	const editor0 = screen
+		.getByTestId("composer-input")
+		.querySelector('[role="textbox"]') as HTMLElement;
+	await waitFor(() => expect(editor0.textContent).toBe("帮我分析这段代码"));
+	failNextPost = true;
+	fireEvent.click(screen.getByTestId("composer-send"));
+	// 发送先乐观置入 user + custom 两行；HTTP 失败 catch 后全部回滚。
+	await waitFor(() => {
+		const list = useSessionStore.getState().messagesBySession["s1"] ?? [];
+		expect(list.length).toBe(0);
+	});
+	// 卡片草稿还回输入框
+	expect(
+		useComposerPrefsStore.getState().bySession["s1"]?.delegations,
+	).toEqual([d]);
+	// 用户文字仍在
+	expect(useComposerPrefsStore.getState().bySession["s1"]?.text).toBe(
+		"帮我分析这段代码",
+	);
+	// 有卡片 → 锁定恢复（文字重新置灰不可编辑）
+	const editor = screen
+		.getByTestId("composer-input")
+		.querySelector('[role="textbox"]') as HTMLElement;
+	expect(editor.getAttribute("contenteditable")).toBe("false");
 });
 
 test("排队分支补写凭据：运行中带卡片发送 → error(带 delegationId) → 卡片回到 prefs 且无乐观卡片行", async () => {

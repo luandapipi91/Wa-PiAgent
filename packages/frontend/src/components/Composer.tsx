@@ -281,11 +281,27 @@ export function Composer({
       clearTimeout(debounceRef.current);
       debounceRef.current = null;
     }
-    setText("");
-    setSessionPrefs(sessionId, { text: "" });
-    setSessionPrefs(sessionId, { attachments: [] });
-    // 卡片已随消息发出，清空草稿（校验失败时由 App.tsx 回滚还回）
-    setSessionPrefs(sessionId, { delegations: [] });
+    // 发送后清理（B 轮规则）：卡片与附件两个分支都清空；text 仅无卡片时清空——
+    // 带卡片发送只触发委托（请求体 text 已是委派摘要），用户文字保留并恢复可编辑，
+    // 可继续输入；裸「@」/纯空白/空视为空清掉。保留分支显式写回原文：
+    // 防抖已被上方取消，不写回则草稿会落后于输入框显示的内容。
+    if (host) {
+      const raw = textRef.current.trim();
+      if (raw === "" || raw === "@") {
+        setText("");
+        setSessionPrefs(sessionId, { text: "" });
+      } else {
+        setSessionPrefs(sessionId, { text: textRef.current });
+      }
+      setSessionPrefs(sessionId, { attachments: [] });
+      // 卡片已随消息发出，清空草稿（校验失败时由 App.tsx 回滚还回）
+      setSessionPrefs(sessionId, { delegations: [] });
+    } else {
+      setText("");
+      setSessionPrefs(sessionId, { text: "" });
+      setSessionPrefs(sessionId, { attachments: [] });
+      setSessionPrefs(sessionId, { delegations: [] });
+    }
     setTimeout(() => {
       sendingRef.current = false;
     }, 500);
