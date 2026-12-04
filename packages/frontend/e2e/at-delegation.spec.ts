@@ -372,6 +372,91 @@ test.describe.serial("@ 智能体直达委派", () => {
 		await expect(page.getByTestId("delegate-blocked-hint")).toHaveCount(0);
 	});
 
+	test("文字 + 派遣按钮：发送后文字保留并恢复可编辑，再发为普通消息", async ({
+		page,
+	}) => {
+		test.setTimeout(180_000);
+		const projectName = `e2e-at-btn-${randomUUID().slice(0, 8)}`;
+		const project = await createProject(projectName, `/tmp/${projectName}`);
+		const sessionId = "s-e2e-atbtn-" + randomUUID().slice(0, 8);
+		await createSessionViaPrompt(project.id, {
+			agentName: "研发",
+			text: "会话初始化",
+			model: MODEL_ID,
+			sessionId,
+		});
+
+		await setUiPrefs(page, "zh", { collapseProcessByDefault: false });
+		await openSession(page, projectName, sessionId);
+		await expect(page.getByTestId("btn-stop")).toHaveCount(0, {
+			timeout: 60_000,
+		});
+		await selectModel(page, MODEL_ID);
+
+		const textbox = page.locator(
+			'[data-testid="composer-input"] [contenteditable]',
+		);
+
+		// 1) 输入文字 → 点工具栏「派遣」→ 列表 → 选 Explore → 弹窗
+		await textbox.fill("帮我看看这个");
+		await page.getByTestId("composer-delegate-btn").click();
+		const menu = page.getByTestId("quick-invoke-menu");
+		await expect(menu).toBeVisible();
+		await menu.getByText(EXPLORE_ITEM, { exact: true }).click();
+		await expect(page.getByTestId("delegation-dialog")).toBeVisible();
+
+		// 2) 填任务 → 确认 → 锁定态：编辑器不可编辑（contenteditable=false）且文字仍在
+		await page.getByTestId("delegation-task-input").fill("只回复 DIRECT-OK");
+		await page.getByTestId("delegation-confirm").click();
+		const tray = page.getByTestId("delegation-tray");
+		await expect(tray).toBeVisible();
+		await expect(tray.getByTestId("delegation-card")).toHaveCount(1);
+		await expect(textbox).toHaveAttribute("contenteditable", "false");
+		await expect(textbox).toHaveText("帮我看看这个");
+
+		// 3) 发送 → 卡片从托盘消失、编辑器恢复可编辑、文字保留（带卡片发送只触发委托）
+		await page.getByTestId("composer-send").click();
+		await expect(page.getByTestId("delegation-tray")).toHaveCount(0);
+		await expect(textbox).toHaveAttribute("contenteditable", "true");
+		await expect(textbox).toHaveText("帮我看看这个");
+
+		// 4) 消息列表卡片执行完成（一张卡一行）+ 主回复
+		const card = page.getByTestId("delegate-card");
+		await expect(card).toHaveCount(1);
+		await expect(card).toBeVisible();
+		await expect(card.getByText("执行中").first()).toBeVisible();
+		const progress = card.locator('[data-testid^="delegate-progress-"]');
+		await expect(progress).toBeVisible({ timeout: 30_000 });
+		await expect(progress.getByText("排队中")).toHaveCount(0, {
+			timeout: 120_000,
+		});
+		await expect(
+			page
+				.getByTestId("text-block")
+				.filter({ hasText: /^DIRECT-OK$/ })
+				.first(),
+		).toBeVisible({ timeout: 60_000 });
+		await expect(page.getByTestId("btn-stop")).toHaveCount(0, {
+			timeout: 90_000,
+		});
+		// 权威行替换乐观行变完成态（exact 匹配避开任务行统计文案里的子串，同用例①）
+		await expect(card.getByText("执行中", { exact: true })).toHaveCount(0, {
+			timeout: 15_000,
+		});
+		await expect(card.getByText("完成", { exact: true })).toBeVisible({
+			timeout: 15_000,
+		});
+
+		// 5) 文字仍在 → 再点发送（无卡片）→ 普通 prompt：text 为用户原文、无 delegations
+		const promptPromise = page.waitForRequest(
+			(req) => req.method() === "POST" && req.url().includes("/prompt"),
+		);
+		await page.getByTestId("composer-send").click();
+		const promptBody = (await promptPromise).postDataJSON();
+		expect(promptBody.text).toBe("帮我看看这个");
+		expect(promptBody.delegations).toBeUndefined();
+	});
+
 	test("执行中点停止：reload 后卡片中断态、主回合不继续", async ({ page }) => {
 		test.setTimeout(150_000);
 		const projectName = `e2e-at-stop-${randomUUID().slice(0, 8)}`;
