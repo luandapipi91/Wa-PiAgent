@@ -222,10 +222,19 @@ const ICONS = {
 	// 派遣/委派：左侧水平箭头指向右侧小人
 	delegate: (
 		<>
-			<path d="M3 12h10" />
-			<path d="M9.5 8.5L13 12l-3.5 3.5" />
-			<circle cx="17.5" cy="7.5" r="3" />
-			<path d="M22.5 20v-1.5a4 4 0 0 0-4-4h-2a4 4 0 0 0-4 4V20" />
+			{/* 剪贴板层：轮廓 + 顶部夹子 + 横线，跟随工具栏文字色；下方行线逐行变短避让人形 */}
+			<g data-part="clipboard">
+				<rect x="4.5" y="4" width="15" height="17" rx="2" />
+				<rect x="9" y="2.5" width="6" height="3.5" rx="1" />
+				<path d="M8 9.5h8" />
+				<path d="M8 13h6" />
+				<path d="M8 16.5h4" />
+			</g>
+			{/* 人形层：头圆 + 肩身弧叠在右下角，主题印章红 */}
+			<g data-part="person" stroke="var(--brand)">
+				<circle cx="18" cy="16" r="2.5" />
+				<path d="M23.5 22.5v-1a3 3 0 0 0-3-3h-1a3 3 0 0 0-3 3v1" />
+			</g>
 		</>
 	),
 	robot: (

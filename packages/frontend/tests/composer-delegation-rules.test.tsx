@@ -291,13 +291,18 @@ test("delegations 达到 5 张（满额）：「+ 添加委派」卡片不渲染
 	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
 });
 
-test("工具栏「派遣」按钮用委派图标（箭头指向小人）：svg data-icon=delegate，不再是 share", () => {
+test("工具栏「派遣」按钮图标为剪贴板+人形两层配色：data-icon=delegate，剪贴板 data-part=clipboard、人形 data-part=person 且 stroke=var(--brand)", () => {
 	render(<Harness />);
 	const btn = screen.getByTestId("composer-delegate-btn");
 	const icon = btn.querySelector("svg");
 	expect(icon).toBeTruthy();
 	expect(icon?.getAttribute("data-icon")).toBe("delegate");
-	expect(btn.querySelector('[data-icon="share"]')).toBeNull();
+	// 两层配色：剪贴板层（跟随工具栏文字色 currentColor）与人形层（主题印章红 var(--brand)）各自成组
+	const clipboard = btn.querySelector('[data-part="clipboard"]');
+	const person = btn.querySelector('[data-part="person"]');
+	expect(clipboard).toBeTruthy();
+	expect(person).toBeTruthy();
+	expect(person?.getAttribute("stroke")).toBe("var(--brand)");
 });
 
 test("工具栏「派遣」按钮：title 为 delegateBtnTitle；无文字/有文字/有卡片三种状态点击都弹智能体列表；选中 → 调 onAgentMention", async () => {
