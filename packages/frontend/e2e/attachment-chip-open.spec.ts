@@ -92,7 +92,15 @@ test.describe.serial("消息内附件 chip 点击打开", () => {
         .locator('[data-testid="session-view"] .chip-attachment')
         .first();
       await expect(chip).toBeVisible({ timeout: 10_000 });
-      await expect(chip).toHaveText("附件:e2e-chip-open.png");
+      await expect(chip).toHaveText("图片1");
+      // 缩略图真实加载（不是裂图占位）
+      await expect
+        .poll(() =>
+          chip
+            .locator("img.chip-attachment-thumb")
+            .evaluate((el) => (el as HTMLImageElement).naturalWidth),
+        )
+        .toBeGreaterThan(0);
       await chip.click();
 
       // 点击 → 媒体画廊（图片预览）弹窗，头部显示文件名（单媒体不渲染 i/N 计数）
