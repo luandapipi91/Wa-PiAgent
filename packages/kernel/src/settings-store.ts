@@ -419,12 +419,19 @@ export function normalizeSessionDir(input: unknown): string {
 	return dir;
 }
 
-/** 读取新会话目录设置（缺省/非法类型 → 空串 = 默认目录） */
+/** 读取新会话目录设置（缺省/非法类型 → 空串 = 默认目录；
+ *  读路径宽容：settings.json 里的非法值只能来自手改/外部写入，抛错会阻断 kernel 启动、
+ *  createSession 与主会话 spawn，故回退空串走默认目录——写路径 saveSessionDir 仍严格拒绝） */
 export async function loadSessionDir(
 	file: string = SETTINGS_FILE,
 ): Promise<string> {
 	const raw = await readSettingsJson(file);
-	return normalizeSessionDir(raw.sessionDir);
+	try {
+		return normalizeSessionDir(raw.sessionDir);
+	} catch (e) {
+		if (e instanceof KernelError) return "";
+		throw e;
+	}
 }
 
 /** 保存新会话目录设置（read-modify-write，保留其他字段；相对路径抛 settings.sessionDir.relative） */

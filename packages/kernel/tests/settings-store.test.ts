@@ -493,3 +493,20 @@ test("saveSessionDir：相对路径与 ~ 开头抛 settings.sessionDir.relative�
 test("resolveSessionsDir：空设置回退 WA_PI_DIR/sessions", async () => {
 	expect(await resolveSessionsDir(file)).toBe(`${WA_PI_DIR}/sessions`);
 });
+
+test("loadSessionDir 读路径宽容：settings.json 存量非法值（手改的相对路径）回退空串不抛错，saveSessionDir 仍严格拒绝", async () => {
+	// 读路径宽容：settings.json 只能经 PUT 路由写入合法值，非法值只能来自手改/外部写入；
+	// 读脏数据抛错会让 kernel 启动（index.ts await loadSessionDir）、createSession、主会话
+	// spawn 全部失败——本文件既有惯例是读脏数据宽容回退默认（readSettingsJson catch → {}）
+	await writeFileSync(file, JSON.stringify({ sessionDir: "sessions/x" }));
+	expect(await loadSessionDir(file)).toBe("");
+	await writeFileSync(file, JSON.stringify({ sessionDir: "~/sess" }));
+	expect(await loadSessionDir(file)).toBe("");
+	// 回退空串后 sessions 目录解析到默认位置
+	await writeFileSync(file, JSON.stringify({ sessionDir: "sessions/x" }));
+	expect(await resolveSessionsDir(file)).toBe(`${WA_PI_DIR}/sessions`);
+	// 写路径仍严格：saveSessionDir 拒绝相对路径
+	await expect(saveSessionDir("sessions/x", file)).rejects.toMatchObject({
+		code: "settings.sessionDir.relative",
+	});
+});
