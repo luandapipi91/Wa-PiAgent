@@ -338,7 +338,8 @@ export interface SessionUsageSummary {
 export interface SessionUsageSplit {
 	/** 主代理：assistant message usage + compaction/branch_summary 生成消耗（对齐官方 totals） */
 	main: SessionUsageSummary;
-	/** 子代理：toolResult.usage（delegate/fleet 结果携带的子进程 LLM 消耗） */
+	/** 子代理：toolResult.usage（旧会话形态，delegate/fleet 结果携带的子进程 LLM 消耗），
+	 *  以及 pi 1.8.0 appendUsage 落盘的 kind=subagent 条目（旧会话仍是 toolResult.usage） */
 	subagent: SessionUsageSummary;
 }
 
@@ -351,8 +352,9 @@ export interface SessionUsageSplit {
  * （不做压缩过滤、不做分支过滤），口径对齐 pi RPC get_session_stats：
  * - assistant message.usage → main
  * - compaction / branch_summary 条目的 usage（摘要生成消耗）→ main
- * - usage 条目（pi 0.86+，kind 任意如 cache_warm）→ main
- * - toolResult message.usage（工具内嵌 LLM 消耗，即 delegate/fleet 子代理）→ subagent
+ * - usage 条目（pi 0.86+）：kind=subagent（pi 1.8.0 appendUsage 落盘的子代理用量）→ subagent，
+ *   其它 kind（如 cache_warm）→ main
+ * - toolResult message.usage（工具内嵌 LLM 消耗，即 delegate/fleet 子代理；旧会话形态）→ subagent
  *
  * usage 为 0 的条目（error 消息、pending 占位等）自然被跳过。
  *
@@ -389,10 +391,12 @@ export async function computeSessionUsage(
 			add(main, e.usage);
 			continue;
 		}
-		// pi 0.86 起的 usage 条目（kind 任意，如 cache_warm）：官方计入 session totals → 归主代理
+		// pi 0.86 起的 usage 条目：kind=subagent（pi 1.8.0 appendUsage 落盘的子代理用量）
+		// 计入子代理拆分；其它 kind（如 cache_warm）官方计入 session totals → 归主代理。
+		// 旧会话（1.8.0 之前）的子代理用量仍是 toolResult.usage 形态，走下方 toolResult 分支。
 		if (e.type === "usage" && e.usage) {
 			sawAny = true;
-			add(main, e.usage);
+			add(e.kind === "subagent" ? subagent : main, e.usage);
 			continue;
 		}
 		if (e.type !== "message") continue;

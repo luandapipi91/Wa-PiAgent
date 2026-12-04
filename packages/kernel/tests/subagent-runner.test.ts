@@ -9,7 +9,8 @@
 // "../src/subagent-runner"（bun 的 mock.module 进程级生效且 mock.restore() 无法撤销）。
 // 本文件用 cache-bust 查询串动态 import，绕过该 mock 拿真实实现。
 import { test, expect, afterEach } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WaPiSpawnConfig } from "../src/subagent-runner";
 import type { SubagentProgressEvent } from "@wa-pi/shared";
@@ -236,6 +237,35 @@ test("遥测：fake-pi 支持 get_session_stats 时返回 usage 与 elapsedMs", 
 	expect(result.usage!.tokens.output).toBe(250);
 	expect(result.usage!.tokens.total).toBe(1750);
 	expect(result.usage!.costTotal).toBeCloseTo(0.0042);
+});
+
+// pi 1.8.0 UsageRecord 必填 provider/model：用量采集时一并取到。
+// 取值链（简报裁决）：get_state.model.provider / model.id → config.model "provider/modelId" 拆分 → "unknown"。
+// fake-pi 的 get_state 按 cwd 含 "with-model" 标记决定是否带 model（场景化夹具）。
+test("遥测：usage 带 provider/model（优先 get_state.model，回退 config.model 拆分，再回退 unknown）", async () => {
+	// 场景 1：get_state 返回 { provider: "deepseek", id: "deepseek-chat" }（cwd 含 with-model 标记触发），
+	// config.model 为 null → 取 get_state 的
+	const withModelDir = mkdtempSync(join(tmpdir(), "wa-pi-with-model-"));
+	tmpPaths.push(withModelDir);
+	const r1 = await runSubagentAgent(baseConfig(), "任务", withModelDir, {
+		cliPath: FAKE_PI,
+		runtime: RUNTIME,
+	});
+	expect(r1.usage).toMatchObject({ provider: "deepseek", model: "deepseek-chat" });
+
+	// 场景 2：get_state 不带 model（默认 fake-pi，cwd=/tmp），config.model = "kimi/kimi-k3" → 拆分
+	const r2 = await runSubagentAgent(baseConfig({ model: "kimi/kimi-k3" }), "任务", "/tmp", {
+		cliPath: FAKE_PI,
+		runtime: RUNTIME,
+	});
+	expect(r2.usage).toMatchObject({ provider: "kimi", model: "kimi-k3" });
+
+	// 场景 3：get_state 无 model 且 config.model = null → unknown
+	const r3 = await runSubagentAgent(baseConfig(), "任务", "/tmp", {
+		cliPath: FAKE_PI,
+		runtime: RUNTIME,
+	});
+	expect(r3.usage).toMatchObject({ provider: "unknown", model: "unknown" });
 });
 
 test("遥测降级：pi 不支持 get_session_stats（返回空 data）时 usage 为 undefined 且不报错", async () => {

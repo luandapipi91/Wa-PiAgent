@@ -729,7 +729,7 @@ test("makeDelegateTool execute 把 toolCallId 透传给 spawn", async () => {
 	expect(spawnCalledWith).toBe("tc-xyz");
 });
 
-test("delegate: 子代理 usage 转 pi toolResult.usage 形状（官方 stats 原生计入累计）", async () => {
+test("delegate: 子代理 usage 转为 pi appendUsage 记录（每子代理一条，kind=subagent）", async () => {
 	const spawn = mock(async () => ({
 		text: "完成",
 		isError: false,
@@ -742,33 +742,47 @@ test("delegate: 子代理 usage 转 pi toolResult.usage 形状（官方 stats �
 				total: 1430,
 			},
 			costTotal: 0.01,
+			provider: "deepseek",
+			model: "deepseek-chat",
 		},
 	}));
 	const tool = makeDelegateTool({ askTo, spawn, sessionId: SID });
 	const res = await tool.execute("tc-u1", {
 		tasks: [{ agent: "代码审查", task: "t" }],
 	});
-	// pi addUsageToTotals 直接读 input/output/cacheRead/cacheWrite/cost.total，全部为数
-	expect(res.usage).toEqual({
-		input: 300,
-		output: 130,
-		cacheRead: 1000,
-		cacheWrite: 0,
-		totalTokens: 1430,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
-	});
+	// 每子代理一条记录（pi 1.8.0 UsageRecord 形状），note 用子代理名；由 pi 侧薄壳逐条 appendUsage
+	expect(res.usageRecords).toEqual([
+		{
+			kind: "subagent",
+			provider: "deepseek",
+			model: "deepseek-chat",
+			note: "代码审查",
+			usage: {
+				input: 300,
+				output: 130,
+				cacheRead: 1000,
+				cacheWrite: 0,
+				totalTokens: 1430,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+			},
+		},
+	]);
+	// 不再返回聚合 usage：pi 侧逐条 appendUsage 官方已计累计，返回会双计
+	expect((res as { usage?: unknown }).usage).toBeUndefined();
 });
 
-test("delegate: 无 usage（采集失败降级）时不带 usage 字段", async () => {
+test("delegate: 无 usage（采集失败降级）时不带 usageRecords 字段", async () => {
 	const spawn = mock(async () => ({ text: "完成", isError: false }));
 	const tool = makeDelegateTool({ askTo, spawn, sessionId: SID });
 	const res = await tool.execute("tc-u2", {
 		tasks: [{ agent: "代码审查", task: "t" }],
 	});
-	expect(res.usage).toBeUndefined();
+	expect(res.usageRecords).toBeUndefined();
+	// 类型层已无 usage 字段（工具不再返回聚合用量），运行期同样不透出
+	expect((res as { usage?: unknown }).usage).toBeUndefined();
 });
 
-test("delegate: 各子代理 usage 聚合为单个 toolResult.usage", async () => {
+test("delegate: 两个子代理各一条 usage 记录，不再聚合求和", async () => {
 	const usageOf = (input: number) => ({
 		tokens: {
 			input,
@@ -778,11 +792,13 @@ test("delegate: 各子代理 usage 聚合为单个 toolResult.usage", async () =
 			total: input + 110,
 		},
 		costTotal: 0.01,
+		provider: "p",
+		model: "m",
 	});
 	const spawn = mock(async (agent: string) => ({
 		text: `${agent}完成`,
 		isError: false,
-		usage: agent === "代码审查" ? usageOf(300) : undefined, // 一个采集失败降级
+		usage: usageOf(agent === "代码审查" ? 300 : 200),
 	}));
 	const tool = makeDelegateTool({ askTo, spawn, sessionId: SID });
 	const res = await tool.execute("tc-u3", {
@@ -791,12 +807,36 @@ test("delegate: 各子代理 usage 聚合为单个 toolResult.usage", async () =
 			{ agent: "质量验收", task: "b" },
 		],
 	});
-	// 只有一个子代理有用量：聚合结果就是它
-	expect(res.usage?.input).toBe(300);
-	expect(res.usage?.output).toBe(10);
-	expect(res.usage?.cacheRead).toBe(100);
-	expect(res.usage?.totalTokens).toBe(410);
-	expect(res.usage?.cost.total).toBe(0.01);
+	// 各子代理各一条（不再求和成单条），note 分别为各自 agent 名，顺序与 tasks 一致
+	expect(res.usageRecords).toHaveLength(2);
+	expect(res.usageRecords?.[0]).toEqual({
+		kind: "subagent",
+		provider: "p",
+		model: "m",
+		note: "代码审查",
+		usage: {
+			input: 300,
+			output: 10,
+			cacheRead: 100,
+			cacheWrite: 0,
+			totalTokens: 410,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+		},
+	});
+	expect(res.usageRecords?.[1]).toEqual({
+		kind: "subagent",
+		provider: "p",
+		model: "m",
+		note: "质量验收",
+		usage: {
+			input: 200,
+			output: 10,
+			cacheRead: 100,
+			cacheWrite: 0,
+			totalTokens: 310,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+		},
+	});
 });
 
 test("makeSpawnFn: 派发登记 AbortController 到 abortRegistry，中止信号级联到 runSubagent", async () => {

@@ -11,6 +11,7 @@ import type {
 	ExtensionAPI,
 	ToolCallEvent,
 	ToolExecutionEndEvent,
+	UsageRecord,
 } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, resolve } from "node:path";
@@ -100,6 +101,8 @@ type BridgeToolResult = {
 	content: Array<{ type: "text"; text: string }>;
 	// pi 0.82 起 AgentToolResult.details 为必填（类型层面对齐；运行期 undefined 行为不变）
 	details: unknown;
+	/** 子代理用量记录（delegate）：pi 侧薄壳逐条 pi.appendUsage() */
+	usageRecords?: unknown;
 };
 
 function missingEnvError(): string | null {
@@ -266,8 +269,8 @@ async function callBridge(
 					return {
 						content: finalFrame.result.content,
 						details: finalFrame.result.details,
-						// 子代理用量（delegate）：透传给 pi，官方 stats 原生计入累计
-						usage: finalFrame.result.usage,
+						// 子代理用量记录（delegate）：透传给 pi 侧薄壳，逐条 pi.appendUsage()
+						usageRecords: finalFrame.result.usageRecords,
 					};
 				}
 				const err = finalFrame.error ?? "unknown";
@@ -570,13 +573,18 @@ export default function (pi: ExtensionAPI) {
 		description: DELEGATE_DESCRIPTION,
 		parameters: DelegateParamsSchema,
 		async execute(toolCallId, params, signal) {
-			return callBridge(
+			const r = await callBridge(
 				"delegate",
 				toolCallId,
 				params,
 				signal,
 				DELEGATE_TIMEOUT_MS,
 			);
+			// 子代理用量：kernel 侧每子代理一条 usageRecords（kind=subagent），
+			// 逐条写入 pi 官方 stats（pi 1.8.0 appendUsage）。kernel 不再返回聚合
+			// usage——这里若再透出会导致 pi 双计。
+			for (const rec of (r.usageRecords ?? []) as UsageRecord[]) pi.appendUsage(rec);
+			return { content: r.content, details: r.details };
 		},
 	});
 

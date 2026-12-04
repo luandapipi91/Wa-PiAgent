@@ -230,9 +230,9 @@ function buildSpawnCallArgs(
 /** 构造 delegate 工具（闭包绑 askTo + spawn）。每个 session 一份实例，始终注册（内置类型不依赖 askTo）。 */
 
 /**
- * 子代理用量转 pi ToolResultMessage.usage 形状（pi getSessionStats 的
+ * 子代理用量转 pi UsageRecord.usage 形状（pi appendUsage 落盘后 getSessionStats 的
  * addUsageToTotals 直接读取 input/output/cacheRead/cacheWrite/cost.total，
- * 全部必须为数，否则 NaN）。携带后 pi 官方 stats 会原生把子代理计入累计。
+ * 全部必须为数，否则 NaN）。
  */
 function toPiToolUsage(u?: SubagentUsage) {
 	if (!u) return undefined;
@@ -372,27 +372,29 @@ async function safeWriteMeta(meta: SubagentMeta): Promise<boolean> {
 	}
 }
 
-/** 多子代理用量聚合：tokens 逐项相加，cost.total 相加；无任何用量返回 undefined */
-function sumPiToolUsage(usages: Array<SubagentUsage | undefined>) {
-	const shaped = usages.map(toPiToolUsage).filter((x) => x != null);
-	if (shaped.length === 0) return undefined;
-	const acc = {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 0,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-	};
-	for (const u of shaped) {
-		acc.input += u.input;
-		acc.output += u.output;
-		acc.cacheRead += u.cacheRead;
-		acc.cacheWrite += u.cacheWrite;
-		acc.totalTokens += u.totalTokens;
-		acc.cost.total += u.cost.total;
-	}
-	return acc;
+/** 经 final 帧回传给 pi 侧薄壳、由 pi.appendUsage() 逐条记录的子代理用量（UsageRecord 的 kernel 侧形状） */
+export interface SubagentUsageRecord {
+	kind: "subagent";
+	provider: string;
+	model: string;
+	note: string; // 子代理名
+	usage: NonNullable<ReturnType<typeof toPiToolUsage>>;
+}
+
+/** 每子代理一条用量记录（不再聚合求和：pi 侧逐条 appendUsage 官方已计累计，返回聚合值会双计）；无任何用量返回 undefined */
+function toUsageRecords(
+	results: Array<{ usage?: SubagentUsage; agent: string }>,
+): SubagentUsageRecord[] | undefined {
+	const records = results
+		.filter((r) => r.usage)
+		.map((r) => ({
+			kind: "subagent" as const,
+			provider: r.usage!.provider,
+			model: r.usage!.model,
+			note: r.agent,
+			usage: toPiToolUsage(r.usage)!,
+		}));
+	return records.length > 0 ? records : undefined;
 }
 
 // ===== 中止快照（subagent-results 文件中转）=====
@@ -487,7 +489,8 @@ export function makeDelegateTool(opts: {
 				  }
 				| undefined;
 			isError: boolean;
-			usage?: ReturnType<typeof sumPiToolUsage>;
+			/** 子代理用量记录：pi 侧薄壳逐条 pi.appendUsage()（不返回聚合 usage，防双计） */
+			usageRecords?: ReturnType<typeof toUsageRecords>;
 		}> {
 			// 任务数不合法（缺失/非数组/0 项/超上限）拒绝而非排队：排队会占住父代理的工具槽位且模型
 			// 看不出「没并发」。不抛异常，与文件既有约定一致（错误经文本传达给 LLM）；
@@ -995,8 +998,9 @@ export function makeDelegateTool(opts: {
 					content: [{ type: "text" as const, text: blocks.join("\n") }],
 					details,
 					isError: results.some((r) => r.isError),
-					// 各子代理用量聚合上报：pi 官方 stats 原生计入累计（usage reported by tools）
-					usage: sumPiToolUsage(results.map((r) => r.usage)),
+					// 每子代理一条用量记录：经 final 帧回传 pi 侧薄壳，逐条 pi.appendUsage()
+					// 计入官方 stats（不再返回聚合 usage，避免 pi 双计）
+					usageRecords: toUsageRecords(results),
 				};
 			} finally {
 				latestProgress.delete(toolCallId);
