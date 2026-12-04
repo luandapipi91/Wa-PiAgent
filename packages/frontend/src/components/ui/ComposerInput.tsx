@@ -1,4 +1,11 @@
-import { useRef, useCallback, useState, useEffect, useMemo } from "react";
+import {
+	useRef,
+	useCallback,
+	useState,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+} from "react";
 
 /** 外部插入（文件树拖拽 / 元素拾取）携带的落点坐标 */
 export interface InsertPoint {
@@ -210,6 +217,34 @@ export function ComposerInput({
 		"plus" | "toolbar" | null
 	>(null);
 	const [explicitHighlight, setExplicitHighlight] = useState(0);
+	// 显式列表锚点定位：量入口（派遣按钮 / 「+」卡片）相对根容器的坐标，
+	// 菜单 absolute 渲染在根容器（根容器 relative 且不受圆角盒 overflow-hidden 裁剪），
+	// 底边贴入口顶边、左边缘对齐入口左边缘
+	const delegateBtnRef = useRef<HTMLButtonElement | null>(null);
+	const addCardRef = useRef<HTMLButtonElement | null>(null);
+	const [agentMenuPos, setAgentMenuPos] = useState<{
+		bottom: number;
+		left: number;
+	} | null>(null);
+	// useLayoutEffect：paint 前定位，避免菜单一帧闪现在默认位置
+	useLayoutEffect(() => {
+		if (agentMenuAnchor === null) {
+			setAgentMenuPos(null);
+			return;
+		}
+		const root = containerRef.current;
+		const entry =
+			agentMenuAnchor === "toolbar"
+				? delegateBtnRef.current
+				: addCardRef.current;
+		if (!root || !entry) return;
+		const rootRect = root.getBoundingClientRect();
+		const entryRect = entry.getBoundingClientRect();
+		setAgentMenuPos({
+			bottom: rootRect.height - (entryRect.top - rootRect.top),
+			left: entryRect.left - rootRect.left,
+		});
+	}, [agentMenuAnchor]);
 
 	const allSkills = useSkillsStore((s) => s.allSkills);
 	// 当前会话所属项目的实际可用技能（排除他项目技能与同名被遮蔽者，与会话实际传给 pi 的技能一致）。
@@ -849,10 +884,12 @@ export function ComposerInput({
 		(item: MenuItem) => {
 			if (item.disabled) return;
 			onAgentMention?.(item.id);
-			setText("");
+			// 与 @ 直达一致：仅当 text 是纯 @ 查询词形态时清空（选中后 @ 查询词已无意义）；
+			// 普通草稿文字保留（有文字时插卡片，文字置灰共存，不再清空用户输入）
+			if (/^@\S*$/.test(text)) setText("");
 			setAgentMenuAnchor(null);
 		},
-		[onAgentMention, setText],
+		[onAgentMention, setText, text],
 	);
 
 	// 锁定占位覆盖（裁定 3）：有委派卡片时输入框提示改为「只能继续 @ 智能体」
@@ -898,6 +935,13 @@ export function ComposerInput({
 					onSelect={handleExplicitSelect}
 					onHover={setExplicitHighlight}
 					emptyText={t("composer.emptyAgent")}
+					// 锚定入口弹层：视觉样式复用默认类（去掉其中的定位类），坐标由 positionStyle 给出
+					positionClassName="absolute z-50 w-[560px] max-w-[calc(100vw-2rem)] max-h-[320px] overflow-y-auto bg-surface border border-hairline rounded-xl shadow-xl p-1.5"
+					positionStyle={
+						agentMenuPos
+						? { bottom: agentMenuPos.bottom, left: agentMenuPos.left }
+						: undefined
+					}
 				/>
 			)}
 			<ComposerResizeHandle
@@ -949,6 +993,7 @@ export function ComposerInput({
 							满额时不渲染，改显示 composer.delegateMaxHint（见下方提示区） */}
 						{!delegationAtMax && (
 							<button
+								ref={addCardRef}
 								type="button"
 								onClick={() =>
 									setAgentMenuAnchor((prev) =>
@@ -978,6 +1023,7 @@ export function ComposerInput({
 						</button>
 						{/* 派遣按钮：回形针右侧同款样式，任意状态点击都弹智能体列表（与 @ 列表同源） */}
 						<button
+							ref={delegateBtnRef}
 							onClick={() =>
 								setAgentMenuAnchor((prev) =>
 									prev === "toolbar" ? null : "toolbar",

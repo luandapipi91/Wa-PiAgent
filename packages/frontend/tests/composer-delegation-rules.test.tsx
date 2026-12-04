@@ -334,6 +334,19 @@ test("工具栏「派遣」按钮：title 为 delegateBtnTitle；无文字/有�
 	);
 });
 
+test("有文字时点派遣并选中：文字草稿保留不清空，onAgentMention 照常触发", async () => {
+	const onAgentMention = mock();
+	render(<Harness initialText="帮我总结" onAgentMention={onAgentMention} />);
+	fireEvent.click(screen.getByTestId("composer-delegate-btn"));
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	// 选中 → 委派直达回调；用户草稿保留（不再被 setText("") 清空）
+	fireEvent.click(screen.getByText("通用子智能体"));
+	await waitFor(() =>
+		expect(onAgentMention).toHaveBeenCalledWith("general-purpose"),
+	);
+	expect(screen.getByRole("textbox").textContent).toBe("帮我总结");
+});
+
 test("显式列表与 @ 触发列表互斥：显式列表打开时任意时刻最多只有一个 quick-invoke-menu", () => {
 	render(<Harness />);
 	// 打开工具栏显式列表

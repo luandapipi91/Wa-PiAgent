@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { CSSProperties } from "react";
 import type { SkillSource } from "@wa-pi/shared";
 import { useTranslation } from "../../i18n/useTranslation";
 import { skillKeyOf } from "../../store/skills";
@@ -25,6 +26,8 @@ interface Props {
     emptyText?: string;
     /** 定位类覆写：默认为聊天输入框上方居中弹层；其他宿主（如自动化任务弹窗的 fixed 容器）可覆写 */
     positionClassName?: string;
+    /** 定位样式覆写：与 positionClassName 搭配使用（如锚定入口的运行时坐标 bottom/left）；不传不影响布局 */
+    positionStyle?: CSSProperties;
 }
 
 export function QuickInvokeMenu({
@@ -35,6 +38,7 @@ export function QuickInvokeMenu({
     onHover,
     emptyText,
     positionClassName,
+    positionStyle,
 }: Props) {
     const highlightedElRef = useRef<HTMLElement | null>(null);
     const { t } = useTranslation();
@@ -65,6 +69,7 @@ export function QuickInvokeMenu({
     return (
         <div
             data-testid="quick-invoke-menu"
+            style={positionStyle}
             className={
                 positionClassName ??
                 "absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-[560px] max-w-[calc(100vw-2rem)]" +
