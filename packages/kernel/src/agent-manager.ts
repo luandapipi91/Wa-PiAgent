@@ -458,6 +458,9 @@ export class AgentManager {
 	private starting = new Map<string, Promise<SessionHandle>>();
 	// 标记在创建过程中被 dispose 的 sessionId，防止已清理的会话在创建完成后重新泄漏回 Map
 	private disposed = new Set<string>();
+/** 用户显式强行停止过的会话（forceStop reason=user）：ws-server 据此静默随后的
+ *  「agent 启动失败」误报——强杀导致的在途 prompt RPC 失败不是启动失败。下次 ensureStarted 复位。 */
+	private userForceStopped = new Set<string>();
 	// 标记在 _createSession 期间收到的 abort 请求：client 注册后立即执行
 	private pendingAborts = new Set<string>();
 	// deferred reload：技能/扩展配置变更后标脏；会话下次命中缓存时重建（pi 进程重启）
@@ -709,6 +712,7 @@ export class AgentManager {
 
 		// 之前被 dispose 过的 sessionId 允许重新创建
 		this.disposed.delete(sessionId);
+	this.userForceStopped.delete(sessionId);
 
 		const promise = this._createSession(
 			projectId,
@@ -2358,7 +2362,7 @@ export class AgentManager {
 			// 用户已喊停，LLM 不继续跑。不用 handle.userAborted 判定：abort() 的结算清位
 			// 发生在其自身 await 链内（pi 空闲时 RPC 立即返回），委派返回前已被清位。
 			// 复用既有 abort()：置 userAborted（被中止轮 agent_end 标 synthetic 不播音效）
-			// → abort RPC（含 5s 超时强杀兑底）→ 暂停队列 → 结算复位 + 合成 agent_end。
+			// → abort RPC（不限时；无响应时挂起，用户可点强行停止）→ 暂停队列 → 结算复位 + 合成 agent_end。
 			// 之后的 WAL ack 等逻辑不变（消息已投递，应 ack）。
 			if (hostAborted) {
 				console.log(
@@ -2802,7 +2806,7 @@ export class AgentManager {
 
 		if (handle.busy) {
 			await this.abort(sessionId);
-			// abort 无响应会强杀进程并拆掉会话：退回 WAL 交接路径（消息不丢）
+			// 用户强行停止会杀进程并拆掉会话：退回 WAL 交接路径（消息不丢）
 			if (this.sessions.get(sessionId) !== handle) {
 				await this.steerMessage(sessionId, text, opts);
 				return;
@@ -2979,68 +2983,49 @@ export class AgentManager {
 		}
 	}
 
-	/** 中止当前会话：清空本地队列 + abort。 */
-	async abort(sessionId: string): Promise<void> {
+	/** 中止当前会话：清空引导队列 + abort。
+	 *  用户停止路径（前端「停止」按钮）不传 timeoutMs——优雅等待 pi 取消本轮，不自动强杀：
+	 *  pi 冷启动 preflight 实测 20-45s，期间 abort RPC 不应答（session.abort 内 await
+	 *  waitForIdle），原 5s 超时会把正常冷启动误杀成「agent 启动失败」。杀不杀由用户在
+	 *  界面点「强行停止」（forceStop）决定。内部清理（disposeSession：删除/回收/关闭）
+	 *  传入有限 timeoutMs，超时仍强杀兜底——这些路径必须能收尾。 */
+	async abort(
+		sessionId: string,
+		opts?: { timeoutMs?: number },
+	): Promise<void> {
 		const handle = this.sessions.get(sessionId);
 		if (!handle) {
 			if (this.starting.has(sessionId)) this.pendingAborts.add(sessionId);
 			return;
 		}
 
-		askRegistry.cancelAll(sessionId);
-		extUiRegistry.cancelAllForSession(sessionId); // 挂起的扩展对话一并作废
-		// 队列保留 + 暂停（2026-11-18 语义修正）：停止只中断当前轮。此前这里连带清空
-		// 内存双队列与 pending WAL，导致「运行中想用立即」这条路走不通——界面提示
-		// 「停止当前后可点击立即」，可停完队列表里的消息（含要立即执行的那条）已经没了。
-		// 现分工：停止 = 中断（队列保留但暂停，不自动续跑）、立即 = 中断 + 该条马上跑、
-		// 清空 = 唯一丢队列的入口。
-		handle.queuePaused = true;
-		// 引导消息随被中止的那一轮作废（它们本就是投给这一轮的），pi 侧 steering 队列
-		// 在 abort 结算后一并清掉，避免下次 prompt 时被 pi 自动注入造成重复投递。
-		handle.steerList = [];
-		this._emitLocalQueueUpdate(sessionId, handle);
-		// 级联中止在跑的子代理进程（delegate 派发时登记）：
-		// 不中止的话主会话停了子代理仍跑到完成，成孤儿且结果无人消费。
-		for (const c of handle.subagentAborts) c.abort();
-		handle.subagentAborts.clear();
-		handle.userAborted = true;
+		this._preAbortCleanup(sessionId, handle);
 		console.log(`[agent-manager] abort session=${sessionId} busy=${handle.busy}`);
 		const abortRpc = handle.client.abort().catch((err) => {
 			console.error(`[agent-manager] abort 命令失败 session=${sessionId}:`, err);
 		});
-		// pi agent loop 卡死时（如实测等挂起的 LLM 响应）abort RPC 无人应答，
-		// 停在这里用户永远停不下聊天——加超时兜底，超时强杀进程。
-		const timeoutMs = this.opts.abortTimeoutMs ?? ABORT_RPC_TIMEOUT_MS;
-		const timedOut = await Promise.race([
-			abortRpc.then(() => false as const),
-			new Promise<true>((r) => setTimeout(() => r(true), timeoutMs)),
-		]);
-		if (timedOut) {
-			// 并发/重复 abort：会话已被先到的 abort 拆除则不再重复处理
-			if (this.sessions.get(sessionId) !== handle) return;
-			console.warn(
-				`[agent-manager] abort 无响应（${timeoutMs}ms），强杀 pi 进程 session=${sessionId}`,
-			);
-			// 进程被强杀后 pi 不会再发任何 agent 事件：合成 message_end 错误（⚠️ 播报）
-			// + agent_end（前端退出思考态），否则界面永远转圈。
-			this.opts.onEvent(sessionId, handle.meta.projectId, handle.meta.agentName, {
-				type: "message_end",
-				message: {
-					role: "assistant",
-					content: [],
-					stopReason: "error",
-					errorMessage: "agent 无响应，已强制停止（进程已终止），可重新发送消息",
-					timestamp: Date.now(),
-				},
-			});
-			this.opts.onEvent(sessionId, handle.meta.projectId, handle.meta.agentName, {
-				type: "agent_end",
-				synthetic: true,
-			});
-			// 拆除进程与资源：会话记录与 jsonl 保留，下次使用时 ensureStarted 自动重建
-			this._teardownSession(sessionId);
-			return;
+		if (opts?.timeoutMs !== undefined) {
+			// pi agent loop 卡死时（如实测等挂起的 LLM 响应）abort RPC 无人应答——
+			// 内部清理路径加超时兜底，超时强杀进程。
+			const timeoutMs = opts.timeoutMs;
+			const timedOut = await Promise.race([
+				abortRpc.then(() => false as const),
+				new Promise<true>((r) => setTimeout(() => r(true), timeoutMs)),
+			]);
+			if (timedOut) {
+				// 并发/重复 abort：会话已被先到的 abort 拆除则不再重复处理
+				if (this.sessions.get(sessionId) !== handle) return;
+				console.warn(
+					`[agent-manager] abort 无响应（${timeoutMs}ms），强杀 pi 进程 session=${sessionId}`,
+				);
+				this._forceStopSession(sessionId, handle, "timeout");
+				return;
+			}
 		}
+		await abortRpc;
+		// 续跑守卫：等待期间被 forceStop（或并发的另一次带超时的 abort）拆除了会话——
+		// 进程已退出、合成 agent_end 已发，此处不得再走正常结算重复广播。
+		if (this.sessions.get(sessionId) !== handle) return;
 		// pi 侧 steering 队列清空（Best effort）：本地 steerList 已作废，但 pi 的
 		// agent.steeringQueue 里可能还压着本轮未消费的引导消息——不清的话下次 prompt
 		// 起跑时 pi 会把它们当 steering 注入，变成「已作废的引导又冒出来」的重复投递。
@@ -3070,6 +3055,88 @@ export class AgentManager {
 			synthetic: true,
 		});
 		console.log(`[agent-manager] abort DONE session=${sessionId}`);
+	}
+
+
+	/** 显式强行停止：不等 abort RPC，立即杀 pi 进程并合成终态事件。
+	 *  前端「停止中…」超过 3 秒后按钮变「强行停止」，由用户点击触发（POST /force-stop、
+	 *  WS agent:forceStop）。用于 abort 迟迟不应答的场景：冷启动 preflight 很慢、
+	 *  或 agent loop 真卡死——要不要杀由用户判断，内核不再自动猜超时。 */
+	async forceStop(sessionId: string): Promise<void> {
+		const handle = this.sessions.get(sessionId);
+		if (!handle) {
+			// 冷启动窗口：进程尚未就绪。登记 pendingAborts 让 _createSession 就绪后先 abort，
+			// 同时标记 disposed 让其走 SESSION_DISPOSED 拆除路径，排队消息不再投递。
+			if (this.starting.has(sessionId)) {
+				this.pendingAborts.add(sessionId);
+				this.disposed.add(sessionId);
+			}
+			return;
+		}
+		this._preAbortCleanup(sessionId, handle);
+		console.warn(`[agent-manager] forceStop 强杀 pi 进程 session=${sessionId}`);
+		this._forceStopSession(sessionId, handle, "user");
+	}
+
+	/** 该会话是否被用户显式强行停止过（自上次 ensureStarted 起）。ws-server 用它区分
+	  「强杀导致的在途 RPC 失败」与真实启动失败。 */
+	isUserForceStopped(sessionId: string): boolean {
+		return this.userForceStopped.has(sessionId);
+	}
+
+	/** abort / forceStop 共用的前置清理：取消挂起交互、暂停队列、级联停子代理。 */
+	private _preAbortCleanup(sessionId: string, handle: SessionHandle): void {
+		askRegistry.cancelAll(sessionId);
+		extUiRegistry.cancelAllForSession(sessionId); // 挂起的扩展对话一并作废
+		// 队列保留 + 暂停（2026-11-18 语义修正）：停止只中断当前轮。此前这里连带清空
+		// 内存双队列与 pending WAL，导致「运行中想用立即」这条路走不通——界面提示
+		// 「停止当前后可点击立即」，可停完队列表里的消息（含要立即执行的那条）已经没了。
+		// 现分工：停止 = 中断（队列保留但暂停，不自动续跑）、立即 = 中断 + 该条马上跑、
+		// 清空 = 唯一丢队列的入口。
+		handle.queuePaused = true;
+		// 引导消息随被中止的那一轮作废（它们本就是投给这一轮的），pi 侧 steering 队列
+		// 在 abort 结算后一并清掉，避免下次 prompt 时被 pi 自动注入造成重复投递。
+		handle.steerList = [];
+		this._emitLocalQueueUpdate(sessionId, handle);
+		// 级联中止在跑的子代理进程（delegate 派发时登记）：
+		// 不中止的话主会话停了子代理仍跑到完成，成孤儿且结果无人消费。
+		for (const c of handle.subagentAborts) c.abort();
+		handle.subagentAborts.clear();
+		handle.userAborted = true;
+	}
+
+	/** 杀 pi 进程并收尾：合成 message_end(error) + agent_end 后拆除会话。
+	 *  进程被杀后 pi 不会再发任何 agent 事件，不合成则界面永远转圈。
+	 *  会话记录与 jsonl 保留，下次使用时 ensureStarted 自动重建。 */
+	private _forceStopSession(
+		sessionId: string,
+		handle: SessionHandle,
+		reason: "timeout" | "user",
+	): void {
+		// 标记 disposed：forceStop 可能打在「handle 已注册、client.start() 仍在飞」的窗口，
+		// 拆除后 start() 若迟到 resolve，_createSession 据此以 SESSION_DISPOSED 退出，不再 drain
+		// 排队消息（与 disposeSession 入口的同名标记对齐；ensureStarted 下次进入时清除）。
+		this.disposed.add(sessionId);
+		if (reason === "user") this.userForceStopped.add(sessionId);
+		const errorMessage =
+			reason === "user"
+				? "已强行停止（进程已终止），可重新发送消息"
+				: "agent 无响应，已强制停止（进程已终止），可重新发送消息";
+		this.opts.onEvent(sessionId, handle.meta.projectId, handle.meta.agentName, {
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [],
+				stopReason: "error",
+				errorMessage,
+				timestamp: Date.now(),
+			},
+		});
+		this.opts.onEvent(sessionId, handle.meta.projectId, handle.meta.agentName, {
+			type: "agent_end",
+			synthetic: true,
+		});
+		this._teardownSession(sessionId);
 	}
 
 	/** 清空排队消息：调 pi clear_queue RPC（0.84.4+）清 pi 侧 steering/followUp 队列，
@@ -3455,8 +3522,12 @@ export class AgentManager {
 		// 复用 abort 的完整语义（中断当前轮 + 级联停子代理 + client.abort RPC +
 		// 超时强杀兕底 + 合成 agent_end）。abort 超时路径已自行 _teardownSession，
 		// 下方再调一次是幂等的（handle 已从 Map 移除时为 no-op）。
+		// abort() 默认不限时（用户停止路径）；这里是内部清理（删除/回收/关闭），必须能收尾，
+		// 故传入有限超时：超时仍强杀兜底，行为与此前一致。
 		try {
-			await this.abort(sessionId);
+			await this.abort(sessionId, {
+				timeoutMs: this.opts.abortTimeoutMs ?? ABORT_RPC_TIMEOUT_MS,
+			});
 		} catch {
 			/* abort 失败不阻塞拆除：_teardownSession 兜底杀进程 */
 		}

@@ -188,9 +188,20 @@ export class FakeSessionClient {
 
 	async abort(): Promise<void> {
 		this.aborts++;
-		if (this.hangAbort) await new Promise(() => {});
+		if (this.hangAbort) {
+			// 真实管道语义：进程被杀后挂起的 abort RPC 以「进程已退出」reject（onProcExit），
+			// dispose() 真杀时才触发——surviveDisposes 模拟的「杀而未死」不应打断挂起 RPC。
+			await new Promise<void>((_resolve, reject) => {
+				this.hungAbortRejects.push(() =>
+					reject(new Error("pi rpc 进程已退出 (code=137, signal=SIGKILL)")),
+				);
+			});
+		}
 		if (this.abortGate) await this.abortGate;
 	}
+
+	/** hangAbort 挂起的 abort 的 reject 回调，dispose 真杀时逐个触发 */
+	private hungAbortRejects: Array<() => void> = [];
 
 	async setModel(provider: string, modelId: string): Promise<any> {
 		this.models.push({ provider, modelId });
@@ -211,6 +222,7 @@ export class FakeSessionClient {
 		this.disposeCalls++;
 		if (this.disposeCalls <= this.surviveDisposes) return; // 强杀未落地：进程还活着
 		this.alive = false;
+		for (const reject of this.hungAbortRejects.splice(0)) reject();
 	}
 
 	/** 手动注入事件（驱动 AgentManager 的 busy/队列状态机） */

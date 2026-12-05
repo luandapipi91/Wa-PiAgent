@@ -34,6 +34,7 @@ import { Icon } from "./ui/Icon";
 import { openFileOrPreview } from "../open-file-preview";
 import { GitToolbar } from "./git/GitToolbar";
 import { useTuiPanelStore } from "../store/tui-panel";
+import { StopButton } from "./StopButton";
 import { TokenCapsules } from "./TokenCapsules";
 import { useUiPrefsStore } from "../store/ui-prefs";
 import { TuiPanel, reportWidgetCols } from "./TuiPanel";
@@ -198,10 +199,6 @@ export const SessionView = memo(function SessionView({
 	const tuiExpanded = useTuiPanelStore(
 		(s) => s.bySession[sessionId]?.mode === "expanded",
 	);
-	const [stopping, setStopping] = useState(false);
-	useEffect(() => {
-		if (!isRunning) setStopping(false);
-	}, [isRunning]);
 
 	// 右侧文件树面板：开关状态 + 宽度来自 explorer store
 	// 必须在 early return 之前调用，否则 session 在/不在两次渲染调用
@@ -247,14 +244,6 @@ export const SessionView = memo(function SessionView({
 		followUp.length > 0 ||
 		(pendingDelivery?.length ?? 0) > 0;
 
-	const handleStop = () => {
-		console.log(`[SessionView] handleStop sessionId=${sessionId}`);
-		setStopping(true);
-		void api.post(
-			`/api/agents/${encodeURIComponent(sessionProjectId ?? "")}/${encodeURIComponent(sessionId)}/abort`,
-			{ agentName: sessionPrimaryAgent ?? "" },
-		);
-	};
 	// 乐观更新：立即移动消息位置（去重防止与 kernel queue_update 叠加），后台发 API
 	const handlePromote = (text: string) => {
 		const idx = followUp.indexOf(text);
@@ -544,16 +533,14 @@ export const SessionView = memo(function SessionView({
 								)}
 								{!isRunning && <span className="flex-1" />}
 								<div className="flex items-center gap-2">
-									{isRunning && (
-										<button
-											onClick={handleStop}
-											disabled={historyLoading || stopping}
-											className={`px-2.5 py-0.5 rounded-pill text-[calc(11.5px*var(--font-scale))] font-semibold border-0 ${historyLoading || stopping ? "bg-surface-elevated text-tertiary cursor-not-allowed" : "bg-danger-soft text-danger cursor-pointer"}`}
-											data-testid="btn-stop"
-										>
-											{stopping ? t("session.stopping") : t("session.stop")}
-										</button>
-									)}
+									<StopButton
+										key={sessionId}
+										isRunning={isRunning}
+										disabled={historyLoading}
+										projectId={sessionProjectId ?? ""}
+										sessionId={sessionId}
+										agentName={sessionPrimaryAgent ?? ""}
+									/>
 									{(steering.length > 0 || followUp.length > 0) && (
 										<button
 											onClick={handleClearQueue}

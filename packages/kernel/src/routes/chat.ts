@@ -52,6 +52,26 @@ export const registerChatRoutes: RouteRegistrar = (
     });
   });
 
+  // 显式强行停止：前端「停止中…」超过 3 秒后按钮变「强行停止」，由用户点击触发。
+  // 与 /abort 同样先级联取消后台任务；内核侧立即杀进程，不等 abort RPC。
+  r.add("POST", "/api/agents/:projectId/:sessionId/force-stop", async (req, p) => {
+    const b = await readJsonBody(req);
+    void ctx.backgroundTasks
+      ?.cancelSession(p.sessionId, "stop")
+      .catch((e) =>
+        console.warn(
+          `[chat] /force-stop 级联取消后台任务失败 session=${p.sessionId}:`,
+          e,
+        ),
+      );
+    return callApi({
+      type: "agent:forceStop",
+      projectId: p.projectId,
+      sessionId: p.sessionId,
+      agentName: b.agentName,
+    });
+  });
+
   // ask_user_question 应答 / 取消（直达 AskRegistry，幂等）
   r.add("POST", "/api/sessions/:sessionId/answer", async (req, p) => {
     const b = await readJsonBody(req);

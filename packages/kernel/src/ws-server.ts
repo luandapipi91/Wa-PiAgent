@@ -17,6 +17,7 @@ import type { DirEntry } from "@wa-pi/shared";
 import type { ConfigStore } from "./config-store";
 import type { ProjectStore } from "./project-store";
 import type { AgentManager } from "./agent-manager";
+import { isBenignStartFailure } from "./start-failure-policy";
 import type { ProviderStore } from "./provider-store";
 import type { SkillManager } from "./skill-manager";
 import type { ExtensionManager } from "./extension-manager";
@@ -2016,6 +2017,9 @@ export class WSServer {
 								}
 							}
 						} catch (err) {
+							// 内核自己收尾（用户强行停止 / 创建期会话已清理）导致的失败不是启动失败：
+							// 合成终态已告知用户，再弹「启动失败」自相矛盾
+							if (isBenignStartFailure(err, this.opts.agentManager.isUserForceStopped(session.id))) return;
 							this.broadcast({
 								type: "error",
 								message: "agent 启动失败",
@@ -2085,6 +2089,8 @@ export class WSServer {
 							delegations: dv.delegations,
 						})
 						.catch((err) => {
+							// 同上：强杀后在途 prompt 以「进程已退出」reject，不是启动失败
+							if (isBenignStartFailure(err, this.opts.agentManager.isUserForceStopped(event.sessionId))) return;
 							this.broadcast({
 								type: "error",
 								message: "agent 启动失败",
@@ -2114,6 +2120,22 @@ export class WSServer {
 					);
 				}
 				console.log(`[ws-server] agent:abort DONE sessionId=${event.sessionId}`);
+				break;
+			}
+			case "agent:forceStop": {
+				// 显式强行停止：前端「停止中…」超过 3 秒后由用户点击触发。
+				// 版本号同样 +1：在途的 ensureStarted/prompt 看到版本变化后丢弃后续投递。
+				console.log(`[ws-server] agent:forceStop sessionId=${event.sessionId}`);
+				this._abortVersions.set(
+					event.sessionId,
+					(this._abortVersions.get(event.sessionId) ?? 0) + 1,
+				);
+				const wasStreaming = this.opts.agentManager.isSessionStreaming(
+					event.sessionId,
+				);
+				await this.opts.agentManager.forceStop(event.sessionId);
+				if (!wasStreaming) this._pendingAbortOnStart.add(event.sessionId);
+				console.log(`[ws-server] agent:forceStop DONE sessionId=${event.sessionId}`);
 				break;
 			}
 			case "agent:answer": {

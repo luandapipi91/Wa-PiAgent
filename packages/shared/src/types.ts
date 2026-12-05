@@ -877,6 +877,16 @@ export interface AbortEvent {
 	sessionId: string;
 	agentName: AgentName;
 }
+
+/** 显式强行停止（client → kernel）：用户在「停止中…」超过 3 秒后点击「强行停止」，
+ *  内核立即 SIGKILL pi 进程并合成 agent_end。与 agent:abort 的区别：abort 优雅等待
+ *  pi 取消本轮（冷启动 preflight 20-45s 期间不应答），forceStop 不等、直接杀。 */
+export interface ForceStopEvent {
+	type: "agent:forceStop";
+	projectId: string;
+	sessionId: string;
+	agentName: AgentName;
+}
 // ask_user_question 应答（client → kernel），直达 AskRegistry，不经 steer/followUp 队列
 export interface AskAnswerEvent {
 	type: "agent:answer";
@@ -1258,6 +1268,7 @@ export interface VersionHistoryResult {
 export type WSClientEvent =
 	| PromptEvent
 	| AbortEvent
+	| ForceStopEvent
 	| AskAnswerEvent
 	| AskCancelAskEvent
 	| SteerMessageEvent
