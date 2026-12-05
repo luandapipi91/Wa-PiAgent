@@ -15,6 +15,11 @@ describe("listExcerptRounds", () => {
     expect(listExcerptRounds([user("一"), assistant("答一")], 10).length).toBe(1);
     expect(listExcerptRounds([assistant("只有助手")], 3)).toEqual([]);
   });
+  it("用户消息里 /skill 展开成的 <skill> 整篇技能文档折叠回 /skill:名字（对话内容是命令，不是 SKILL.md）", () => {
+    const skillMsg = { role: "user", content: [{ type: "text", text: '<skill name="subagent-driven-development" location="C:/x/SKILL.md">\n# 全文…\n</skill>' }], timestamp: 1 };
+    const r = listExcerptRounds([skillMsg, assistant("开工")], 1);
+    expect(r[0].user).toBe("/skill:subagent-driven-development");
+  });
   it("assistant 的工具调用不进入摘录（与前端复制按钮同口径：只有 text），toolResult 与 custom 消息也不进入", () => {
     const r = listExcerptRounds([user("一"), assistantWithTools(), toolResult, { role: "custom", customType: "wa-pi-delegation", content: "结果", timestamp: 5 }], 1);
     expect(r[0].assistant).toBe("完成");
@@ -47,16 +52,21 @@ describe("buildContextExcerpt", () => {
     const t = buildContextExcerpt(msgs, 1);
     expect(t).toBe("<父会话摘录 轮数=1>\n【用户】二\n【助手】答二\n</父会话摘录>");
   });
-  it("总量超过 caps.total → 从最早一轮开始丢弃", () => {
-    const big = [user("A".repeat(7000)), assistant("a"), user("B".repeat(7000)), assistant("b")];
-    const t = buildContextExcerpt(big, 2, { message: 1500, total: 12000 });
-    expect(t).not.toContain("【用户】AAAA");
-    expect(t).toContain("【用户】BBBB");
-  });
-  it("单轮就超过 caps.total → 仍保留该轮（附带开关开着却给空摘录是最差结果）", () => {
-    const t = buildContextExcerpt([user("问"), assistant("a".repeat(13000))], 1, { message: 20000, total: 12000 });
-    expect(t).toContain("【用户】问");
-    expect(t).toContain("【助手】");
+  it("选了几轮就带几轮：长回合不再被总量上限悄悄丢掉（2026-12-05 用户反馈：加了轮数 token 计数不变）", () => {
+    // 四轮都很大（单侧超上限会截断，但轮数不能丢）；旧实现按原始长度总量裁轮 → 只剩 1 轮
+    const big = [
+      user("继续"), assistant("a".repeat(7525)),
+      user("再改"), assistant("b".repeat(9430)),
+      user("三"), assistant("c".repeat(3000)),
+      user("四"), assistant("d".repeat(2000)),
+    ];
+    const one = buildContextExcerpt(big, 1);
+    const four = buildContextExcerpt(big, 4);
+    expect(one).toContain("轮数=1");
+    expect(four).toContain("轮数=4");
+    expect(four).toContain("【用户】继续");
+    expect(four).toContain("【用户】四");
+    expect(four.length).toBeGreaterThan(one.length * 2);
   });
 });
 

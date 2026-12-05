@@ -6,11 +6,13 @@
  */
 
 /**
- * 摘录默认上限：单侧（用户/助手）文本最大字符数 / 摘录整体最大字符数。
- * 单侧 6000：一个长回合（实测 1.5 小时、41 步的回合正文 4640 字）要整轮附带给子代理，
- * 旧值 1500 会把轮末的最终回复整段截掉；总量 12000（约 8k token）超了从最早一轮丢。
+ * 摘录单侧上限（用户/助手）文本最大字符数。
+ * 6000：一个长回合（实测 1.5 小时、41 步的回合正文 4640 字）要整轮附带给子代理，
+ * 旧值 1500 会把轮末的最终回复整段截掉。
+ * 不设总量上限：轮数由用户在弹窗里选、成本由「预计 tokens」如实显示；旧的总量裁轮按截断前的
+ * 原始长度把长回合悄悄丢掉，预览列 4 轮、估算和实际发送却只有 1 轮（2026-12-05 用户反馈）。
  */
-export const EXCERPT_CAPS = { message: 6000, total: 12000 } as const;
+export const EXCERPT_CAPS = { message: 6000 } as const;
 
 /** 一轮摘录：用户发言 + 到下一条 user 之前的助手正式文本（与前端「复制」按钮同口径：只含 text，不含思考/工具调用）。 */
 export interface ExcerptRound {
@@ -37,6 +39,11 @@ function clipTail(text: string, cap: number): string {
   return "…" + text.slice(text.length - cap);
 }
 
+/** 用户消息里 /skill 展开成的 <skill name="…">整篇 SKILL.md</skill> 折叠回命令本身（与前端 formatSkillBlocks 同一正则形态）。 */
+function collapseSkillBlocks(text: string): string {
+  return text.replace(/<skill name="([^"]+)"[^>]*>[\s\S]*?<\/skill>\s*/g, (_m, name: string) => `/skill:${name}`);
+}
+
 /** 从 content 提取正式文本：字符串直接用；数组只取 text 部件，按空行拼接。thinking / toolCall 不进摘录。 */
 function extractContentText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -56,7 +63,7 @@ function collectRounds(messages: ReadonlyArray<ExcerptMessage>): ExcerptRound[] 
   for (const msg of messages) {
     const role = msg.role;
     if (role === "user") {
-      rounds.push({ user: extractContentText(msg.content), assistant: "" });
+      rounds.push({ user: collapseSkillBlocks(extractContentText(msg.content)), assistant: "" });
     } else if (role === "assistant" && rounds.length > 0) {
       const last = rounds[rounds.length - 1];
       const text = extractContentText(msg.content);
@@ -98,23 +105,15 @@ export function listExcerptRounds(
 }
 
 /**
- * 构建带包裹标签的父会话摘录文本。
- * 总量裁剪按轮从最早丢弃：判断基于截断前的原始轮文本（先决定保留哪些轮，再对保留轮做单条截断）。
+ * 构建带包裹标签的父会话摘录文本：选了几轮就带几轮（每侧按单侧上限截断），与预览/token 估算同一份轮。
  */
 export function buildContextExcerpt(
   messages: ReadonlyArray<ExcerptMessage>,
   rounds: number,
-  caps?: { message?: number; total?: number },
+  caps?: { message?: number },
 ): string {
   const messageCap = caps?.message ?? EXCERPT_CAPS.message;
-  const totalCap = caps?.total ?? EXCERPT_CAPS.total;
   const chosen = takeLastRounds(collectRounds(messages), rounds);
-  // 总量裁剪：用未截断的原始文本估算总量，超过 totalCap 时从最早一轮开始丢弃；
-  // 最近一轮永不丢（单轮就超总量时照常保留，由单侧上限兜底），否则开关开着却给空摘录
-  while (chosen.length > 1) {
-    if (renderRounds(chosen).join("\n").length <= totalCap) break;
-    chosen.shift();
-  }
   if (chosen.length === 0) return "";
   const body = renderRounds(chosen.map((r) => clipRound(r, messageCap))).join("\n");
   return `<父会话摘录 轮数=${chosen.length}>\n${body}\n</父会话摘录>`;
