@@ -1187,7 +1187,7 @@ test("abort 保留 followUpList 并中断当前运行", async () => {
 	expect(handle.followUpList.map((e: any) => e.text)).toEqual(["排队"]);
 });
 
-test("abort 无响应超时 → 强杀进程兜底：会话拆除、前端收到终态事件", async () => {
+test("abort RPC 无响应时 abort() 不再自动强杀：进程存活、无合成 agent_end，等用户显式强行停止", async () => {
 	const events: CapturedEvent[] = [];
 	const { project, session, am, fakes } = await setup({
 		events,
@@ -1195,21 +1195,83 @@ test("abort 无响应超时 → 强杀进程兜底：会话拆除、前端收到
 	});
 	await am.ensureStarted(project.id, "dev", session.id);
 	const fake = fakes[0];
-	fake.autoSettle = false;
-	fake.hangAbort = true; // 模拟 pi agent loop 卡死：abort RPC 永不响应
-
-	await am.prompt(session.id, "进行中", { model: MODEL });
+	fake.emit({ type: "agent_start" }); // 运行中（已收到 agent_start，避开 prompt 后 50ms 的「未启动」兑底）
+	fake.hangAbort = true; // 模拟 abort 不应答（LLM 挂住 / 冷启动 preflight 很慢）
 	expect(am.isSessionStreaming(session.id)).toBe(true);
 
-	await am.abort(session.id); // 应在 abortTimeoutMs 后兜底返回，不挂死
-
+	// 不 await：abort() 不得挂死，也不得自行强杀（用户停止路径不设自动超时）
+	const pendingAbort = am.abort(session.id);
+	await new Promise((r) => setTimeout(r, 150));
+	// 已超过旧 abortTimeoutMs 仍不杀：进程存活、会话在 Map、无合成终态
 	expect(fake.aborts).toBe(1);
-	// 进程被强杀 + 会话从 Map 拆除（下次 ensureStarted 由 jsonl 重建）
+	expect(fake.alive).toBe(true);
+	expect((am as any).sessions.has(session.id)).toBe(true);
+	expect(events.filter((c) => c.e.type === "agent_end")).toHaveLength(0);
+
+	// 用户显式强行停止：立即杀进程 + 合成终态
+	await am.forceStop(session.id);
 	expect(fake.alive).toBe(false);
 	expect((am as any).sessions.has(session.id)).toBe(false);
 	expect(am.isSessionStreaming(session.id)).toBe(false);
-	// 前端收到终态事件退出思考态（强杀后 pi 不会再发任何 agent 事件）
-	expect(events.map((c) => c.e.type)).toContain("agent_end");
+	const ends = events.filter((c) => c.e.type === "agent_end");
+	expect(ends).toHaveLength(1);
+	expect((ends[0]!.e as any).synthetic).toBe(true);
+	const msgEnd = events.find((c) => c.e.type === "message_end");
+	expect((msgEnd!.e as any).message.errorMessage).toContain("已强行停止");
+
+	// 挂起的 abort 随进程退出 reject 后续跑：守卫保证不再合成第二个 agent_end
+	await pendingAbort;
+	expect(events.filter((c) => c.e.type === "agent_end")).toHaveLength(1);
+});
+
+test("forceStop() 可直接调用（无在途 abort）：立即杀进程 + 合成 agent_end", async () => {
+	const events: CapturedEvent[] = [];
+	const { project, session, am, fakes } = await setup({ events });
+	await am.ensureStarted(project.id, "dev", session.id);
+	fakes[0].emit({ type: "agent_start" });
+	expect(am.isSessionStreaming(session.id)).toBe(true);
+
+	await am.forceStop(session.id);
+
+	expect(fakes[0].alive).toBe(false);
+	expect((am as any).sessions.has(session.id)).toBe(false);
+	expect(events.filter((c) => c.e.type === "agent_end")).toHaveLength(1);
+});
+
+test("forceStop() 打在 starting 窗口：进程就绪后立即拆除（SESSION_DISPOSED），不跑排队消息", async () => {
+	// 用门闸把 client.start() 挂住，模拟冷启动 2-5s 内进程尚未就绪
+	let releaseStart!: () => void;
+	const startGate = new Promise<void>((r) => {
+		releaseStart = r;
+	});
+	const fakes: FakeSessionClient[] = [];
+	const { project, session, am } = await setup({
+		createClientFn: (opts) => {
+			const fake = fakeClientFactory(fakes)(opts) as unknown as FakeSessionClient;
+			const realStart = fake.start.bind(fake);
+			fake.start = async () => {
+				await startGate;
+				await realStart();
+			};
+			return fake as any;
+		},
+	});
+	const starting = am.ensureStarted(project.id, "dev", session.id);
+	// 此时 client.start() 仍挂起：forceStop 无 handle 可杀，只能登记待拆
+	await am.forceStop(session.id);
+	releaseStart();
+	await expect(starting).rejects.toMatchObject({ code: "SESSION_DISPOSED" });
+	expect(fakes[0].alive).toBe(false);
+	expect((am as any).sessions.has(session.id)).toBe(false);
+});
+
+test("forceStop() 打在空闲会话：不抛错、进程退出", async () => {
+	const { project, session, am, fakes } = await setup();
+	await am.ensureStarted(project.id, "dev", session.id);
+	expect(am.isSessionStreaming(session.id)).toBe(false);
+	await am.forceStop(session.id);
+	expect(fakes[0].alive).toBe(false);
+	expect((am as any).sessions.has(session.id)).toBe(false);
 });
 
 // ─── 事件转发 ───────────────────────────────────────────────────────────────
