@@ -458,6 +458,9 @@ export class AgentManager {
 	private starting = new Map<string, Promise<SessionHandle>>();
 	// 标记在创建过程中被 dispose 的 sessionId，防止已清理的会话在创建完成后重新泄漏回 Map
 	private disposed = new Set<string>();
+/** 用户显式强行停止过的会话（forceStop reason=user）：ws-server 据此静默随后的
+ *  「agent 启动失败」误报——强杀导致的在途 prompt RPC 失败不是启动失败。下次 ensureStarted 复位。 */
+	private userForceStopped = new Set<string>();
 	// 标记在 _createSession 期间收到的 abort 请求：client 注册后立即执行
 	private pendingAborts = new Set<string>();
 	// deferred reload：技能/扩展配置变更后标脏；会话下次命中缓存时重建（pi 进程重启）
@@ -709,6 +712,7 @@ export class AgentManager {
 
 		// 之前被 dispose 过的 sessionId 允许重新创建
 		this.disposed.delete(sessionId);
+	this.userForceStopped.delete(sessionId);
 
 		const promise = this._createSession(
 			projectId,
@@ -2358,7 +2362,7 @@ export class AgentManager {
 			// 用户已喊停，LLM 不继续跑。不用 handle.userAborted 判定：abort() 的结算清位
 			// 发生在其自身 await 链内（pi 空闲时 RPC 立即返回），委派返回前已被清位。
 			// 复用既有 abort()：置 userAborted（被中止轮 agent_end 标 synthetic 不播音效）
-			// → abort RPC（含 5s 超时强杀兑底）→ 暂停队列 → 结算复位 + 合成 agent_end。
+			// → abort RPC（不限时；无响应时挂起，用户可点强行停止）→ 暂停队列 → 结算复位 + 合成 agent_end。
 			// 之后的 WAL ack 等逻辑不变（消息已投递，应 ack）。
 			if (hostAborted) {
 				console.log(
@@ -2802,7 +2806,7 @@ export class AgentManager {
 
 		if (handle.busy) {
 			await this.abort(sessionId);
-			// abort 无响应会强杀进程并拆掉会话：退回 WAL 交接路径（消息不丢）
+			// 用户强行停止会杀进程并拆掉会话：退回 WAL 交接路径（消息不丢）
 			if (this.sessions.get(sessionId) !== handle) {
 				await this.steerMessage(sessionId, text, opts);
 				return;
@@ -3074,6 +3078,12 @@ export class AgentManager {
 		this._forceStopSession(sessionId, handle, "user");
 	}
 
+	/** 该会话是否被用户显式强行停止过（自上次 ensureStarted 起）。ws-server 用它区分
+	  「强杀导致的在途 RPC 失败」与真实启动失败。 */
+	isUserForceStopped(sessionId: string): boolean {
+		return this.userForceStopped.has(sessionId);
+	}
+
 	/** abort / forceStop 共用的前置清理：取消挂起交互、暂停队列、级联停子代理。 */
 	private _preAbortCleanup(sessionId: string, handle: SessionHandle): void {
 		askRegistry.cancelAll(sessionId);
@@ -3103,6 +3113,11 @@ export class AgentManager {
 		handle: SessionHandle,
 		reason: "timeout" | "user",
 	): void {
+		// 标记 disposed：forceStop 可能打在「handle 已注册、client.start() 仍在飞」的窗口，
+		// 拆除后 start() 若迟到 resolve，_createSession 据此以 SESSION_DISPOSED 退出，不再 drain
+		// 排队消息（与 disposeSession 入口的同名标记对齐；ensureStarted 下次进入时清除）。
+		this.disposed.add(sessionId);
+		if (reason === "user") this.userForceStopped.add(sessionId);
 		const errorMessage =
 			reason === "user"
 				? "已强行停止（进程已终止），可重新发送消息"

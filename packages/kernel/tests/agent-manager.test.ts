@@ -1265,6 +1265,50 @@ test("forceStop() 打在 starting 窗口：进程就绪后立即拆除（SESSION
 	expect((am as any).sessions.has(session.id)).toBe(false);
 });
 
+test("forceStop() 打在 start() 在飞窗口（handle 已注册、进程未就绪）：标记 disposed，就绪后以 SESSION_DISPOSED 退出、不重投排队消息", async () => {
+	// 与上一例不同：等到 _createSession 已把 handle 放进 Map、正卡在 client.start() 时再强停。
+	// 这是冷启动 2-5s 内用户点「强行停止」的真实主窗口（走 forceStop 的 handle 分支）。
+	let releaseStart!: () => void;
+	const startGate = new Promise<void>((r) => {
+		releaseStart = r;
+	});
+	const fakes: FakeSessionClient[] = [];
+	const { project, session, am } = await setup({
+		createClientFn: (opts) => {
+			const fake = fakeClientFactory(fakes)(opts) as unknown as FakeSessionClient;
+			const realStart = fake.start.bind(fake);
+			fake.start = async () => {
+				await startGate;
+				await realStart();
+			};
+			return fake as any;
+		},
+	});
+	const starting = am.ensureStarted(project.id, "dev", session.id);
+	await waitFor(() => (am as any).sessions.has(session.id));
+	await am.forceStop(session.id);
+	expect(fakes[0].alive).toBe(false);
+	expect((am as any).sessions.has(session.id)).toBe(false);
+
+	// start() 迟到返回：若未标记 disposed，_createSession 会继续 drain 排队消息并 resolve；
+	// 标记后在 disposed 检查处以 SESSION_DISPOSED 干净退出。
+	releaseStart();
+	await expect(starting).rejects.toMatchObject({ code: "SESSION_DISPOSED" });
+	expect((am as any).sessions.has(session.id)).toBe(false);
+});
+
+test("forceStop 后 isUserForceStopped 为 true（供 ws-server 静默「启动失败」误报），下次 ensureStarted 复位", async () => {
+	const { project, session, am, fakes } = await setup();
+	await am.ensureStarted(project.id, "dev", session.id);
+	expect(am.isUserForceStopped(session.id)).toBe(false);
+	fakes[0].emit({ type: "agent_start" });
+	await am.forceStop(session.id);
+	expect(am.isUserForceStopped(session.id)).toBe(true);
+	// 下次使用会话必须复位：否则之后真实的启动失败也会被静默
+	await am.ensureStarted(project.id, "dev", session.id);
+	expect(am.isUserForceStopped(session.id)).toBe(false);
+});
+
 test("forceStop() 打在空闲会话：不抛错、进程退出", async () => {
 	const { project, session, am, fakes } = await setup();
 	await am.ensureStarted(project.id, "dev", session.id);
