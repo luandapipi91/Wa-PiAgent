@@ -167,14 +167,17 @@ export function MediaPreviewModal() {
 	const annotatorMime =
 		mimeForExt(item.src.slice(item.src.lastIndexOf(".") + 1)) ?? "image/png";
 
-	// 保存标注：覆盖 uploads 原图 → 版本号自增（预览/缩略图按它刷新）→ 退出标注态；
+	// 保存标注：覆盖 uploads 原图 → 版本号自增（预览/缩略图按它刷新）→ 直接关窗
+	// （标注是「截图 → 画 → 发送」的最后一步，不必再退回预览让用户多点一次 ✕）；
 	// 失败只提示并保留标注态，shapes 在 ImageAnnotator 内可继续编辑重试
 	const saveAnnotated = async (blob: Blob) => {
 		try {
 			await overwriteFile(item.src, blob);
 			useImageRevisionStore.getState().bumpImageRevision(item.src);
 			addToast(t("blocks.imageAnnotator.saved"), "success");
+			pendingClose.current = false;
 			setAnnotating(false);
+			useSessionStore.getState().closeMediaPreview();
 		} catch {
 			addToast(t("blocks.imageAnnotator.saveFailed"), "error");
 		}

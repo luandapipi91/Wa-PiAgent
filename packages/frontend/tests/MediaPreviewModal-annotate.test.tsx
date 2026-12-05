@@ -2,7 +2,7 @@
 // - 只有「附件图片（annotatablePath 与当前项一致）+ 路径在 .wa-pi/uploads 下 + 扩展名
 //   png/jpg/jpeg/webp」时才在顶栏渲染笔按钮；
 // - 进入标注态后主体换成 ImageAnnotator，顶栏隐藏缩放/复制/翻页，Esc 交给标注组件；
-// - 保存走 fs-client.overwriteFile（POST /api/files/overwrite）→ bump 版本号 → toast → 退出标注态，
+// - 保存走 fs-client.overwriteFile（POST /api/files/overwrite）→ bump 版本号 → toast → 直接关窗，
 //   失败则 toast 并保留标注态（shapes 在 ImageAnnotator 内，不丢用户劳动）。
 // 同目录画廊（useDirGallery）与缩略图条（ThumbStrip）与本任务无关：打桩以免目录请求/虚拟滚动干扰。
 import { test, expect, beforeAll, afterAll, beforeEach, afterEach, mock } from "bun:test";
@@ -405,7 +405,7 @@ test("图片尺寸超限（naturalWidth 9000）→ 显示超限错误态、无�
 
 // ─── 保存接线 ───
 
-test("保存成功：覆盖原图 → bump 版本号 → toast「已保存」→ 退出标注态", async () => {
+test("保存成功：覆盖原图 → bump 版本号 → toast「已保存」→ 直接关闭预览窗", async () => {
 	openPreview([A, B], A.src);
 	render(<MediaPreviewModal />);
 	fireEvent.click(screen.getByTestId("media-annotate"));
@@ -429,9 +429,10 @@ test("保存成功：覆盖原图 → bump 版本号 → toast「已保存」→
 	expect(exportedMime).toBe("image/png");
 	// 版本号自增（任务 5 的预览/缩略图按它拼 URL 绕开缓存）
 	expect(useImageRevisionStore.getState().revisions[A.src]).toBe(1);
-	// 成功提示 + 回到普通预览
+	// 成功提示 + 预览窗直接关闭（不再退回普通预览让用户再点一次 ✕）
 	expect(toastMessages()).toContain(i18n.t("blocks.imageAnnotator.saved"));
-	expect(screen.getByTestId("zoomable-image")).toBeTruthy();
+	expect(screen.queryByTestId("media-preview-modal")).toBeNull();
+	expect(useSessionStore.getState().mediaPreview).toBeNull();
 });
 
 test("保存失败：toast「保存失败」并保留标注态，版本号不变", async () => {

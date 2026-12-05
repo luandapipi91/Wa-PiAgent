@@ -406,12 +406,12 @@ test.describe.serial("图片标注覆盖保存", () => {
 			await expect(modal).toBeVisible();
 			await expect(annotator).toHaveCount(1);
 
-			// 保存：成功 toast + 退出标注态
+			// 保存：成功 toast + 预览窗直接关闭（不再退回普通预览等用户再点 ✕）
 			await page.getByTestId("annotator-save").click();
 			await expect(page.getByTestId("toast-container")).toContainText("已保存", {
 				timeout: 15_000,
 			});
-			await expect(annotator).toHaveCount(0);
+			await expect(modal).toHaveCount(0);
 			await page.screenshot({ path: shotSaved });
 			expect(statSync(shotSaved).size).toBeGreaterThan(0);
 
@@ -428,9 +428,7 @@ test.describe.serial("图片标注覆盖保存", () => {
 				.poll(() => thumb.evaluate((el) => (el as HTMLImageElement).naturalWidth))
 				.toBe(200);
 
-			// 关闭预览 → 重新打开：尺寸不变，像素里出现标注色
-			await page.getByTestId("media-close").click();
-			await expect(modal).toHaveCount(0);
+			// 重新打开：尺寸不变，像素里出现标注色
 			await chip.click();
 			await expect(modal).toBeVisible({ timeout: 10_000 });
 			// 重新打开同样直接进编辑态：先退出到普通预览再检查像素
