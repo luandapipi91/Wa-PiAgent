@@ -189,6 +189,8 @@ const zh = {
 		collapsePanel: "收起面板",
 		stop: "停止",
 		stopping: "停止中…",
+		forceStop: "强行停止",
+		forceStopHint: "agent 仍未停止，点击立即终止进程",
 		clear: "清空",
 		steeringTitle: "引导中",
 		pendingTitle: "待投递（就绪后自动发送）",

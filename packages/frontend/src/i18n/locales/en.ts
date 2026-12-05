@@ -199,6 +199,8 @@ const en = {
 		collapsePanel: "Collapse panel",
 		stop: "Stop",
 		stopping: "Stopping…",
+		forceStop: "Force stop",
+		forceStopHint: "Agent hasn't stopped yet; click to terminate the process now",
 		clear: "Clear",
 		steeringTitle: "Steering",
 		pendingTitle: "Pending (auto-send when ready)",
