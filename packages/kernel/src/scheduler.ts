@@ -324,3 +324,38 @@ export class TaskScheduler {
 		this.jobs.clear();
 	}
 }
+
+/**
+ * 等待定时任务的 agent 会话收敛（探活语义，无时间上限）。
+ *
+ * 与主会话一致：pi 进程活着就让它继续跑，不因时长被中止（旧实现 30 分钟硬超时会
+ * 杀掉仍在工作的长任务，如发版、批量迁移）。
+ * 终止条件只有两个：
+ * - busy 复位（agent_settled）且进程仍存活 → 正常返回；
+ * - 进程死亡（崩溃/被杀）→ 立即抛 scheduler.sessionDied，不无限死等。
+ *   busy 复位后也复检存活：_onProcessExit 会把 busy 置 false，崩溃路径若不复检
+ *   会被误标为成功。
+ * 等待期间被取消（isCancelled）→ 立即返回，由调用方收敛为「已取消」终态。
+ */
+export async function waitForSessionSettle(
+	deps: {
+		isBusy: () => boolean;
+		isAlive: () => boolean;
+		isCancelled: () => boolean;
+	},
+	opts?: { pollMs?: number },
+): Promise<void> {
+	const pollMs = opts?.pollMs ?? 500;
+	while (deps.isBusy()) {
+		if (deps.isCancelled()) return;
+		if (!deps.isAlive()) {
+			throw new KernelError("scheduler.sessionDied");
+		}
+		await new Promise((r) => setTimeout(r, pollMs));
+	}
+	if (deps.isCancelled()) return;
+	// busy 已复位但进程已死：执行被崩溃/外部终止打断，不能当作正常完成
+	if (!deps.isAlive()) {
+		throw new KernelError("scheduler.sessionDied");
+	}
+}

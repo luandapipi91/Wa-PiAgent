@@ -1682,6 +1682,8 @@ const en = {
 		"scheduler.taskTimeout":
 			"Task timed out (over {{minutes}} minutes) and was aborted",
 		"scheduler.taskCancelled": "Task cancelled",
+		"scheduler.sessionDied":
+			"Session process exited (crashed or terminated); the task did not complete",
 		"scheduler.taskInterrupted": "Task interrupted",
 		"scheduler.taskAlreadyRunning":
 			"This task is already running. Wait for it to finish or cancel it first",

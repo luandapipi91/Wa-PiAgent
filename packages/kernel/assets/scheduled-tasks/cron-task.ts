@@ -8,7 +8,8 @@
  *   list                          列出全部任务（含解析失败的文件）
  *   show <id>                     显示任务详情（id = 文件名，不含 .md）
  *   add --name N [--agent A] --schedule '<json>' [--model M] [--project P] [--im-push 渠道,联系人] [--no-im-push] [--disabled] --prompt P
- *        --agent 可选：agent 会话内未传时自动继承当前会话角色（手动终端场景必填）
+ *        --agent 可选：agent 会话内未传时自动继承当前会话角色（手动终端场景必填）；
+ *        kernel 在线时会校验角色存在（不存在报错并列出可用值），离线时跳过校验
  *        --im-push 可重复，把 @im-push-to(渠道,ct_xxx) 推送到标记注入 prompt（执行时注册 im_push_to 工具）
  *        --no-im-push 显式关闭推送（默认自动用 env 的默认推送目标，无需显式传 --im-push）
  *   set <id> <key> <value>        修改字段（key: name/enabled/time/agent/model/project/prompt/im-push）
@@ -409,6 +410,37 @@ function main(): void {
 			// 未传 --agent 时兑底当前会话角色（kernel 注入）；手动终端场景两者皆无才报错
 			if (!opts.agent) opts.agent = DEFAULT_AGENT_ID;
 			if (!opts.agent) fail("缺少 --agent（未显式传入，且当前环境未注入会话角色）");
+			// --agent 可用性校验：kernel 在线时 GET /api/agents 核对角色存在（与 wa-pi 应用内
+			// 角色列表同口径），不存在即报错并列出可用值——避免建出永远跑不成预期角色的任务
+			// （如照抄旧示例传 main：kernel 对未知角色静默回退，任务实际不会按该角色执行）。
+			// kernel 离线/请求失败时跳过校验，不阻塞离线创建。
+			try {
+				const base = kernelBaseUrl();
+				const res = Bun.spawnSync([
+					"curl",
+					"-s",
+					"--max-time",
+					"3",
+					`${base}/api/agents`,
+				]);
+				if (res.exitCode === 0) {
+					let names: string[] = [];
+					try {
+						const data = JSON.parse(res.stdout.toString());
+						names = ((data as any).agents ?? [])
+							.map((a: any) => a?.displayName)
+							.filter(Boolean);
+					} catch {
+						/* 响应非 JSON → 跳过校验 */
+					}
+					if (names.length > 0 && !names.includes(opts.agent))
+						fail(
+							`智能体「${opts.agent}」不存在，可用：${names.join("、")}（校验口径与 wa-pi 应用内角色列表一致）`,
+						);
+				}
+			} catch {
+				/* kernel 不在线（kernelBaseUrl 抛错）→ 跳过校验 */
+			}
 			if (!opts.schedule)
 				fail('缺少 --schedule（JSON，如 {"type":"daily","time":"09:30"}）');
 			if (!opts.prompt) fail("缺少 --prompt");

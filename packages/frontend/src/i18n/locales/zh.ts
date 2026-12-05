@@ -1592,6 +1592,7 @@ const zh = {
 		"scheduler.invalidTaskId": "任务 ID 非法（{{taskId}}）",
 		"scheduler.taskTimeout": "任务执行超时（超过 {{minutes}} 分钟），已自动中止",
 		"scheduler.taskCancelled": "任务已取消",
+		"scheduler.sessionDied": "执行会话进程已退出（崩溃或被终止），任务未完成",
 		"scheduler.taskInterrupted": "任务已中断",
 		"scheduler.taskAlreadyRunning": "任务正在执行中，请等它结束或先取消再执行",
 		"scheduler.taskNotFound": "任务不存在（{{taskId}}）",

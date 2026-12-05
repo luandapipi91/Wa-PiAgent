@@ -51,7 +51,11 @@ import { createCrashLogger, installCrashHandlers } from "./crash-logger";
 import { ChannelManager } from "./channel-manager";
 import { WecomAdapter } from "./channels/wecom-adapter";
 import { MockAdapter } from "./channels/mock-adapter";
-import { TaskScheduler, resolveTaskModel } from "./scheduler";
+import {
+	TaskScheduler,
+	resolveTaskModel,
+	waitForSessionSettle,
+} from "./scheduler";
 import { createFolderTaskStore } from "./scheduler-task-store";
 import { TaskFolderWatcher } from "./scheduler-watcher";
 import { migrateLegacySchedulerFiles } from "./scheduler-migrate";
@@ -873,20 +877,14 @@ export async function startKernel(opts?: {
 				}
 				await agentManager.prompt(sessionId, promptToSend, { model });
 
-				// 6. 等待 agent 执行完成（轮询 isSessionBusy，agent_settled 后 busy=false）
-				const POLL_INTERVAL_MS = 500;
-				const MAX_WAIT_MS = 30 * 60 * 1000; // 单次任务最长等待 30 分钟
-				const deadline = Date.now() + MAX_WAIT_MS;
-				while (agentManager.isSessionBusy(sessionId)) {
-					// 用户取消：跳出等待，由下方检查点收敛为「已取消」终态
-					if (ctx.isCancelled()) break;
-					if (Date.now() > deadline) {
-						await agentManager.abort(sessionId).catch(() => {});
-						// 经 record.error 展示在执行记录详情（ExecutionDetailView）
-						throw new KernelError("scheduler.taskTimeout", { minutes: 30 });
-					}
-					await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
-				}
+				// 6. 等待 agent 执行完成（探活语义，无时间上限）：pi 进程活着就让它继续跑，
+				// 与主会话一致（旧实现 30 分钟硬超时会杀掉仍在工作的长任务）；进程死亡
+				//（崩溃/被杀）立即报错，不无限死等，也避免崩溃被误标成功
+				await waitForSessionSettle({
+					isBusy: () => agentManager.isSessionBusy(sessionId),
+					isAlive: () => agentManager.isSessionAlive(sessionId),
+					isCancelled: () => ctx.isCancelled(),
+				});
 				if (ctx.isCancelled()) {
 					throw new KernelError("scheduler.taskCancelled");
 				}

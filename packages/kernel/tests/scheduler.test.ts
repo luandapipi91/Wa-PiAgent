@@ -7,6 +7,7 @@ import {
 	toCronExpression,
 	resolveTaskModel,
 	TaskScheduler,
+	waitForSessionSettle,
 	type SchedulerDeps,
 	type RunContext,
 } from "../src/scheduler";
@@ -727,5 +728,73 @@ describe("TaskScheduler 执行闸门与取消", () => {
 		// 全量对账：不传 taskId（无参调用）
 		expect(markInterruptedRuns).toHaveBeenCalledTimes(1);
 		expect(markInterruptedRuns.mock.calls[0]).toEqual([]);
+	});
+});
+
+describe("waitForSessionSettle（定时任务等待收敛：探活语义，无时间上限）", () => {
+	const makeAliveDeps = (
+		over: Partial<{
+			isBusy: () => boolean;
+			isAlive: () => boolean;
+			isCancelled: () => boolean;
+		}> = {},
+	) => ({
+		isBusy: over.isBusy ?? (() => false),
+		isAlive: over.isAlive ?? (() => true),
+		isCancelled: over.isCancelled ?? (() => false),
+	});
+
+	test("busy 持续多轮且进程存活 → 一直等不中止（无时间上限，与主会话一致）", async () => {
+		let polls = 0;
+		await waitForSessionSettle(
+			{
+				...makeAliveDeps({
+					// 持续 200 轮 busy：旧实现 30 分钟硬超时会中止，探活语义下只要活着就等到收敛
+					isBusy: () => ++polls <= 200,
+					isAlive: () => true,
+				}),
+			},
+			{ pollMs: 1 },
+		);
+		expect(polls).toBe(201); // busy 复位即收敛，期间未被任何时间上限打断
+	});
+
+	test("busy 期间进程死亡 → scheduler.sessionDied（不无限死等，也不超时误报）", async () => {
+		const code = await errorCodeOf(
+			waitForSessionSettle(
+				{
+					...makeAliveDeps({ isBusy: () => true, isAlive: () => false }),
+				},
+				{ pollMs: 1 },
+			),
+		);
+		expect(code).toBe("scheduler.sessionDied");
+	});
+
+	test("busy 复位但进程已死（崩溃路径）→ sessionDied，不把中断执行误标成功", async () => {
+		const code = await errorCodeOf(
+			waitForSessionSettle(
+				{
+					...makeAliveDeps({ isBusy: () => false, isAlive: () => false }),
+				},
+				{ pollMs: 1 },
+			),
+		);
+		expect(code).toBe("scheduler.sessionDied");
+	});
+
+	test("取消优先：等待期间已请求取消 → 正常返回交外层收敛为已取消（即使进程已死也不报 sessionDied）", async () => {
+		// 真实取消链路：cancelRun 先 abort 会话再等收敛，ctx.isCancelled 先于进程死亡被观察到
+		await waitForSessionSettle(
+			{
+				...makeAliveDeps({
+					isBusy: () => true,
+					isAlive: () => false,
+					isCancelled: () => true,
+				}),
+			},
+			{ pollMs: 1 },
+		);
+		// 不抛错即通过：取消路径由外层（executeRun 的 cancelled 检查点）收敛为「已取消」
 	});
 });

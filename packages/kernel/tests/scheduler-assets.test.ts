@@ -56,6 +56,27 @@ describe("cron-task.ts CLI", () => {
 	delete CLI_ENV.WA_PI_SCHEDULER_AGENT_ID;
 	delete CLI_ENV.WA_PI_IM_PUSH_TARGETS;
 
+	// 桩 kernel + 异步 spawn：CLI 里 curl 打桩 server 时，spawnSync 会阻塞测试进程事件循环
+	// 导致 server 无法响应（run 命令测试同款约束），需要桩响应的用例必须异步 spawn
+	const runCliAsync = async (
+		args: string[],
+		opts: { extraEnv?: Record<string, string> } = {},
+	) => {
+		const cli = join(dir, "cron-task.ts");
+		const proc = Bun.spawn([process.execPath, cli, ...args], {
+			cwd: dir,
+			env: { ...CLI_ENV, WA_PI_DIR: dir, ...(opts.extraEnv ?? {}) },
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const [stdout, stderr] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+		]);
+		await proc.exited;
+		return { exitCode: proc.exitCode, stdout, stderr };
+	};
+
 	test("run：kernel 200 → 报告已触发；409（已有执行在跑）→ 明确报错不谎报", async () => {
 		await ensureScheduledTasksAssets(dir);
 		const cli = join(dir, "cron-task.ts");
@@ -518,5 +539,142 @@ describe("cron-task.ts CLI", () => {
 		expect(r.exitCode).toBe(1);
 		expect(r.stderr.toString() + r.stdout.toString()).toContain("--agent");
 		expect(existsSync(join(dir, "tasks", "缺角色.md"))).toBe(false);
+	});
+
+	// --agent 可用性校验：kernel 在线时 GET /api/agents 核对角色存在（与前端表单同口径），
+	// 不存在即报错并列出可用值；kernel 离线/请求失败跳过校验（不阻塞离线创建）
+	test("add --agent 不存在 → 明确报错并列出可用值（kernel 在线时校验）", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const server = Bun.serve({
+			port: 0,
+			fetch: () =>
+				new Response(
+					JSON.stringify({
+						agents: [{ displayName: "产品经理" }, { displayName: "高级项目经理" }],
+					}),
+					{ headers: { "Content-Type": "application/json" } },
+				),
+		});
+		writeFileSync(
+			join(dir, "kernel.json"),
+			JSON.stringify({ port: server.port, pid: process.pid }),
+		);
+		try {
+			const r = await runCliAsync([
+				"add",
+				"--name",
+				"坏角色",
+				"--agent",
+				"幽灵角色",
+				"--schedule",
+				'{"type":"daily","time":"09:00"}',
+				"--prompt",
+				"x",
+			]);
+			expect(r.exitCode).toBe(1);
+			const out = r.stderr + r.stdout;
+			expect(out).toContain("幽灵角色");
+			expect(out).toContain("产品经理"); // 列出可用值
+			expect(existsSync(join(dir, "tasks", "坏角色.md"))).toBe(false);
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("add 未传 --agent 时 env 兑底角色同样被校验", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const server = Bun.serve({
+			port: 0,
+			fetch: () =>
+				new Response(
+					JSON.stringify({ agents: [{ displayName: "产品经理" }] }),
+					{ headers: { "Content-Type": "application/json" } },
+				),
+		});
+		writeFileSync(
+			join(dir, "kernel.json"),
+			JSON.stringify({ port: server.port, pid: process.pid }),
+		);
+		try {
+			const r = await runCliAsync(
+				[
+					"add",
+					"--name",
+					"兑底坏角色",
+					"--schedule",
+					'{"type":"daily","time":"09:00"}',
+					"--prompt",
+					"x",
+				],
+				{ extraEnv: { WA_PI_SCHEDULER_AGENT_ID: "幽灵角色" } },
+			);
+			expect(r.exitCode).toBe(1);
+			expect(r.stderr + r.stdout).toContain("幽灵角色");
+			expect(existsSync(join(dir, "tasks", "兑底坏角色.md"))).toBe(false);
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("kernel 不在线 → 跳过校验创建成功（离线创建不阻塞）", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		// kernel.json：pid=测试进程（探活通过）但端口无服务 → curl 失败 → 跳过校验
+		writeFileSync(
+			join(dir, "kernel.json"),
+			JSON.stringify({ port: 1, pid: process.pid }),
+		);
+		const r = Bun.spawnSync(
+			[
+				process.execPath,
+				cli,
+				"add",
+				"--name",
+				"离线创建",
+				"--agent",
+				"任意角色",
+				"--schedule",
+				'{"type":"daily","time":"09:00"}',
+				"--prompt",
+				"x",
+			],
+			{ cwd: dir, env: { ...CLI_ENV, WA_PI_DIR: dir } },
+		);
+		expect(r.exitCode).toBe(0);
+		expect(existsSync(join(dir, "tasks", "离线创建.md"))).toBe(true);
+	});
+
+	test("--agent 在可用列表 → 正常创建（守护）", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const server = Bun.serve({
+			port: 0,
+			fetch: () =>
+				new Response(
+					JSON.stringify({ agents: [{ displayName: "产品经理" }] }),
+					{ headers: { "Content-Type": "application/json" } },
+				),
+		});
+		writeFileSync(
+			join(dir, "kernel.json"),
+			JSON.stringify({ port: server.port, pid: process.pid }),
+		);
+		try {
+			const r = await runCliAsync([
+				"add",
+				"--name",
+				"好角色",
+				"--agent",
+				"产品经理",
+				"--schedule",
+				'{"type":"daily","time":"09:00"}',
+				"--prompt",
+				"x",
+			]);
+			expect(r.exitCode).toBe(0);
+			const md = readFileSync(join(dir, "tasks", "好角色.md"), "utf8");
+			expect(md).toContain('agentId: "产品经理"');
+		} finally {
+			server.stop(true);
+		}
 	});
 });
