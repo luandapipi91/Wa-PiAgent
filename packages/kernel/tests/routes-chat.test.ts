@@ -20,6 +20,7 @@ function chatStub(overrides: Record<string, any> = {}) {
     isSessionStreaming: () => false,
     steerMessage: async () => {},
     abort: async () => {},
+    forceStop: async () => {},
     clearFollowUpList: () => {},
     ...overrides,
   };
@@ -47,6 +48,17 @@ test("POST abort → 200 {ok:true}，agentManager.abort 收到 sessionId", async
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
     expect(aborted).toBe("s1");
+  });
+});
+
+test("POST force-stop → 200 {ok:true}，agentManager.forceStop 收到 sessionId", async () => {
+  let stopped = "";
+  const am = chatStub({ forceStop: async (sessionId: string) => { stopped = sessionId; } });
+  await withServer(am, async (base) => {
+    const res = await post(base, "/api/agents/p1/s1/force-stop", { agentName: "dev" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(stopped).toBe("s1");
   });
 });
 

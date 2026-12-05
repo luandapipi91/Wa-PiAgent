@@ -2116,6 +2116,22 @@ export class WSServer {
 				console.log(`[ws-server] agent:abort DONE sessionId=${event.sessionId}`);
 				break;
 			}
+			case "agent:forceStop": {
+				// 显式强行停止：前端「停止中…」超过 3 秒后由用户点击触发。
+				// 版本号同样 +1：在途的 ensureStarted/prompt 看到版本变化后丢弃后续投递。
+				console.log(`[ws-server] agent:forceStop sessionId=${event.sessionId}`);
+				this._abortVersions.set(
+					event.sessionId,
+					(this._abortVersions.get(event.sessionId) ?? 0) + 1,
+				);
+				const wasStreaming = this.opts.agentManager.isSessionStreaming(
+					event.sessionId,
+				);
+				await this.opts.agentManager.forceStop(event.sessionId);
+				if (!wasStreaming) this._pendingAbortOnStart.add(event.sessionId);
+				console.log(`[ws-server] agent:forceStop DONE sessionId=${event.sessionId}`);
+				break;
+			}
 			case "agent:answer": {
 				// ask_user_question 应答：直达 AskRegistry.resolve（幂等）。
 				// 未命中（stale ask：已取消/会话切换/重启残留）时 reply 错误，

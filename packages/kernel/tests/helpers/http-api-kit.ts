@@ -24,6 +24,7 @@ import type { WSClientEvent, WSServerEvent } from "@wa-pi/shared";
 export const stubAgentManager = {
 	isSessionStreaming: (_sessionId: string) => false,
 	abort: async (_sessionId: string) => {},
+	forceStop: async (_sessionId: string) => {},
 	steerMessage: async (_sessionId: string, _text: string) => {},
 	steerImmediate: async (_sessionId: string, _text: string) => {},
 	clearFollowUpList: (_sessionId: string) => {},
@@ -50,6 +51,9 @@ export async function withServer<T>(
 		switch (event.type) {
 			case "agent:abort":
 				await am.abort(event.sessionId!);
+				break;
+			case "agent:forceStop":
+				await am.forceStop(event.sessionId!);
 				break;
 			case "agent:answer": {
 				// askRegistry 直达 resolve（幂等）；未命中（stale ask）→ 400（同生产 WSServer 的 error reply）
