@@ -193,6 +193,10 @@ async function loadOverlayModels(
     }
     for (const model of entry.models) {
       if (!model || typeof model !== "object" || !("id" in model)) continue;
+      // 与 loadCatalog 同口径：只收 chat。远程目录同样带 classifier/image 条目，
+      // 它们没有 maxTokens（image 连 contextWindow 都没有），混进目录会一路流到
+      // 前端预设列表，格式化 token 数时读到 undefined（点「模型 ID」下拉即白屏）。
+      if (((model as { type?: string }).type ?? "chat") !== "chat") continue;
       out.push({ ...(model as CatalogModel), provider: providerId });
     }
   }

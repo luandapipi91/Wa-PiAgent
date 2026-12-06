@@ -110,6 +110,32 @@ describe("getAllCatalogModels：叠加 models-store.json 的远程覆盖层", ()
 		expect(models.find((m) => m.id === "wa-pi-test-absent-model")).toBeUndefined();
 	});
 
+	test("覆盖层里的 classifier/image 条目不进目录（与内置口径一致）", async () => {
+		// 远程目录和内置目录一样带非 chat 条目，但它们没有 maxTokens（image 连
+		// contextWindow 都没有）。混进目录会一路流到前端预设列表，点「模型 ID」
+		// 下拉时 `m.maxTokens.toLocaleString()` 读到 undefined，整页白屏。
+		const dir = await tempDir();
+		const base = await getAllCatalogModels(dir);
+		await writeModelsStore(dir, {
+			deepseek: {
+				models: [
+					// 少字段是真实数据的形状：classifier 只有 contextWindow
+					{ id: "wa-pi-test-classifier", type: "classifier", contextWindow: 64000 },
+					// image 类两个都缺
+					{ id: "wa-pi-test-image", type: "image" },
+					{ id: "wa-pi-test-chat", type: "chat", contextWindow: 1000, maxTokens: 100 },
+				],
+				checkedAt: Date.now(),
+				lastModified: Date.now(),
+			},
+		});
+		const models = await getAllCatalogModels(dir);
+		expect(models.find((m) => m.id === "wa-pi-test-classifier")).toBeUndefined();
+		expect(models.find((m) => m.id === "wa-pi-test-image")).toBeUndefined();
+		expect(models.find((m) => m.id === "wa-pi-test-chat")).toBeDefined();
+		expect(models.length).toBe(base.length + 1);
+	});
+
 	test("覆盖层文件损坏 → 静默退回内置目录，不抛错", async () => {
 		const dir = await tempDir();
 		const base = await getAllCatalogModels(dir);

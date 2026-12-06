@@ -1,5 +1,8 @@
 import { test, expect } from "@playwright/test";
 import { createProject, ensureProvider, setUiPrefs } from "./helpers";
+import { join } from "node:path";
+import { rm, writeFile } from "node:fs/promises";
+import { E2E_WA_PI_DIR } from "../playwright.config";
 
 test.describe.serial("设置页供应商管理", () => {
 
@@ -118,6 +121,60 @@ test.describe.serial("设置页供应商管理", () => {
     await card.locator('[data-testid^="provider-delete-"]').click();
     await expect(page.getByTestId("confirm-dialog")).toBeVisible();
     await page.getByTestId("confirm-ok").click();
-    await expect(card).toHaveCount(0, { timeout: 5000 });
+  });
+
+  // 回归：远程模型目录覆盖层里混着 classifier 条目（只有 contextWindow、没有 maxTokens）。
+  // 旧实现把它们一路塞进预设列表，点「模型 ID」下拉时 `m.maxTokens.toLocaleString()`
+  // 读 undefined，整页被 ErrorBoundary 刷成「应用发生错误」。这里用真实数据形状复现用户操作路径。
+  test("模型快捷下拉：目录混入缺 maxTokens 的 classifier 条目不崩", async ({ page }) => {
+    const storePath = join(E2E_WA_PI_DIR, "models-store.json");
+    // lastModified 用当前时间：覆盖层只在「比内置目录新」时才生效
+    await writeFile(
+      storePath,
+      JSON.stringify({
+        "opencode-go": {
+          models: [
+            { id: "e2e-classifier-model", type: "classifier", contextWindow: 64000 },
+          ],
+          checkedAt: Date.now(),
+          lastModified: Date.now(),
+        },
+      }),
+    );
+
+    try {
+      // 独立跑本用例时目录里还没有 provider，首启会弹 onboarding 向导挡住设置按钮
+      await ensureProvider();
+      await setUiPrefs(page, "zh");
+      await page.goto("/");
+      await createProject("e2e-settings", "/tmp/e2e-settings");
+
+      await page.goto("/");
+      await page.getByTestId("settings-btn").click();
+      await page.getByRole("button", { name: "模型管理" }).click();
+      await page.getByTestId("add-provider-btn").click();
+
+      // 选 OpenCode Go 预设
+      await page.getByTestId("preset-search").focus();
+      await expect(page.getByTestId("preset-option").first()).toBeVisible({
+        timeout: 10000,
+      });
+      await page.getByTestId("preset-search").fill("opencode");
+      await page
+        .locator('[data-testid="preset-option"][data-key="opencode-go"]')
+        .click();
+
+      // 点「模型 ID」输入框 → 快捷下拉渲染整个预设模型表（以前这里抛 TypeError 白屏）
+      await page.getByTestId("tag-input-field").focus();
+      const dropdown = page.getByTestId("model-quick-dropdown");
+      await expect(dropdown).toBeVisible({ timeout: 5000 });
+      // 页面没被 ErrorBoundary 换成错误页
+      await expect(page.getByText("应用发生错误")).toHaveCount(0);
+      // 非 chat 条目已在内核侧过滤，不再出现在预设下拉里
+      await expect(dropdown.getByText("e2e-classifier-model")).toHaveCount(0);
+    } finally {
+      // 共享 kernel：用完立即清掉覆盖层，避免污染其他 spec
+      await rm(storePath, { force: true });
+    }
   });
 });

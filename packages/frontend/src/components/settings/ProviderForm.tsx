@@ -22,6 +22,14 @@ interface Props {
 const DEFAULT_CONTEXT = 128000;
 const DEFAULT_MAX_TOKENS = 4096;
 
+/**
+ * 预设目录的 token 数字格式化。远程目录里混着 classifier/image 条目，它们没有
+ * contextWindow / maxTokens；直接 `.toLocaleString()` 会读 undefined 把整页刷成错误页。
+ */
+function formatTokens(n: number | undefined): string {
+  return typeof n === "number" ? n.toLocaleString() : "—";
+}
+
 /** 供应商表单主体（预设/字段/模型/测试/保存），供设置弹窗与初始化向导复用 */
 export function ProviderForm({ initial, onSaved, onCancel }: Props) {
   const save = useProvidersStore((s) => s.save);
@@ -510,8 +518,8 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
                   >
                     {m.id}{" "}
                     <span className="text-tertiary text-xs">
-                      ({m.contextWindow.toLocaleString()} ctx,{" "}
-                      {m.maxTokens.toLocaleString()} out
+                      ({formatTokens(m.contextWindow)} ctx,{" "}
+                      {formatTokens(m.maxTokens)} out
                       {m.supportsVision
                         ? `, ${t("settings.provider.visionTag")}`
                         : ""}
