@@ -1,4 +1,5 @@
 ## 2026-12-06
+- chore(release): 0.12.5 发版（只改尾号）——随包收入添加供应商「模型 ID」白屏修复（c868bb09，覆盖层补 type==="chat" 过滤 + formatTokens 缺字段兜底）；发布说明按实际改动写（修复 2）
 - fix(frontend,kernel): 添加供应商点「模型 ID」整页白屏（Cannot read properties of undefined reading toLocaleString）——远程模型目录覆盖层（models-store.json）混有 classifier/image 条目（前者只有 contextWindow、后者两个都没有），旧实现 loadOverlayModels 不按 type 过滤就并入目录（内置 loadCatalog 是只收 chat 的，两层口径不一致），/api/models/presets 因此吐出 1843 条里 169 条缺 maxTokens，前端 ProviderForm 快捷下拉渲染 m.maxTokens.toLocaleString() 读 undefined 触发 ErrorBoundary；修法 kernel 侧补 type==="chat" 过滤（目录 1843→1674、缺字段 0），前端侧 formatTokens 对非 number 显示「—」兜底；先红后绿 kernel 覆盖层单测 1 例（7 pass）+ 新增 ProviderForm 组件测试（还原旧写法可复现同一条 TypeError）+ E2E settings-provider 新增 classifier 用例（neutralize 过滤时红、恢复后 1.9s 绿）；kernel 相关 34 pass、前端全量 3968 pass / 0 fail、两包 typecheck 干净
 ## 2026-12-05
 - chore(release): 0.12.4 发版（只改尾号；mac zip 208928858 / win exe 188228632）——随包收入停止按钮三态化 + abort 不自动超时强杀 + forceStop（0fcb3473/6f1a17fd/4e48bba2 等）与图片标注保存即关窗（49ca5594）；发布说明按实际改动写（改进 1 / 修复 1）
