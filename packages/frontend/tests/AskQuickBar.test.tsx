@@ -1,5 +1,6 @@
 import { describe, it, expect, mock, beforeEach } from "bun:test";
 import { render, screen, fireEvent } from "@testing-library/react";
+import { useState } from "react";
 import type { AskParams } from "@wa-pi/shared";
 
 const sent: any[] = [];
@@ -27,6 +28,8 @@ mock.module("../src/api-client", () => ({
 }));
 
 import { AskQuickBar } from "../src/components/ask/AskQuickBar";
+import { initDrafts } from "../src/store/ask";
+import type { AskDrafts } from "../src/store/ask";
 
 const params: AskParams = {
 	questions: [
@@ -56,15 +59,24 @@ const ask = {
 	params,
 };
 
-function renderBar(overrides?: Partial<Parameters<typeof AskQuickBar>[0]>) {
+/** 测试外壳：自持草稿（真实场景由 AskDock 持有，展开卡片与便签共享同一份） */
+function Harness({
+	initialDrafts,
+	...props
+}: Omit<Parameters<typeof AskQuickBar>[0], "drafts" | "onDraftChange"> & {
+	initialDrafts?: AskDrafts;
+}) {
+	const [drafts, setDrafts] = useState<AskDrafts>(
+		() => initialDrafts ?? initDrafts(props.ask.params),
+	);
+	return <AskQuickBar {...props} drafts={drafts} onDraftChange={setDrafts} />;
+}
+
+function renderBar(
+	overrides?: Partial<Parameters<typeof Harness>[0]>,
+) {
 	return render(
-		<AskQuickBar
-			sessionId="s1"
-			ask={ask}
-			stale={false}
-			onExpand={() => {}}
-			{...overrides}
-		/>,
+		<Harness sessionId="s1" ask={ask} stale={false} onExpand={() => {}} {...overrides} />,
 	);
 }
 
@@ -120,6 +132,57 @@ describe("AskQuickBar", () => {
 		expect((sent[0].body.reply.replies[1].selected as string[]).sort()).toEqual(
 			["A", "B"],
 		);
+	});
+
+	// 草稿与展开卡片共享（AskDock 持有）：卡片里填的备注 / 选的「其他」收起后不能被便签丢掉
+	it("草稿带备注 → 便签提交体同样带 notes（收起后从便签提交不丢卡片里填的内容）", () => {
+		renderBar({
+			initialDrafts: {
+				0: { mode: "option", selected: new Set(["高"]), custom: "", notes: "倾向成熟方案" },
+				1: { mode: "option", selected: new Set(["A"]), custom: "", notes: "" },
+			},
+		});
+		fireEvent.click(screen.getByRole("button", { name: "提交" }));
+		expect(sent[0].body.reply.replies[0]).toEqual({
+			questionIndex: 0,
+			selected: ["高"],
+			notes: "倾向成熟方案",
+		});
+	});
+
+	it("卡片里选了「其他」→ 便签 chip 无高亮但可提交，提交体带 customText", () => {
+		renderBar({
+			initialDrafts: {
+				0: { mode: "other", selected: new Set(), custom: "Redis", notes: "" },
+				1: { mode: "option", selected: new Set(["A"]), custom: "", notes: "" },
+			},
+		});
+		expect(screen.getByText("高").className).not.toContain("bg-accent-soft");
+		fireEvent.click(screen.getByRole("button", { name: "提交" }));
+		expect(sent[0].body.reply.replies[0]).toEqual({
+			questionIndex: 0,
+			selected: [],
+			customText: "Redis",
+		});
+	});
+
+	it("「其他」模式下点 chip → 切回选项模式：单选只亮点中的、多选在原选中上叠加", () => {
+		renderBar({
+			initialDrafts: {
+				0: { mode: "other", selected: new Set(["低"]), custom: "Redis", notes: "" },
+				1: { mode: "other", selected: new Set(["A"]), custom: "x", notes: "" },
+			},
+		});
+		fireEvent.click(screen.getByText("高"));
+		expect(screen.getByText("高").className).toContain("bg-accent-soft");
+		// Q1 单选：被「其他」盖住的「低」不得跟着亮（否则单选出现双选）
+		expect(screen.getByText("低").className).not.toContain("bg-accent-soft");
+		// Q2 原本选了 A（被「其他」盖住）：点 A 应是选中而非取消
+		fireEvent.click(screen.getByText("A"));
+		expect(screen.getByText("A").className).toContain("bg-accent-soft");
+		fireEvent.click(screen.getByRole("button", { name: "提交" }));
+		expect(sent[0].body.reply.replies[0].selected).toEqual(["高"]);
+		expect(sent[0].body.reply.replies[1].selected).toEqual(["A"]);
 	});
 
 	it("点展开按钮 → onExpand 触发", () => {
@@ -190,7 +253,7 @@ describe("AskQuickBar", () => {
 			],
 		};
 		render(
-			<AskQuickBar
+			<Harness
 				sessionId="s1"
 				ask={{ toolCallId: "tc1", agentName: "dev", params: wideParams }}
 				stale={false}
@@ -230,7 +293,7 @@ describe("AskQuickBar", () => {
 			],
 		};
 		render(
-			<AskQuickBar
+			<Harness
 				sessionId="s1"
 				ask={{ toolCallId: "tc1", agentName: "dev", params: wideParams }}
 				stale={false}
@@ -276,7 +339,7 @@ describe("AskQuickBar", () => {
 			],
 		};
 		render(
-			<AskQuickBar
+			<Harness
 				sessionId="s1"
 				ask={{ toolCallId: "tc1", agentName: "dev", params: wideParams }}
 				stale={false}
@@ -324,7 +387,7 @@ describe("AskQuickBar", () => {
 			],
 		};
 		render(
-			<AskQuickBar
+			<Harness
 				sessionId="s1"
 				ask={{ toolCallId: "tc1", agentName: "dev", params: wideParams }}
 				stale={false}
@@ -406,7 +469,7 @@ describe("AskQuickBar", () => {
 			],
 		};
 		render(
-			<AskQuickBar
+			<Harness
 				sessionId="s1"
 				ask={{ toolCallId: "tc1", agentName: "dev", params: wideParams }}
 				stale={false}
@@ -450,7 +513,7 @@ describe("AskQuickBar", () => {
 		};
 		try {
 			render(
-				<AskQuickBar
+				<Harness
 					sessionId="s1"
 					ask={{ toolCallId: "tc1", agentName: "dev", params }}
 					stale={false}

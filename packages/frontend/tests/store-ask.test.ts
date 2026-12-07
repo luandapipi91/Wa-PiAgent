@@ -1,12 +1,16 @@
 import { describe, expect, it, test, beforeEach } from "bun:test";
 import {
-  buildQuickReply,
+  buildReplyFromDraft,
   classifyAsk,
+  initDrafts,
+  patchPickOption,
+  patchPickOther,
   loadDismissedFromStorage,
   selectPendingAsks,
   useDismissedAskStore,
 } from "../src/store/ask";
 import type { AskParams, SessionMessage } from "@wa-pi/shared";
+import type { AskDraft } from "../src/store/ask";
 
 function assistantMsg(toolCalls: any[], timestamp = 1): SessionMessage {
   return { message: { role: "assistant", content: toolCalls, model: "m", stopReason: "tool_use", timestamp } as any, agentName: "dev" };
@@ -40,58 +44,112 @@ test("selectPendingAsks: 多个 pending；忽略非 ask 的 toolCall", () => {
   expect(pending.map(p => p.toolCallId).sort()).toEqual(["tc1", "tc3"]);
 });
 
-describe("buildQuickReply", () => {
-	const params2: AskParams = {
-		questions: [
-			{
-				question: "优先级?",
-				header: "h",
-				options: [
-					{ label: "高", description: "x" },
-					{ label: "低", description: "y" },
-				],
-			},
-			{
-				question: "多选?",
-				header: "h",
-				multiSelect: true,
-				options: [
-					{ label: "A", description: "x" },
-					{ label: "B", description: "y" },
-				],
-			},
-		],
-	};
+// ---- 作答草稿：展开卡片与折叠便签共用同一套规则 ----
+describe("作答草稿：patchPickOption / patchPickOther", () => {
+  const d = (over: Partial<AskDraft> = {}): AskDraft => ({
+    mode: "option",
+    selected: new Set(),
+    custom: "",
+    notes: "",
+    ...over,
+  });
 
-	it("全部问题都选中 → 生成完整 replies", () => {
-		const reply = buildQuickReply(params2, {
-			0: new Set(["高"]),
-			1: new Set(["A", "B"]),
-		});
-		expect(reply).toEqual({
-			replies: [
-				{ questionIndex: 0, selected: ["高"] },
-				{ questionIndex: 1, selected: ["A", "B"] },
-			],
-		});
-	});
+  it("initDrafts：每个问题一份空白草稿", () => {
+    const drafts = initDrafts({ questions: [{ question: "q1?", header: "a", options: [] }, { question: "q2?", header: "b", options: [] }] });
+    expect(Object.keys(drafts)).toEqual(["0", "1"]);
+    expect(drafts[1]).toEqual({ mode: "option", selected: new Set(), custom: "", notes: "" });
+  });
 
-	it("任一问题未选中 → 返回 null（不可提交）", () => {
-		const reply = buildQuickReply(params2, { 0: new Set(["高"]) });
-		expect(reply).toBeNull();
-	});
+  it("单选：替换；多选：叠加；「其他」文字不清空", () => {
+    const one = patchPickOption(d({ custom: "Redis" }), "A", false);
+    expect(one.mode).toBe("option");
+    expect([...one.selected]).toEqual(["A"]);
+    expect(one.custom).toBe("Redis");
+    expect([...patchPickOption(one, "B", false).selected]).toEqual(["B"]);
+    const multi = patchPickOption(patchPickOption(d(), "A", true), "B", true);
+    expect([...multi.selected].sort()).toEqual(["A", "B"]);
+    expect([...patchPickOption(multi, "A", true).selected]).toEqual(["B"]);
+  });
 
-	it("空选择集 → 返回 null", () => {
-		const reply = buildQuickReply(params2, {});
-		expect(reply).toBeNull();
-	});
+  it("多选从「其他」切回：只加不减（点哪个亮哪个），原选中恢复", () => {
+    const other = d({ mode: "other", selected: new Set(["A"]), custom: "Redis" });
+    const back = patchPickOption(other, "A", true);
+    expect(back.mode).toBe("option");
+    expect([...back.selected]).toEqual(["A"]);
+    expect([...patchPickOption(other, "C", true).selected].sort()).toEqual(["A", "C"]);
+  });
+
+  it("单选从「其他」切回：只留点中的那个，不得出现双选", () => {
+    const other = d({ mode: "other", selected: new Set(["A"]), custom: "Redis" });
+    expect([...patchPickOption(other, "B", false).selected]).toEqual(["B"]);
+    expect([...patchPickOption(other, "A", false).selected]).toEqual(["A"]);
+  });
+
+  it("点「其他」：只切 mode，选中与备注保留", () => {
+    const picked = d({ selected: new Set(["A"]), notes: "n" });
+    const other = patchPickOther(picked);
+    expect(other.mode).toBe("other");
+    expect([...other.selected]).toEqual(["A"]);
+    expect(other.notes).toBe("n");
+  });
 });
 
-// ---- 失效/终结卡片的状态归属：按会话隔离 + 持久化 ----
-// 背景：关闭标记曾是全局集合，而 AskDock 每次 pending 变化都用「当前会话」的列表 prune，
-// 切到别的会话就把刚关闭的标记删掉；messagesBySession 又不随切页清空，
-// 切回来卡片必然复活（用户实测："点取消，切页回来又是这个"）。
+describe("buildReplyFromDraft", () => {
+  const params2: AskParams = {
+    questions: [
+      {
+        question: "优先级?",
+        header: "h",
+        options: [
+          { label: "高", description: "x" },
+          { label: "低", description: "y" },
+        ],
+      },
+      {
+        question: "多选?",
+        header: "h",
+        multiSelect: true,
+        options: [
+          { label: "A", description: "x" },
+          { label: "B", description: "y" },
+        ],
+      },
+    ],
+  };
+  const pick = (labels: string[], notes = ""): AskDraft => ({
+    mode: "option",
+    selected: new Set(labels),
+    custom: "",
+    notes,
+  });
 
+  it("全部问题都作答 → 生成完整 replies（备注随草稿带上）", () => {
+    const reply = buildReplyFromDraft(params2, { 0: pick(["高"], "倾向成熟方案"), 1: pick(["A", "B"]) });
+    expect(reply).toEqual({
+      replies: [
+        { questionIndex: 0, selected: ["高"], notes: "倾向成熟方案" },
+        { questionIndex: 1, selected: ["A", "B"] },
+      ],
+    });
+  });
+
+  it("「其他」模式：用 customText、selected 置空；普通模式即使留有文字也不带 customText", () => {
+    const reply = buildReplyFromDraft(params2, {
+      0: { mode: "other", selected: new Set(["高"]), custom: "  中  ", notes: "" },
+      1: { mode: "option", selected: new Set(["A"]), custom: "残留文字", notes: "" },
+    });
+    expect(reply?.replies[0]).toEqual({ questionIndex: 0, selected: [], customText: "中" });
+    expect(reply?.replies[1]).toEqual({ questionIndex: 1, selected: ["A"] });
+  });
+
+  it("任一问题未作答 → 返回 null（不可提交）：缺草稿 / 无选中 / 「其他」文字为空", () => {
+    expect(buildReplyFromDraft(params2, { 0: pick(["高"]) })).toBeNull();
+    expect(buildReplyFromDraft(params2, { 0: pick(["高"]), 1: pick([]) })).toBeNull();
+    expect(
+      buildReplyFromDraft(params2, { 0: pick(["高"]), 1: { mode: "other", selected: new Set(), custom: "   ", notes: "" } }),
+    ).toBeNull();
+  });
+});
 describe("失效提问的关闭标记（按会话隔离）", () => {
 	beforeEach(() => {
 		localStorage.clear();

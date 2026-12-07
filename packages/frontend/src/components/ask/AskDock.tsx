@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { classifyAsk, useDismissedAskStore, usePendingAsks } from "../../store/ask";
+import {
+	classifyAsk,
+	initDrafts,
+	useDismissedAskStore,
+	usePendingAsks,
+} from "../../store/ask";
+import type { AskDrafts, PendingAsk } from "../../store/ask";
 import type { AskState } from "@wa-pi/shared";
 import { api } from "../../api-client";
 import { AskFormCard } from "./AskFormCard";
@@ -50,19 +56,25 @@ export function AskDock({ sessionId }: { sessionId: string }) {
 	useEffect(() => {
 		pruneDismissed(sessionId, pendingAsks.map(a => a.toolCallId));
 	}, [sessionId, pendingAsks, pruneDismissed]);
+	// 作答草稿按 toolCallId 保存：展开卡片与折叠便签读写同一份，收起/展开、切换「其他」都不丢输入。
+	// ask 结束（toolResult 到达、从 pending 消失）后回收，避免无界增长。
+	const [draftsByAsk, setDraftsByAsk] = useState<Record<string, AskDrafts>>({});
+	useEffect(() => {
+		const alive = new Set(pendingAsks.map(a => a.toolCallId));
+		setDraftsByAsk(prev => {
+			const kept = Object.entries(prev).filter(([id]) => alive.has(id));
+			return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
+		});
+	}, [pendingAsks]);
+	const draftsFor = (a: PendingAsk): AskDrafts => draftsByAsk[a.toolCallId] ?? initDrafts(a.params);
+	const saveDrafts = (toolCallId: string, drafts: AskDrafts) =>
+		setDraftsByAsk(prev => ({ ...prev, [toolCallId]: drafts }));
 	const [staleIds, setStaleIds] = useState<Set<string>>(new Set());
 	// 用户提交后主动复检：回答被受理后 registry 条目立刻消失，但 toolResult 可能被同一批
 	// 并行工具扣住数分钟，不主动复检就会把「回执在途」显示成「提问已失效」。
 	const [recheckTick, setRecheckTick] = useState(0);
 	const requestRecheck = useCallback(() => setRecheckTick(t => t + 1), []);
 	const [expanded, setExpanded] = useState<boolean>(loadExpanded);
-	const [quickSel, setQuickSel] = useState<Record<number, Set<string>>>({});
-	// ask 身份变化（当前 ask 被回答、新 ask 到达）时丢弃便签旧预选，
-	// 避免把上一轮选项集合里选的 label 注入到选项不同的新 ask（非法 label 提交）。
-	const currentToolCallId = asks[0]?.toolCallId;
-	useEffect(() => {
-		setQuickSel({});
-	}, [currentToolCallId]);
 	const { t } = useTranslation();
 
 	const setExpandedPersist = (v: boolean) => {
@@ -145,9 +157,8 @@ export function AskDock({ sessionId }: { sessionId: string }) {
 									params={a.params}
 									agentName={a.agentName}
 									stale={staleIds.has(a.toolCallId)}
-									initialSelected={
-										a.toolCallId === asks[0].toolCallId ? quickSel : undefined
-									}
+									drafts={draftsFor(a)}
+									onDraftChange={d => saveDrafts(a.toolCallId, d)}
 									onCollapse={() => setExpandedPersist(false)}
 									onDismiss={() => dismissAsk(sessionId, a.toolCallId)}
 									onAccepted={requestRecheck}
@@ -157,15 +168,16 @@ export function AskDock({ sessionId }: { sessionId: string }) {
 					</div>
 				</div>
 			) : asks.length === 1 ? (
-				// key=toolCallId：折叠态 ask 直接切换（toolCallId 变化）时强制整体重挂载，
-				// AskQuickBar 内部 quickSel 预选随身份变化自然归零，无需在子组件内加 effect。
+				// key=toolCallId：折叠态 ask 直接切换（toolCallId 变化）时整体重挂载，
+				// 提交中/错误等瞬态随身份归零；草稿由 AskDock 按 toolCallId 持有，不受重挂载影响。
 				<AskQuickBar
 					key={asks[0].toolCallId}
 					sessionId={sessionId}
 					ask={asks[0]}
 					stale={staleIds.has(asks[0].toolCallId)}
+					drafts={draftsFor(asks[0])}
+					onDraftChange={d => saveDrafts(asks[0].toolCallId, d)}
 					onExpand={() => setExpandedPersist(true)}
-					onSelectedChange={setQuickSel}
 					onDismiss={() => dismissAsk(sessionId, asks[0].toolCallId)}
 					onAccepted={requestRecheck}
 				/>

@@ -2,6 +2,8 @@ import { describe, it, expect, mock, beforeEach, afterEach, vi } from "bun:test"
 import { useState } from "react";
 import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 import type { AskParams } from "@wa-pi/shared";
+import { initDrafts } from "../src/store/ask";
+import type { AskDrafts } from "../src/store/ask";
 
 const sent: any[] = [];
 // 测试钩子：可注入 post 失败/响应，模拟网络异常或 stale ask（400）
@@ -294,30 +296,133 @@ describe("AskFormCard", () => {
 		expect(injection?.text).toContain("数据存储方案?");
 	});
 
-	it("initialSelected：预选中普通选项；提交时带过去", () => {
-		render(
+	// —— 草稿受控（AskDock 持有：收起 = 卸载卡片，展开 = 用保存的草稿重挂载）——
+
+	/** 模拟 AskDock 持有草稿；initial 即「上一轮展开时填的内容」 */
+	function ControlledCard({ initial }: { initial?: AskDrafts }) {
+		const [drafts, setDrafts] = useState<AskDrafts>(
+			() => initial ?? initDrafts(params),
+		);
+		return (
 			<AskFormCard
 				sessionId="s1"
 				toolCallId="tc1"
 				params={params}
-				initialSelected={{ 0: new Set(["PostgreSQL"]) }}
+				drafts={drafts}
+				onDraftChange={setDrafts}
+			/>
+		);
+	}
+
+	it("受控 drafts：按草稿渲染选中与备注；提交带过去", () => {
+		render(
+			<ControlledCard
+				initial={{
+					0: { mode: "option", selected: new Set(["PostgreSQL"]), custom: "", notes: "要支持迁移" },
+				}}
 			/>,
 		);
-		// 预选后直接可提交
+		expect(screen.getByText("PostgreSQL").closest("button")?.className).toContain(
+			"bg-accent-soft",
+		);
+		expect(
+			(screen.getByDisplayValue("要支持迁移") as HTMLInputElement).value,
+		).toBe("要支持迁移");
 		const submit = screen.getByRole("button", {
 			name: "提交",
 		}) as HTMLButtonElement;
 		expect(submit.disabled).toBe(false);
-		fireEvent.click(screen.getByRole("button", { name: "提交" }));
-		expect(sent[0].body.reply.replies[0].selected).toEqual(["PostgreSQL"]);
+		fireEvent.click(submit);
+		expect(sent[0].body.reply.replies[0]).toEqual({
+			questionIndex: 0,
+			selected: ["PostgreSQL"],
+			notes: "要支持迁移",
+		});
 	});
 
-	it("initialSelected 缺省 → 行为与原来一致（未选禁用）", () => {
+	it("未传 drafts（非受控）→ 行为与原来一致（未选禁用）", () => {
 		render(<AskFormCard sessionId="s1" toolCallId="tc1" params={params} />);
 		const submit = screen.getByRole("button", {
 			name: "提交",
 		}) as HTMLButtonElement;
 		expect(submit.disabled).toBe(true);
+	});
+
+	// —— 切换「其他」/普通选项不丢已填内容（修改选项 ≠ 清空另一边）——
+
+	it("「其他」里输入文字后点普通选项 → 文字保留；再点「其他」即恢复并可提交", () => {
+		render(<AskFormCard sessionId="s1" toolCallId="tc1" params={params} />);
+		fireEvent.click(screen.getByText("其他…"));
+		const input = screen.getByPlaceholderText(
+			"输入自定义答案…",
+		) as HTMLTextAreaElement;
+		fireEvent.change(input, { target: { value: "Redis" } });
+		fireEvent.click(screen.getByText("SQLite"));
+		// 切到普通选项：选项高亮、「其他」取消高亮、文本框收起
+		expect(screen.getByText("SQLite").closest("button")?.className).toContain(
+			"bg-accent-soft",
+		);
+		expect(screen.queryByPlaceholderText("输入自定义答案…")).toBeNull();
+		// 切回「其他」：文字还在，直接可提交且提交体用 customText
+		fireEvent.click(screen.getByText("其他…"));
+		expect(
+			(screen.getByPlaceholderText("输入自定义答案…") as HTMLTextAreaElement).value,
+		).toBe("Redis");
+		fireEvent.click(screen.getByRole("button", { name: "提交" }));
+		expect(sent[0].body.reply.replies[0]).toEqual({
+			questionIndex: 0,
+			selected: [],
+			customText: "Redis",
+		});
+	});
+
+	it("单选已选 A → 点「其他」→ 再点 B：只亮 B（不得双选）", () => {
+		render(<AskFormCard sessionId="s1" toolCallId="tc1" params={params} />);
+		fireEvent.click(screen.getByText("SQLite"));
+		fireEvent.click(screen.getByText("其他…"));
+		fireEvent.click(screen.getByText("PostgreSQL"));
+		expect(screen.getByText("PostgreSQL").closest("button")?.className).toContain(
+			"bg-accent-soft",
+		);
+		expect(screen.getByText("SQLite").closest("button")?.className).not.toContain(
+			"bg-accent-soft",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "提交" }));
+		expect(sent[0].body.reply.replies[0].selected).toEqual(["PostgreSQL"]);
+	});
+
+	it("多选已选 A、B → 点「其他」→ 再点 B：原选中恢复（A、B 都亮），不被清空", () => {
+		const mp: AskParams = {
+			questions: [
+				{
+					question: "多选?",
+					header: "h",
+					multiSelect: true,
+					options: [
+						{ label: "A", description: "x" },
+						{ label: "B", description: "y" },
+						{ label: "C", description: "z" },
+					],
+				},
+			],
+		};
+		render(<AskFormCard sessionId="s1" toolCallId="tc1" params={mp} />);
+		fireEvent.click(screen.getByText("A"));
+		fireEvent.click(screen.getByText("B"));
+		fireEvent.click(screen.getByText("其他…"));
+		// 「其他」模式下选项区无高亮（选中只是被盖住，不是被清掉）
+		expect(screen.getByText("A").closest("button")?.className).not.toContain(
+			"bg-accent-soft",
+		);
+		fireEvent.click(screen.getByText("B"));
+		expect(screen.getByText("A").closest("button")?.className).toContain(
+			"bg-accent-soft",
+		);
+		expect(screen.getByText("B").closest("button")?.className).toContain(
+			"bg-accent-soft",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "提交" }));
+		expect(sent[0].body.reply.replies[0].selected.sort()).toEqual(["A", "B"]);
 	});
 
 	// —— 失效取消：内核 registry 已无此 ask，取消请求是 no-op、也不会有 toolResult，

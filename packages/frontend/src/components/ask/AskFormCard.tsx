@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentName, AskParams, AskReply } from "@wa-pi/shared";
+import type { AgentName, AskParams } from "@wa-pi/shared";
 import { AGENT_DEFS } from "@wa-pi/shared";
 import { api } from "../../api-client";
 import { useSessionStore } from "../../store/session";
+import {
+	buildReplyFromDraft,
+	initDrafts,
+	patchPickOption,
+	patchPickOther,
+} from "../../store/ask";
+import type { AskDraft, AskDrafts } from "../../store/ask";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Markdown } from "../blocks/Markdown";
 import { MarkdownLink } from "../blocks/markdown-components";
@@ -19,22 +26,16 @@ interface Props {
 	agentName?: AgentName;
 	/** double check 命中：后端 registry 已无此 ask（已取消/会话切换/重启残留）。显示失效并禁用提交。 */
 	stale?: boolean;
-	/** 便签快捷选择带入的预选（可选）。缺省行为与原来一致。 */
-	initialSelected?: Record<number, Set<string>>;
+	/** 受控草稿（AskDock 持有、与折叠便签共享，收起/展开不丢）。缺省时组件内部自持（独立使用/测试）。 */
+	drafts?: AskDrafts;
+	/** 草稿变化回调（受控模式必传）。 */
+	onDraftChange?: (drafts: AskDrafts) => void;
 	/** 提交被内核受理（200）：父层据此立即复检，避免把「回执在途」当成失效。 */
 	onAccepted?: () => void;
 	/** 收起弹窗回便签态（仅 UI 折叠，不触发 cancel-ask）。 */
 	onCollapse?: () => void;
 	/** 本地关闭卡片（仅失效场景：内核已无此 ask，取消是 no-op 也不会再有 toolResult）。 */
 	onDismiss?: () => void;
-}
-
-interface QState {
-	/** "option" = 选了某个普通选项；"other" = 选择了「其他」（需输入文字） */
-	mode: "option" | "other";
-	selected: Set<string>;
-	custom: string;
-	notes: string;
 }
 
 /** 单个 ask_user_question 调用的表单。挂载即 pending；提交/取消后由父层在 pendingAsks 消失时卸载。 */
@@ -44,23 +45,15 @@ export function AskFormCard({
 	params,
 	agentName,
 	stale = false,
-	initialSelected,
+	drafts,
+	onDraftChange,
 	onCollapse,
 	onDismiss,
 	onAccepted,
 }: Props) {
-	const [state, setState] = useState<Record<number, QState>>(() => {
-		const init: Record<number, QState> = {};
-		params.questions.forEach((_, i) => {
-			init[i] = {
-				mode: "option",
-				selected: new Set(initialSelected?.[i] ?? []),
-				custom: "",
-				notes: "",
-			};
-		});
-		return init;
-	});
+	// 非受控时自持一份；受控时以父层传入的为准（父层在收起/展开之间替我们保存）
+	const [inner, setInner] = useState<AskDrafts>(() => initDrafts(params));
+	const state = drafts ?? inner;
 	const [submitting, setSubmitting] = useState(false);
 	const [canceling, setCanceling] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -82,48 +75,22 @@ export function AskFormCard({
 		};
 	}, []);
 
-	const patch = (qi: number, fn: (s: QState) => void) =>
-		setState((prev) => {
-			const cur = prev[qi];
-			const next: QState = {
-				mode: cur.mode,
-				selected: new Set(cur.selected),
-				custom: cur.custom,
-				notes: cur.notes,
-			};
-			fn(next);
-			return { ...prev, [qi]: next };
-		});
+	const patch = (qi: number, fn: (d: AskDraft) => AskDraft) => {
+		const next = { ...state, [qi]: fn(state[qi]) };
+		if (drafts === undefined) setInner(next);
+		onDraftChange?.(next);
+	};
 
-	// 选普通选项：切到 option 模式，清空「其他」输入。单选只保一个，多选可叠加。
+	// 选普通选项：切到 option 模式（「其他」文字保留，切回可恢复）。单选只保一个，多选可叠加。
 	const toggleOption = (qi: number, label: string, multi: boolean) =>
-		patch(qi, (s) => {
-			s.mode = "option";
-			s.custom = "";
-			if (multi) {
-				s.selected.has(label)
-					? s.selected.delete(label)
-					: s.selected.add(label);
-			} else {
-				s.selected.clear();
-				s.selected.add(label);
-			}
-		});
+		patch(qi, (d) => patchPickOption(d, label, multi));
 
-	// 选「其他」：切到 other 模式，清空普通选项的选择（互斥）。
-	const chooseOther = (qi: number) =>
-		patch(qi, (s) => {
-			s.mode = "other";
-			s.selected.clear();
-		});
+	// 选「其他」：切到 other 模式（普通选项的选中保留，切回可恢复）。
+	const chooseOther = (qi: number) => patch(qi, patchPickOther);
 
-	const allAnswered = params.questions.every((_, i) => {
-		const s = state[i];
-		// 「其他」必须输入非空文字；普通模式必须有选中项
-		return s.mode === "other"
-			? s.custom.trim().length > 0
-			: s.selected.size > 0;
-	});
+	// 「其他」必须输入非空文字；普通模式必须有选中项
+	const reply = buildReplyFromDraft(params, state);
+	const allAnswered = reply !== null;
 
 	// 提交 = 「请求送达」为止的状态机。关键区分：
 	// ① 首次就 400 → 内核确实没这个提问（重启残留），卡片转终态只读；
@@ -131,21 +98,9 @@ export function AskFormCard({
 	//    回执可能被并行工具批次扣住数分钟，交给父层双检（answered→收起）收尾；
 	// ③ 三次都失败（超时/网络/5xx）→ 如实提示失败并恢复可提交，不替用户自动取消。
 	const handleSubmit = async () => {
-		if (!allAnswered || submitting || terminal || accepted) return;
+		if (!reply || submitting || terminal || accepted) return;
 		setSubmitting(true);
 		setError(null);
-		const reply: AskReply = {
-			replies: params.questions.map((_, i) => {
-				const s = state[i];
-				const useCustom = s.mode === "other";
-				return {
-					questionIndex: i,
-					selected: useCustom ? [] : [...s.selected],
-					customText: useCustom ? s.custom.trim() : undefined,
-					notes: s.notes.trim() || undefined,
-				};
-			}),
-		};
 
 		let delivered = false;
 		for (let attempt = 0; attempt < MAX_SUBMIT_ATTEMPTS; attempt++) {
@@ -380,9 +335,7 @@ export function AskFormCard({
 								<textarea
 									value={s.custom}
 									onChange={(e) =>
-										patch(qi, (st) => {
-											st.custom = e.target.value;
-										})
+										patch(qi, (d) => ({ ...d, custom: e.target.value }))
 									}
 									placeholder={t("ask.customAnswerPlaceholder")}
 									rows={1}
@@ -396,9 +349,7 @@ export function AskFormCard({
 								<input
 									value={s.notes}
 									onChange={(e) =>
-										patch(qi, (st) => {
-											st.notes = e.target.value;
-										})
+										patch(qi, (d) => ({ ...d, notes: e.target.value }))
 									}
 									className="flex-1 bg-transparent border border-hairline rounded-sm text-primary outline-none text-[calc(12px*var(--font-scale))] px-2 py-0.5"
 								/>

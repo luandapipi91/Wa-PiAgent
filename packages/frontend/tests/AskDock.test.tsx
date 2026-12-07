@@ -335,6 +335,82 @@ describe("AskDock 折叠便签 + 悬浮展开", () => {
 		);
 	});
 
+	// —— 草稿不丢：展开卡片与折叠便签共享同一份（AskDock 持有），收起/展开、两边点选互相可见 ——
+	/** 卡片里的备注输入框（无 placeholder，按标签找兄弟节点） */
+	const notesInput = () =>
+		screen.getByText("备注(可选)").nextElementSibling as HTMLInputElement;
+	const isSelected = (label: string) =>
+		screen.getByText(label).closest("button")?.className.includes("bg-accent-soft") ?? false;
+
+	it("展开卡片选 PostgreSQL + 填备注 → 收起：便签 chip 同步高亮；再展开：选中与备注都在", async () => {
+		seedPendingAsk("s1");
+		render(<AskDock sessionId="s1" />);
+		await flush();
+		fireEvent.click(screen.getByText("PostgreSQL"));
+		fireEvent.change(notesInput(), { target: { value: "要支持迁移" } });
+
+		fireEvent.click(screen.getByRole("button", { name: "收起" }));
+		expect(screen.getByTestId("ask-quick-bar")).toBeTruthy();
+		// 修复前：便签只有自己的 quickSel，卡片里选的根本不带过来
+		expect(isSelected("PostgreSQL")).toBe(true);
+
+		fireEvent.click(screen.getByRole("button", { name: "展开" }));
+		await waitFor(
+			() => expect(screen.getByTestId("ask-card-tc1")).toBeTruthy(),
+			{ timeout: 1000 },
+		);
+		expect(isSelected("PostgreSQL")).toBe(true);
+		expect(notesInput().value).toBe("要支持迁移");
+	});
+
+	it("展开选「其他」并输入文字 → 收起再展开：文字还在、可直接提交", async () => {
+		seedPendingAsk("s1");
+		render(<AskDock sessionId="s1" />);
+		await flush();
+		fireEvent.click(screen.getByText("其他…"));
+		fireEvent.change(screen.getByPlaceholderText("输入自定义答案…"), {
+			target: { value: "Redis" },
+		});
+
+		fireEvent.click(screen.getByRole("button", { name: "收起" }));
+		// 便签：chip 无高亮（「其他」模式），但草稿完整 → 可提交
+		expect(isSelected("PostgreSQL")).toBe(false);
+		expect(
+			(screen.getByRole("button", { name: "提交" }) as HTMLButtonElement).disabled,
+		).toBe(false);
+
+		fireEvent.click(screen.getByRole("button", { name: "展开" }));
+		await waitFor(
+			() => expect(screen.getByTestId("ask-card-tc1")).toBeTruthy(),
+			{ timeout: 1000 },
+		);
+		expect(
+			(screen.getByPlaceholderText("输入自定义答案…") as HTMLTextAreaElement).value,
+		).toBe("Redis");
+	});
+
+	it("便签上改选 → 展开卡片跟着变，且卡片里填的备注不丢", async () => {
+		seedPendingAsk("s1");
+		render(<AskDock sessionId="s1" />);
+		await flush();
+		fireEvent.click(screen.getByText("PostgreSQL"));
+		fireEvent.change(notesInput(), { target: { value: "备注别丢" } });
+
+		fireEvent.click(screen.getByRole("button", { name: "收起" }));
+		fireEvent.click(screen.getByText("SQLite"));
+		expect(isSelected("SQLite")).toBe(true);
+		expect(isSelected("PostgreSQL")).toBe(false);
+
+		fireEvent.click(screen.getByRole("button", { name: "展开" }));
+		await waitFor(
+			() => expect(screen.getByTestId("ask-card-tc1")).toBeTruthy(),
+			{ timeout: 1000 },
+		);
+		expect(isSelected("SQLite")).toBe(true);
+		expect(isSelected("PostgreSQL")).toBe(false);
+		expect(notesInput().value).toBe("备注别丢");
+	});
+
 	it("便签选过旧 ask → 旧 ask 被回答、新 ask 到达 → 新 ask 卡片无预选注入、提交禁用", async () => {
 		// ask1（tc1，选项 SQLite/PostgreSQL）：默认展开
 		seedPendingAsk("s1");

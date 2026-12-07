@@ -176,8 +176,26 @@ test.describe.serial("提问卡片失效判定", () => {
 			}),
 		);
 
-		await openSession(page);
-		// 卡片自行收起（不显示失效、也不再阻塞输入）
+		// 已答完的卡片在会话视图首帧后 ~100ms 内就被双检收起（毫秒级窗口），
+		// 不能走 openSession 先等选项按钮可见再等它消失——那是和窗口赛跑（实测 3 次里 2 次错过）。
+		// 改为：直接进会话，确认双检确实发生过，再断言卡片已收起且没有失效文案。
+		let asksCalls = 0;
+		page.on("request", (req) => {
+			if (req.url().includes(`/api/sessions/${SESSION_ID}/asks`)) asksCalls++;
+		});
+		await setUiPrefs(page, "zh");
+		await page.goto("/");
+		const row = page.getByTestId(`session-${SESSION_ID}`);
+		await expect(row).toBeVisible({ timeout: 10_000 });
+		await row.click();
+		await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 10_000 });
+		// 消息里的问答块已渲染（证明 ask 消息注入成功）→ 双检已发生 → 卡片收起、不提示失效
+		await expect(page.getByRole("button", { name: /^问答/ })).toBeVisible({
+			timeout: 10_000,
+		});
+		await expect
+			.poll(() => asksCalls, { timeout: 5_000 })
+			.toBeGreaterThanOrEqual(1);
 		await expect(page.getByTestId(`ask-card-${TOOLCALL_ID}`)).toHaveCount(0, {
 			timeout: 5_000,
 		});

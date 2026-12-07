@@ -141,16 +141,67 @@ export function useIsBlocked(sessionId: string): boolean {
 
 const EMPTY: SessionMessage[] = [];
 
-/** 便签快捷选择 → 完整 AskReply。任一问题未选中返回 null（不可提交）。
+// ---- 作答草稿：展开卡片与折叠便签读写同一份（AskDock 按 toolCallId 持有），收起/展开、切换「其他」都不丢输入 ----
+
+/** 单个问题的作答草稿。mode 只决定「提交时用哪个」：option 用 selected、other 用 custom；
+ *   另一项在切换模式时保留（切回去即恢复），避免误点一下就丢掉已填内容。 */
+export interface AskDraft {
+	mode: "option" | "other";
+	selected: Set<string>;
+	custom: string;
+	notes: string;
+}
+
+/** questionIndex → 草稿 */
+export type AskDrafts = Record<number, AskDraft>;
+
+function emptyDraft(): AskDraft {
+	return { mode: "option", selected: new Set(), custom: "", notes: "" };
+}
+
+/** 按问题列表生成空白草稿。 */
+export function initDrafts(params: AskParams): AskDrafts {
+	const drafts: AskDrafts = {};
+	params.questions.forEach((_, i) => {
+		drafts[i] = emptyDraft();
+	});
+	return drafts;
+}
+
+/** 点普通选项：切到 option 模式，「其他」里已输入的文字保留。
+ *  单选任何时候都只留点中的那个；
+ *  多选在 option 模式下叠加，从「其他」切回时只加不减——选项区原本没有高亮，点哪个就该亮哪个。 */
+export function patchPickOption(d: AskDraft, label: string, multi: boolean): AskDraft {
+	const selected = new Set(d.selected);
+	if (multi) {
+		if (d.mode !== "other" && selected.has(label)) selected.delete(label);
+		else selected.add(label);
+	} else {
+		selected.clear();
+		selected.add(label);
+	}
+	return { ...d, mode: "option", selected };
+}
+
+/** 点「其他」：切到 other 模式，普通选项的选中保留（切回选项即恢复）。 */
+export function patchPickOther(d: AskDraft): AskDraft {
+	return { ...d, mode: "other" };
+}
+
+/** 草稿 → 提交体。任一问题未作答（普通模式无选中 / 「其他」文字为空）返回 null（不可提交）。
  *  后端契约：/answer 一次提交整个 toolCallId 的全部问题，不能逐问题提交。 */
-export function buildQuickReply(
-	params: AskParams,
-	quickSel: Record<number, Set<string>>,
-): AskReply | null {
-	const replies = params.questions.map((q, qi) => {
-		const sel = quickSel[qi];
-		if (!sel || sel.size === 0) return null;
-		return { questionIndex: qi, selected: [...sel] };
+export function buildReplyFromDraft(params: AskParams, drafts: AskDrafts): AskReply | null {
+	const replies = params.questions.map((_, qi) => {
+		const d = drafts[qi];
+		if (!d) return null;
+		const useCustom = d.mode === "other";
+		if (useCustom ? d.custom.trim().length === 0 : d.selected.size === 0) return null;
+		return {
+			questionIndex: qi,
+			selected: useCustom ? [] : [...d.selected],
+			customText: useCustom ? d.custom.trim() : undefined,
+			notes: d.notes.trim() || undefined,
+		};
 	});
 	if (replies.some((r) => r === null)) return null;
 	return { replies: replies as AskReply["replies"] };

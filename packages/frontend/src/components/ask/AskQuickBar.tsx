@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api-client";
 import { useTranslation } from "../../i18n/useTranslation";
-import { buildQuickReply } from "../../store/ask";
-import type { PendingAsk } from "../../store/ask";
+import { buildReplyFromDraft, patchPickOption } from "../../store/ask";
+import type { AskDrafts, PendingAsk } from "../../store/ask";
 
 interface Props {
 	sessionId: string;
 	ask: PendingAsk;
 	stale: boolean;
+	/** 当前作答草稿（AskDock 持有，与展开卡片同一份：收起/展开、两处点选互相可见） */
+	drafts: AskDrafts;
+	onDraftChange: (drafts: AskDrafts) => void;
 	onExpand: () => void;
-	/** 选中变化回调（父层收集，展开时传给 AskFormCard.initialSelected） */
-	onSelectedChange?: (sel: Record<number, Set<string>>) => void;
 	/** 本地关闭便签（失效场景：提交/取消都没意义，只能关掉） */
 	onDismiss?: () => void;
 	/** 提交被内核受理（200）：父层据此立即复检，避免把「回执在途」当成失效。 */
@@ -25,13 +26,13 @@ export function AskQuickBar({
 	sessionId,
 	ask,
 	stale,
+	drafts,
+	onDraftChange,
 	onExpand,
-	onSelectedChange,
 	onDismiss,
 	onAccepted,
 }: Props) {
 	const { t } = useTranslation();
-	const [quickSel, setQuickSel] = useState<Record<number, Set<string>>>({});
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	// 后端 400 = 提问已失效（内核 registry 无此条目）→ 与 stale 同等对待：可本地关闭
@@ -45,26 +46,15 @@ export function AskQuickBar({
 	const params = ask.params;
 	const totalQuestions = params.questions.length;
 
-	const toggle = (qi: number, label: string, multi: boolean) => {
-		const cur = new Set(quickSel[qi] ?? []);
-		if (multi) {
-			cur.has(label) ? cur.delete(label) : cur.add(label);
-		} else {
-			cur.clear();
-			cur.add(label);
-		}
-		const next = { ...quickSel, [qi]: cur };
-		setQuickSel(next);
-		onSelectedChange?.(next);
-	};
+	// 点 chip 与展开卡片点选项同一套规则（单选替换 / 多选叠加）
+	const toggle = (qi: number, label: string, multi: boolean) =>
+		onDraftChange({ ...drafts, [qi]: patchPickOption(drafts[qi], label, multi) });
 
-	const allAnswered =
-		!stale && params.questions.every((_, i) => (quickSel[i]?.size ?? 0) > 0);
+	const reply = buildReplyFromDraft(params, drafts);
+	const allAnswered = !stale && reply !== null;
 
 	const handleSubmit = async () => {
-		if (!allAnswered || submitting) return;
-		const reply = buildQuickReply(params, quickSel);
-		if (!reply) return;
+		if (!reply || submitting) return;
 		setSubmitting(true);
 		setError(null);
 		setStaleError(false);
@@ -193,7 +183,8 @@ export function AskQuickBar({
 								Q{totalQuestions > 1 ? qi + 1 : ""}
 							</span>
 							{q.options.map((o) => {
-								const checked = quickSel[qi]?.has(o.label) ?? false;
+								const d = drafts[qi];
+								const checked = !!d && d.mode === "option" && d.selected.has(o.label);
 								return (
 									<button
 										key={o.label}
