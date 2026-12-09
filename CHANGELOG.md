@@ -1,5 +1,6 @@
 ## 2026-12-09
 - chore(release): 0.12.6 发版（只改尾号；mac zip 208929150 / win exe 188228776）——随包收入提问卡片作答草稿保留修复（2e6fb8c8，草稿抽成 AskDrafts 由 AskDock 按 toolCallId 持有）；发布说明按实际改动写（修复 1）
+- fix(desktop): 启动时复核内置 MCP 已装版本——依赖清单指纹一致即跳过 install、不读已装实际版本，标记写完后 node_modules 被改动/半装（典型：平台二进制没下来但顶层包版本对）会静默拿旧依赖跑；修法：verifyInstall 的逐包校验抽成 collectInstallMismatches，跳过前复核一遍，不符走既有重装+校验链；先红后绿，runtime-deps 新增 6 例（collect 三态 / 版本对跳过 / 版本错、包缺、package.json 损坏重装），desktop 全量 503 pass / 0 fail、typecheck 干净
 
 ## 2026-12-07
 - fix(frontend): 提问卡片「收起再展开 / 切换选项」丢失已填内容——根因：作答草稿（选中 / 「其他」文字 / 备注）散落在 AskFormCard 本地 state 与 AskQuickBar 自己的 quickSel 里，收起＝卸载卡片、再展开从空白重建（便签也不显示卡片里选的）；点普通选项还会清空「其他」文字、点「其他」清空选中。修法：草稿抽成 AskDrafts 由 AskDock 按 toolCallId 持有，卡片与便签受控读写同一份（便签 chip 反映卡片选中、便签提交也带备注 / 「其他」），切换「其他」只切 mode、两边输入都保留（单选任何时候只留点中的那个，多选从「其他」切回只加不减）；期间自测出「单选 A→其他→B 双选」并修正。验证：store-ask / AskFormCard / AskQuickBar / AskDock 91 pass（+14）、前端全量 3986 pass（1 失败为无关骨架计时用例，单跑通过）、typecheck 干净；E2E 新增 ask-draft-persist 3 例（真实浏览器：收起→chip 高亮→展开选中与备注都在 / 「其他」文字保留 / 单选不双选）+ 既有 ask-stale 4、ask-submit-timeout 1、composer-resize 3 全过；顺手修 ask-stale「已答完收起」用例的毫秒级窗口竞态（原写法先等选项按钮可见再等消失，实测 3 次错过 2 次）
