@@ -21,6 +21,7 @@ import {
   shouldSkipInstall,
   verifyInstall,
   matchDeclaredRange,
+  collectInstallMismatches,
 } from "../src/util/runtime-deps.cjs";
 
 const noopLog = { info: () => {}, error: () => {} };
@@ -410,6 +411,51 @@ test("verifyInstall: 版本满足声明（~1.6.0 装出 1.6.0）→ 通过", asy
     await mkdir(pkgDir, { recursive: true });
     await writeFile(join(pkgDir, "package.json"), '{"version":"1.6.0"}');
     await verifyInstall(runtimeDir, noopLog); // 不抛即过
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+// ===== 启动时复核已装产物（2026-12-09）：指纹只证明清单没变，不证明装的东西还在、还是那个版本 =====
+
+test("collectInstallMismatches: 全部依赖版本满足声明 → 空数组", async () => {
+  const { base, runtimeDir } = await makeTempDirs();
+  try {
+    await mkdir(join(runtimeDir, "node_modules", "agent-browser"), { recursive: true });
+    await writeFile(
+      join(runtimeDir, "node_modules", "agent-browser", "package.json"),
+      '{"version":"0.43.0"}',
+    );
+    await writeFile(
+      join(runtimeDir, "package.json"),
+      '{"dependencies":{"agent-browser":"0.43.0"}}',
+    );
+    expect(await collectInstallMismatches(runtimeDir)).toEqual([]);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("collectInstallMismatches: 版本不符 / 包缺失 / package.json 损坏 → 各返回一条原因，不抛错", async () => {
+  const { base, runtimeDir } = await makeTempDirs();
+  try {
+    await mkdir(join(runtimeDir, "node_modules", "agent-browser"), { recursive: true });
+    await writeFile(
+      join(runtimeDir, "node_modules", "agent-browser", "package.json"),
+      '{"version":"0.42.0"}',
+    );
+    await mkdir(join(runtimeDir, "node_modules", "foo"), { recursive: true });
+    await writeFile(join(runtimeDir, "node_modules", "foo", "package.json"), "{not json");
+    await writeFile(
+      join(runtimeDir, "package.json"),
+      '{"dependencies":{"agent-browser":"0.43.0","registry-js":"1.16.1","foo":"1.0.0"}}',
+    );
+    const mismatches = await collectInstallMismatches(runtimeDir);
+    expect(mismatches).toEqual([
+      "agent-browser（版本 0.42.0 不满足声明 0.43.0）",
+      "registry-js（包未安装）",
+      "foo（版本 未知 不满足声明 1.0.0）",
+    ]);
   } finally {
     await rm(base, { recursive: true, force: true });
   }

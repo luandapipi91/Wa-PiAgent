@@ -133,11 +133,15 @@ function matchDeclaredRange(declared, installed) {
 	return d[0] === i[0] && d[1] === i[1] && d[2] === i[2];
 }
 
-// 安装后产物校验：顶层依赖的 package.json 必须存在（校验失败说明安装未真正完成，
-// 可能是网络中断导致的半装）。仅看 bun install 退出码会漏掉这类情况。
+// 已装产物与清单逐包比对：顶层依赖的 package.json 必须存在（缺失说明安装未真正完成，
+// 可能是网络中断导致的半装），装出的版本必须满足清单声明（~ 按 major.minor、精确按全等）。
+// 防 npm 源元数据陈旧/缓存污染把旧版装进来还通过校验 → 新内核 × 旧依赖静默混跑。
 // 注意：不校验 keyring 的 .node 产物——@napi-rs/keyring 经 optionalDependencies
 // 分发平台预编译 .node 变体，首启安装带 --ignore-scripts 不编译原生模块。
-async function verifyInstall(runtimeDir, log) {
+// 返回原因列表（空 = 一致），不抛错；两个调用方各取所需：
+//   verifyInstall      安装后校验，非空即抛（升级不成功不允许启动）
+//   ensureRuntimeDeps  跳过 install 前复核，非空则重装
+async function collectInstallMismatches(runtimeDir) {
 	let manifest;
 	try {
 		manifest = JSON.parse(
@@ -153,9 +157,6 @@ async function verifyInstall(runtimeDir, log) {
 			missing.push(`${name}（包未安装）`);
 			continue;
 		}
-		// 版本一致性：装出的版本必须满足清单声明（~ 按 major.minor、精确按全等）。
-		// 防 npm 源元数据陈旧/缓存污染把旧版装进来还通过校验 → 新内核 × 旧依赖静默混跑
-		// （升级不成功不允许启动：校验失败走同一 missing 抛错路径，installWithRetry 换源重试）。
 		let installedVersion;
 		try {
 			installedVersion = JSON.parse(await fsp.readFile(pkgJson, "utf8")).version;
@@ -167,6 +168,12 @@ async function verifyInstall(runtimeDir, log) {
 				`${name}（版本 ${installedVersion ?? "未知"} 不满足声明 ${manifest.dependencies[name]}）`,
 			);
 	}
+	return missing;
+}
+
+// 安装后产物校验：仅看 bun install 退出码会漏掉半装，装完必须逐包核对。
+async function verifyInstall(runtimeDir, log) {
+	const missing = await collectInstallMismatches(runtimeDir);
 	if (missing.length) {
 		throw new Error(`安装产物校验失败: ${missing.join("；")}`);
 	}
@@ -508,6 +515,7 @@ module.exports = {
 	parseInstallMarker,
 	shouldSkipInstall,
 	matchDeclaredRange,
+	collectInstallMismatches,
 	DEFAULT_REGISTRY,
 	FALLBACK_REGISTRY,
 };
