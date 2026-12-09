@@ -138,7 +138,8 @@ function matchDeclaredRange(declared, installed) {
 // 防 npm 源元数据陈旧/缓存污染把旧版装进来还通过校验 → 新内核 × 旧依赖静默混跑。
 // 注意：不校验 keyring 的 .node 产物——@napi-rs/keyring 经 optionalDependencies
 // 分发平台预编译 .node 变体，首启安装带 --ignore-scripts 不编译原生模块。
-// 返回原因列表（空 = 一致），不抛错；两个调用方各取所需：
+// 返回原因列表（空 = 一致）。包级问题（缺失 / 版本不符 / package.json 损坏）只记原因不抛；
+// runtime/package.json 本身读不出则向上抛（与安装路径同口径）。两个调用方各取所需：
 //   verifyInstall      安装后校验，非空即抛（升级不成功不允许启动）
 //   ensureRuntimeDeps  跳过 install 前复核，非空则重装
 async function collectInstallMismatches(runtimeDir) {
