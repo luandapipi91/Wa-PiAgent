@@ -353,11 +353,20 @@ async function ensureRuntimeDeps({
 	const markerText = nmExists ? await readInstallMarker(marker) : "";
 	const fingerprint = await computeDepsFingerprint(runtimeDir);
 	if (shouldSkipInstall({ nodeModulesExists: nmExists, markerText, fingerprint })) {
-		const { version: installedVer } = parseInstallMarker(markerText);
+		// 指纹只证明「依赖清单没变」，不证明装的东西还在、还是那个版本（标记写完后 node_modules
+		// 被改动/半装都会漏）——跳过前按清单复核一遍已装产物，不符就走下面的重装路径。
+		// 这里调真实实现而非 deps.verifyInstallFn：注入的假校验只服务于假安装之后的那一步。
+		const stale = await collectInstallMismatches(runtimeDir);
+		if (stale.length === 0) {
+			const { version: installedVer } = parseInstallMarker(markerText);
+			log.info(
+				`[deps] 依赖清单未变（已装于 v${installedVer}，fingerprint=${fingerprint}），跳过 install`,
+			);
+			return runtimeDir;
+		}
 		log.info(
-			`[deps] 依赖清单未变（已装于 v${installedVer}，fingerprint=${fingerprint}），跳过 install`,
+			`[deps] 依赖清单未变，但已装产物不符（${stale.join("；")}），重装`,
 		);
-		return runtimeDir;
 	}
 	if (nmExists && !parseInstallMarker(markerText).fingerprint) {
 		log.info(

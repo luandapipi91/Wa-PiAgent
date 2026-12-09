@@ -460,3 +460,139 @@ test("collectInstallMismatches: 版本不符 / 包缺失 / package.json 损坏 �
     await rm(base, { recursive: true, force: true });
   }
 });
+
+// 造「seed 声明 agent-browser=declared、runtime 已装 installed、标记指纹正确」的目录。
+// installed 为 null 时不建包目录；传字符串则原样写进 package.json 的 version（可传损坏 JSON）。
+async function makeRuntimeWithInstalledDep(
+  seedDir: string,
+  runtimeDir: string,
+  { declared, installed }: { declared: string; installed: string | null },
+  appVersion = "0.12.6",
+) {
+  await writeFile(
+    join(seedDir, "package.json"),
+    `{"dependencies":{"agent-browser":"${declared}"}}`,
+  );
+  await writeFile(join(seedDir, "bun.lock"), "lock");
+  await mkdir(join(runtimeDir, "node_modules"), { recursive: true });
+  if (installed !== null) {
+    await mkdir(join(runtimeDir, "node_modules", "agent-browser"), { recursive: true });
+    await writeFile(
+      join(runtimeDir, "node_modules", "agent-browser", "package.json"),
+      `{"version":"${installed}"}`,
+    );
+  }
+  const fp = await computeDepsFingerprint(seedDir);
+  await writeFile(join(runtimeDir, ".installed-version"), `${appVersion}\t${fp}`);
+  return fp;
+}
+
+test("ensureRuntimeDeps: 指纹一致且已装 agent-browser 版本 = 清单声明 → 跳过 install，复核不留日志", async () => {
+  const { base, seedDir, runtimeDir } = await makeTempDirs();
+  try {
+    await makeRuntimeWithInstalledDep(seedDir, runtimeDir, { declared: "0.43.0", installed: "0.43.0" });
+    const logs: string[] = [];
+    let installCalls = 0;
+    await ensureRuntimeDeps({
+      isPackaged: true,
+      seedDir,
+      runtimeDir,
+      kernelExe: join(runtimeDir, KERNEL_BIN),
+      version: "0.12.7",
+      log: { info: (m: string) => logs.push(m), error: (m: string) => logs.push(m) },
+      onStatus: () => {},
+      deps: {
+        runInstall: async () => {
+          installCalls++;
+        },
+        verifyInstallFn: async () => {},
+      },
+    });
+    expect(installCalls).toBe(0);
+    expect(logs.some((l) => l.includes("跳过 install"))).toBe(true);
+    expect(logs.some((l) => l.includes("校验通过"))).toBe(false);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("ensureRuntimeDeps: 指纹一致但已装 agent-browser 版本 ≠ 清单声明 → 不跳过，重装并重写标记", async () => {
+  const { base, seedDir, runtimeDir } = await makeTempDirs();
+  try {
+    const fp = await makeRuntimeWithInstalledDep(seedDir, runtimeDir, { declared: "0.43.0", installed: "0.42.0" });
+    const logs: string[] = [];
+    let installCalls = 0;
+    await ensureRuntimeDeps({
+      isPackaged: true,
+      seedDir,
+      runtimeDir,
+      kernelExe: join(runtimeDir, KERNEL_BIN),
+      version: "0.12.7",
+      log: { info: (m: string) => logs.push(m), error: (m: string) => logs.push(m) },
+      onStatus: () => {},
+      deps: {
+        runInstall: async () => {
+          installCalls++;
+        },
+        verifyInstallFn: async () => {},
+      },
+    });
+    expect(installCalls).toBeGreaterThan(0);
+    expect(logs.some((l) => l.includes("已装产物不符") && l.includes("0.42.0"))).toBe(true);
+    expect(await readFile(join(runtimeDir, ".installed-version"), "utf8")).toBe(`0.12.7\t${fp}`);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("ensureRuntimeDeps: 指纹一致但依赖包目录缺失 → 不跳过，重装", async () => {
+  const { base, seedDir, runtimeDir } = await makeTempDirs();
+  try {
+    await makeRuntimeWithInstalledDep(seedDir, runtimeDir, { declared: "0.43.0", installed: null });
+    let installCalls = 0;
+    await ensureRuntimeDeps({
+      isPackaged: true,
+      seedDir,
+      runtimeDir,
+      kernelExe: join(runtimeDir, KERNEL_BIN),
+      version: "0.12.7",
+      log: noopLog,
+      onStatus: () => {},
+      deps: {
+        runInstall: async () => {
+          installCalls++;
+        },
+        verifyInstallFn: async () => {},
+      },
+    });
+    expect(installCalls).toBeGreaterThan(0);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("ensureRuntimeDeps: 指纹一致但已装 package.json 损坏（版本读不出）→ 不跳过，重装", async () => {
+  const { base, seedDir, runtimeDir } = await makeTempDirs();
+  try {
+    await makeRuntimeWithInstalledDep(seedDir, runtimeDir, { declared: "0.43.0", installed: "{not json" });
+    let installCalls = 0;
+    await ensureRuntimeDeps({
+      isPackaged: true,
+      seedDir,
+      runtimeDir,
+      kernelExe: join(runtimeDir, KERNEL_BIN),
+      version: "0.12.7",
+      log: noopLog,
+      onStatus: () => {},
+      deps: {
+        runInstall: async () => {
+          installCalls++;
+        },
+        verifyInstallFn: async () => {},
+      },
+    });
+    expect(installCalls).toBeGreaterThan(0);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
