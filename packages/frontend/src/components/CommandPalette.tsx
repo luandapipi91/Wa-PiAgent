@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionEntity } from "@wa-pi/shared";
+import type { AgentConfig, SessionEntity, SkillInfo } from "@wa-pi/shared";
 import { selectAvailableSkillsForProject, skillKeyOf, useSkillsStore } from "../store/skills";
 import { useProjectsStore } from "../store/projects";
 import { useSettingsStore } from "../store/settings";
@@ -47,6 +47,13 @@ const FILE_SEARCH_LIMIT = 100;
 /** 文件搜索跳过的目录（体积大、噪声多） */
 const FILE_SEARCH_SKIP_DIRS = ["node_modules", ".git"];
 
+/**
+ * 稳定的空列表回退：zustand selector 里写 `?? []` 时，字段为 undefined 的每次
+ * getSnapshot 都会返回新数组，useSyncExternalStore 判定快照不稳定并无限重渲染。
+ */
+const EMPTY_SKILLS: SkillInfo[] = [];
+const EMPTY_AGENTS: AgentConfig[] = [];
+
 /** 模糊匹配：每个空格分隔的 token 必须在候选 haystack 中按顺序出现（大小写不敏感） */
 function fuzzyMatch(item: PaletteItem, query: string): boolean {
   const tokens = query.trim().toLowerCase().split(/\s+/);
@@ -75,14 +82,14 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
   const loadRequestedRef = useRef(false);
 
   const trimmedQuery = query.trim();
-  const skills = useSkillsStore(s => s.allSkills ?? []);
+  const skills = useSkillsStore(s => s.allSkills ?? EMPTY_SKILLS);
   // 当前项目下实际可用的技能（排除他项目技能与同名被遮蔽者）
   const currentProjectId = useProjectsStore(s => s.currentProjectId);
   const availableSkills = useMemo(
     () => selectAvailableSkillsForProject(skills, currentProjectId),
     [skills, currentProjectId],
   );
-  const agents = useAgentsStore(s => s.list ?? []);
+  const agents = useAgentsStore(s => s.list ?? EMPTY_AGENTS);
   const sessions = useProjectsStore(s => s.sessions);
   const projects = useProjectsStore(s => s.projects);
 

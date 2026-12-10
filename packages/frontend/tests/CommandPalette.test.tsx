@@ -181,4 +181,14 @@ describe("CommandPalette", () => {
     expect(screen.getByText("系统设置")).toBeTruthy();
     expect(screen.getByText("智能体管理")).toBeTruthy();
   });
+
+  test("allSkills 为 undefined 时仍能渲染（selector 不得每次返回新数组）", () => {
+    // kernel 回包缺字段等情况下 store 里可能是 undefined：selector 若写成
+    // `s.allSkills ?? []`，每次 getSnapshot 都返回新数组，useSyncExternalStore
+    // 会判定快照不稳定并无限重渲染（Maximum update depth exceeded）。
+    useSkillsStore.setState({ allSkills: undefined } as any);
+    render(<CommandPalette open={true} onClose={() => {}} />);
+
+    expect(screen.getByPlaceholderText("搜索会话、文件、命令、技能")).toBeTruthy();
+  });
 });
