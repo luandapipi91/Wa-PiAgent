@@ -694,6 +694,21 @@ export function NewSessionPane({
 							</span>
 							<button
 								className="fv-btn"
+								data-testid="explorer-search"
+								title={t("commandPalette.searchFilesTitle")}
+								aria-label={t("commandPalette.searchFilesTitle")}
+								onClick={() =>
+									window.dispatchEvent(
+										new CustomEvent("wa-pi:open-palette", {
+											detail: { mode: "files" },
+										}),
+									)
+								}
+							>
+								<Icon name="search" size={12} />
+							</button>
+							<button
+								className="fv-btn"
 								onClick={() => useNewSessionExplorerStore.getState().toggle()}
 								title={t("session.collapsePanel")}
 								aria-label={t("session.collapsePanel")}

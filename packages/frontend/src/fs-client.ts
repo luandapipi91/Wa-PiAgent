@@ -262,27 +262,6 @@ export async function overwriteFile(
 	return { path: data.path ?? path };
 }
 
-export async function searchFiles(
-	query: string,
-	opts: {
-		root?: string;
-		maxResults?: number;
-		showHidden?: boolean;
-		onlyDirs?: boolean;
-	} = {},
-): Promise<{
-	query: string;
-	matches: { name: string; isDir: boolean; path: string }[];
-	durationMs: number;
-	truncated: boolean;
-}> {
-	const res = (await transport.post("/api/fs/search", {
-		query,
-		...opts,
-	})) as any;
-	return res;
-}
-
 export interface SearchMatch {
 	name: string;
 	isDir: boolean;
@@ -301,6 +280,7 @@ export function searchFilesStream(
 		maxResults?: number;
 		showHidden?: boolean;
 		onlyDirs?: boolean;
+		skipDirs?: string[];
 	},
 	handlers: SearchStreamHandlers,
 ): () => void {
@@ -313,7 +293,7 @@ export function searchFilesStream(
 						requestId: crypto.randomUUID(),
 					},
 				];
-	const pending = new Set(requests.map((r) => r.requestId));
+	const pending = new Set<string>(requests.map((r) => r.requestId));
 	let totalDuration = 0;
 	let anyTruncated = false;
 	let cleaned = false;
@@ -327,6 +307,29 @@ export function searchFilesStream(
 		off?.();
 	};
 
+	// 请求本身失败（抛错/拒绝）时不会有终局事件可等，需要自己记终态；
+	// 但超时/中止不是本次搜索的终态：HTTP 请求与 SSE 终局帧是两条独立路径，
+	// 后端会一直跑到搜索结束才回 HTTP 响应，30s 超时拒绝时成功搜索仍在进行。
+	const isTimeoutOrAbort = (err: unknown): boolean => {
+		const name = (err as { name?: string } | null)?.name;
+		return name === "AbortError" || name === "TimeoutError";
+	};
+
+	// 所有 root 都终态（收到终局帧或请求失败）后才收尾：先退订，再通知。
+	const finishIfAllSettled = () => {
+		if (cleaned || pending.size > 0) return;
+		cleanup();
+		handlers.onDone({ durationMs: totalDuration, truncated: anyTruncated });
+	};
+
+	// 只把失败的那一路记终态，其余 root 继续等帧（多 root 部分失败不拖垮全局结果）
+	const onTransportFailure = (requestId: string, err: unknown) => {
+		if (cleaned || isTimeoutOrAbort(err)) return;
+		console.warn("[fs-client] 文件搜索请求失败，该 root 不再等待结果", err);
+		pending.delete(requestId);
+		finishIfAllSettled();
+	};
+
 	import("./events").then(({ onMessage }) => {
 		if (cleaned) return;
 		off = onMessage((e: any) => {
@@ -338,26 +341,31 @@ export function searchFilesStream(
 				pending.delete(e.requestId);
 				totalDuration += e.durationMs;
 				if (e.truncated) anyTruncated = true;
-				if (pending.size === 0) {
-					handlers.onDone({
-						durationMs: totalDuration,
-						truncated: anyTruncated,
-					});
-					cleanup();
-				}
+				finishIfAllSettled();
 			}
 		});
 	});
 
 	for (const r of requests) {
-		void transport.post("/api/fs/search", {
-			query,
-			root: r.root,
-			maxResults: opts.maxResults,
-			showHidden: opts.showHidden,
-			onlyDirs: opts.onlyDirs,
-			requestId: r.requestId,
-		});
+		// 已收尾（用户取消或全部终态）后不再发剩余 root 的请求
+		if (cleaned) break;
+		try {
+			void Promise.resolve(
+				transport.post("/api/fs/search", {
+					query,
+					root: r.root,
+					maxResults: opts.maxResults,
+					showHidden: opts.showHidden,
+					onlyDirs: opts.onlyDirs,
+					// 不传时请求体保持原样，避免给后端多一个 undefined 字段
+					...(opts.skipDirs ? { skipDirs: opts.skipDirs } : {}),
+					requestId: r.requestId,
+				}),
+			).catch((err) => onTransportFailure(r.requestId, err));
+		} catch (err) {
+			// 传输层同步抛错（伪传输/适配器错误）同样只记该 root 终态
+			onTransportFailure(r.requestId, err);
+		}
 	}
 
 	return () => {

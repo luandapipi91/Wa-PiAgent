@@ -26,7 +26,7 @@ describe("CommandPalette", () => {
     render(<CommandPalette open={true} onClose={() => {}} />);
 
     // 搜索框存在
-    expect(screen.getByPlaceholderText("搜索技能和命令...")).toBeTruthy();
+    expect(screen.getByPlaceholderText("搜索会话、文件、命令、技能")).toBeTruthy();
 
     // 技能分组存在
     expect(screen.getByText("技能")).toBeTruthy();
@@ -37,13 +37,13 @@ describe("CommandPalette", () => {
 
   test("open=false 时不渲染任何内容", () => {
     render(<CommandPalette open={false} onClose={() => {}} />);
-    expect(screen.queryByPlaceholderText("搜索技能和命令...")).toBeNull();
+    expect(screen.queryByPlaceholderText("搜索会话、文件、命令、技能")).toBeNull();
   });
 
   test("输入关键词过滤技能列表", async () => {
     render(<CommandPalette open={true} onClose={() => {}} />);
 
-    const input = screen.getByPlaceholderText("搜索技能和命令...");
+    const input = screen.getByPlaceholderText("搜索会话、文件、命令、技能");
     await act(async () => {
       fireEvent.change(input, { target: { value: "writing" } });
     });
@@ -58,7 +58,7 @@ describe("CommandPalette", () => {
   test("模糊搜索匹配技能描述", async () => {
     render(<CommandPalette open={true} onClose={() => {}} />);
 
-    const input = screen.getByPlaceholderText("搜索技能和命令...");
+    const input = screen.getByPlaceholderText("搜索会话、文件、命令、技能");
     await act(async () => {
       fireEvent.change(input, { target: { value: "感知" } });
     });
@@ -70,12 +70,13 @@ describe("CommandPalette", () => {
   test("无匹配时显示空状态提示", async () => {
     render(<CommandPalette open={true} onClose={() => {}} />);
 
-    const input = screen.getByPlaceholderText("搜索技能和命令...");
+    const input = screen.getByPlaceholderText("搜索会话、文件、命令、技能");
     await act(async () => {
       fireEvent.change(input, { target: { value: "zzz不存在" } });
     });
 
-    expect(screen.getByText("没有匹配的结果")).toBeTruthy();
+    // 有查询时的空态带上查询词（与未输入时的「没有匹配的结果」区分）
+    expect(screen.getByText("没有匹配「zzz不存在」的结果")).toBeTruthy();
   });
 
   test("按 Escape 键触发 onClose", () => {
@@ -91,7 +92,7 @@ describe("CommandPalette", () => {
     render(<CommandPalette open={true} onClose={() => {}} />);
 
     // 第一个技能默认高亮
-    const input = screen.getByPlaceholderText("搜索技能和命令...");
+    const input = screen.getByPlaceholderText("搜索会话、文件、命令、技能");
     fireEvent.keyDown(document, { key: "Enter" });
 
     // Enter 会执行选中项（检查是否调用了 action）
@@ -179,5 +180,15 @@ describe("CommandPalette", () => {
     expect(screen.getByText("命令")).toBeTruthy();
     expect(screen.getByText("系统设置")).toBeTruthy();
     expect(screen.getByText("智能体管理")).toBeTruthy();
+  });
+
+  test("allSkills 为 undefined 时仍能渲染（selector 不得每次返回新数组）", () => {
+    // kernel 回包缺字段等情况下 store 里可能是 undefined：selector 若写成
+    // `s.allSkills ?? []`，每次 getSnapshot 都返回新数组，useSyncExternalStore
+    // 会判定快照不稳定并无限重渲染（Maximum update depth exceeded）。
+    useSkillsStore.setState({ allSkills: undefined } as any);
+    render(<CommandPalette open={true} onClose={() => {}} />);
+
+    expect(screen.getByPlaceholderText("搜索会话、文件、命令、技能")).toBeTruthy();
   });
 });

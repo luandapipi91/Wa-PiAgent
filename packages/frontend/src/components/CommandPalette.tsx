@@ -1,24 +1,56 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SessionEntity, SkillInfo } from "@wa-pi/shared";
 import { selectAvailableSkillsForProject, skillKeyOf, useSkillsStore } from "../store/skills";
 import { useProjectsStore } from "../store/projects";
 import { useSettingsStore } from "../store/settings";
-import { useAgentsStore } from "../store/agents";
 import { useTranslation } from "../i18n/useTranslation";
+import { searchFilesStream, type SearchMatch } from "../fs-client";
+import {
+  PALETTE_FILE_CAP_ALL,
+  filterSessionsByTitle,
+  fileDirHint,
+  rankFileMatches,
+  visibleSessionsForSearch,
+} from "../util/paletteSearch";
+
+/** 面板模式：all 搜全部，files 只搜当前项目文件 */
+export type PaletteMode = "all" | "files";
+
+type PaletteGroup = "sessions" | "files" | "commands" | "skills";
 
 /** 调色板中的一项 */
 interface PaletteItem {
   id: string;
+  group: PaletteGroup;
   title: string;
   hint?: string;
-  group: string;
   keywords?: string[];
   run: () => void;
 }
 
 interface Props {
   open: boolean;
+  /** 默认 "all"。files：只搜文件、列出全部结果（≤100）、输入框右侧显示范围标签 */
+  mode?: PaletteMode;
+  /** 文件搜索根目录；undefined 或空串 → 不出文件组（files 模式显示无目录提示） */
+  fileRoot?: string;
+  /** files 模式显示的范围名（项目名） */
+  fileScopeName?: string;
   onClose: () => void;
 }
+
+/** 文件搜索防抖（毫秒） */
+const FILE_SEARCH_DEBOUNCE_MS = 250;
+/** 单次文件搜索最多取回的条数 */
+const FILE_SEARCH_LIMIT = 100;
+/** 文件搜索跳过的目录（体积大、噪声多） */
+const FILE_SEARCH_SKIP_DIRS = ["node_modules", ".git"];
+
+/**
+ * 稳定的空列表回退：zustand selector 里写 `?? []` 时，字段为 undefined 的每次
+ * getSnapshot 都会返回新数组，useSyncExternalStore 判定快照不稳定并无限重渲染。
+ */
+const EMPTY_SKILLS: SkillInfo[] = [];
 
 /** 模糊匹配：每个空格分隔的 token 必须在候选 haystack 中按顺序出现（大小写不敏感） */
 function fuzzyMatch(item: PaletteItem, query: string): boolean {
@@ -34,90 +66,240 @@ function fuzzyMatch(item: PaletteItem, query: string): boolean {
   return true;
 }
 
-export function CommandPalette({ open, onClose }: Props) {
+export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, onClose }: Props) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
-  const [activeIdx, setActiveIdx] = useState(0);
+  /** 高亮项按条目 id 跟踪：异步结果插入列表时高亮不会跳到别的行 */
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [fileMatches, setFileMatches] = useState<SearchMatch[]>([]);
+  const [fileSearching, setFileSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  /** 文件搜索序号：查询变化/面板关闭后到达的回调一律丢弃 */
+  const fileSeqRef = useRef(0);
+  const cancelSearchRef = useRef<(() => void) | null>(null);
+  const loadRequestedRef = useRef(false);
 
-  const skills = useSkillsStore(s => s.allSkills ?? []);
+  const trimmedQuery = query.trim();
+  const skills = useSkillsStore(s => s.allSkills ?? EMPTY_SKILLS);
   // 当前项目下实际可用的技能（排除他项目技能与同名被遮蔽者）
   const currentProjectId = useProjectsStore(s => s.currentProjectId);
   const availableSkills = useMemo(
     () => selectAvailableSkillsForProject(skills, currentProjectId),
     [skills, currentProjectId],
   );
-  const agents = useAgentsStore(s => s.list ?? []);
+  const sessions = useProjectsStore(s => s.sessions);
+  const projects = useProjectsStore(s => s.projects);
+
+  // files 模式下命令与技能不参与搜索
+  const allMode = mode === "all";
 
   // 构建命令项
-  const commandItems = useMemo<PaletteItem[]>(() => [
-    {
-      id: "cmd-settings",
-      group: t("commandPalette.groupCommands"),
-      title: t("composer.cmdSettings"),
-      hint: t("commandPalette.settingsFullHint"),
-      keywords: ["settings", "设置", "配置"],
-      run: () => { onClose(); useSettingsStore.getState().open(); },
-    },
-    {
-      id: "cmd-agents",
-      group: t("commandPalette.groupCommands"),
-      title: t("composer.cmdAgents"),
-      hint: t("composer.cmdAgentsDesc"),
-      keywords: ["agent", "智能体", "agents"],
-      run: () => { onClose(); window.dispatchEvent(new CustomEvent("wa-pi:open-gallery")); },
-    },
-  ], [onClose, t]);
+  const commandItems = useMemo<PaletteItem[]>(() => {
+    if (!allMode) return [];
+    return [
+      {
+        id: "cmd-settings",
+        group: "commands",
+        title: t("composer.cmdSettings"),
+        hint: t("commandPalette.settingsFullHint"),
+        keywords: ["settings", "设置", "配置"],
+        run: () => { onClose(); useSettingsStore.getState().open(); },
+      },
+      {
+        id: "cmd-agents",
+        group: "commands",
+        title: t("composer.cmdAgents"),
+        hint: t("composer.cmdAgentsDesc"),
+        keywords: ["agent", "智能体", "agents"],
+        run: () => { onClose(); window.dispatchEvent(new CustomEvent("wa-pi:open-gallery")); },
+      },
+    ];
+  }, [allMode, onClose, t]);
 
   // 构建技能项
-  const skillItems = useMemo<PaletteItem[]>(() =>
-    availableSkills.map(s => ({
+  const skillItems = useMemo<PaletteItem[]>(() => {
+    if (!allMode) return [];
+    return availableSkills.map(s => ({
       id: `skill-${skillKeyOf(s.source, s.name)}`,
-      group: t("commandPalette.groupSkills"),
+      group: "skills",
       title: s.name,
       hint: s.description,
       keywords: [s.name, s.description],
       run: () => { onClose(); /* 将技能名写入剪贴板，方便用户在输入框中用 $[技能名] 引用 */ },
-    })),
-  [availableSkills, onClose, t]);
+    }));
+  }, [allMode, availableSkills, onClose]);
 
-  // 合并所有项：命令在前，技能在后
-  const allItems = useMemo(() => [...commandItems, ...skillItems], [commandItems, skillItems]);
+  // 会话组：仅在 all 模式且已输入时出现
+  const sessionItems = useMemo<PaletteItem[]>(() => {
+    if (!allMode || !trimmedQuery) return [];
+    const projectNames = new Map(projects.map(p => [p.id, p.name]));
+    return filterSessionsByTitle(visibleSessionsForSearch(sessions), trimmedQuery).map(
+      (session: SessionEntity) => ({
+        id: `session:${session.id}`,
+        group: "sessions",
+        title: session.title,
+        hint: projectNames.get(session.projectId) ?? "",
+        run: () => {
+          onClose();
+          window.dispatchEvent(
+            new CustomEvent("wa-pi:open-session", { detail: { sessionId: session.id } }),
+          );
+        },
+      }),
+    );
+  }, [allMode, trimmedQuery, sessions, projects, onClose]);
 
-  // 根据查询过滤
-  const filtered = useMemo(() => {
-    if (!query.trim()) return allItems;
-    return allItems.filter(item => fuzzyMatch(item, query));
-  }, [query, allItems]);
+  // 文件组：all 模式截到 PALETTE_FILE_CAP_ALL，files 模式全量
+  // 目录也参与搜索：回车只让文件树定位到它（不当文件预览打开）
+  const fileItems = useMemo<PaletteItem[]>(() => {
+    const shown = allMode ? fileMatches.slice(0, PALETTE_FILE_CAP_ALL) : fileMatches;
+    return shown.map(match => {
+      const dirHint = fileDirHint(match.path, fileRoot ?? "");
+      return {
+        id: `file:${match.path}`,
+        group: "files",
+        title: match.name,
+        hint: match.isDir ? `${dirHint} · ${t("commandPalette.dirHint")}` : dirHint,
+        run: () => {
+          onClose();
+          window.dispatchEvent(
+            new CustomEvent("wa-pi:open-file", {
+              detail: { path: match.path, isDir: match.isDir },
+            }),
+          );
+        },
+      };
+    });
+  }, [allMode, fileMatches, fileRoot, onClose, t]);
 
-  // 分组
-  const grouped = useMemo(() => {
-    const map = new Map<string, PaletteItem[]>();
-    for (const item of filtered) {
-      const group = map.get(item.group) ?? [];
-      group.push(item);
-      map.set(item.group, group);
-    }
-    return [...map.entries()];
-  }, [filtered]);
+  const filteredCommands = useMemo(
+    () => (trimmedQuery ? commandItems.filter(item => fuzzyMatch(item, query)) : commandItems),
+    [commandItems, query, trimmedQuery],
+  );
+  const filteredSkills = useMemo(
+    () => (trimmedQuery ? skillItems.filter(item => fuzzyMatch(item, query)) : skillItems),
+    [skillItems, query, trimmedQuery],
+  );
 
-  // 扁平列表（用于键盘导航索引计算）
-  const flat = useMemo(() => filtered, [filtered]);
+  // 分组顺序固定：会话、文件、命令、技能
+  const groups = useMemo(() => {
+    const out: Array<{ key: PaletteGroup; items: PaletteItem[] }> = [];
+    if (sessionItems.length > 0) out.push({ key: "sessions", items: sessionItems });
+    // files 模式即使暂无结果也保留组标题（含「搜索中」与结果数）
+    const showFileGroup =
+      fileItems.length > 0 || (!allMode && Boolean(fileRoot) && trimmedQuery.length > 0);
+    if (showFileGroup) out.push({ key: "files", items: fileItems });
+    if (filteredCommands.length > 0) out.push({ key: "commands", items: filteredCommands });
+    if (filteredSkills.length > 0) out.push({ key: "skills", items: filteredSkills });
+    return out;
+  }, [sessionItems, fileItems, allMode, fileRoot, trimmedQuery, filteredCommands, filteredSkills]);
 
-  // 查询变化时重置高亮
+  // 扁平条目列表（键盘导航与回车执行都基于它）
+  const flat = useMemo(() => groups.flatMap(group => group.items), [groups]);
+  /** 文件组标题里已经在转圈时不再在空态区重复一行「搜索中…」 */
+  const filesGroupShown = useMemo(() => groups.some(group => group.key === "files"), [groups]);
+
+  // 文件搜索：防抖 + 序号守卫；查询变化或面板关闭后到达的回调一律丢弃
   useEffect(() => {
-    setActiveIdx(0);
+    fileSeqRef.current += 1;
+    const seq = fileSeqRef.current;
+    cancelSearchRef.current?.();
+    cancelSearchRef.current = null;
+
+    if (!open || !trimmedQuery || !fileRoot) {
+      setFileMatches([]);
+      setFileSearching(false);
+      return;
+    }
+
+    // 新一轮查询开始：清掉上一轮的结果，避免旧 query 的命中残留到新 query 下
+    setFileMatches([]);
+    setFileSearching(true);
+    const timer = setTimeout(() => {
+      if (fileSeqRef.current !== seq) return;
+      cancelSearchRef.current = searchFilesStream(
+        trimmedQuery,
+        {
+          roots: [fileRoot],
+          maxResults: FILE_SEARCH_LIMIT,
+          showHidden: true,
+          skipDirs: FILE_SEARCH_SKIP_DIRS,
+        },
+        {
+          onProgress: matches => {
+            if (fileSeqRef.current !== seq) return;
+            // 进度批次与终局结果可能重叠，按 path 去重累积
+            setFileMatches(prev => {
+              const seen = new Set(prev.map(m => m.path));
+              return [...prev, ...matches.filter(m => !seen.has(m.path))];
+            });
+          },
+          onDone: () => {
+            if (fileSeqRef.current !== seq) return;
+            setFileSearching(false);
+            setFileMatches(prev => rankFileMatches(prev, trimmedQuery, fileRoot));
+          },
+        },
+      );
+    }, FILE_SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      clearTimeout(timer);
+      // 推进序号，晚到的回调看到过期序号直接丢弃
+      fileSeqRef.current += 1;
+      cancelSearchRef.current?.();
+      cancelSearchRef.current = null;
+    };
+  }, [open, trimmedQuery, fileRoot]);
+
+  // 查询变化时把高亮交回列表顶部（与旧版按序号重置的行为一致）
+  useEffect(() => {
+    setActiveId(null);
   }, [query]);
+
+  // 高亮兜底：条目变化后若 activeId 不在列表里，落到第一条
+  useEffect(() => {
+    if (flat.length === 0) {
+      if (activeId !== null) setActiveId(null);
+      return;
+    }
+    if (!activeId || !flat.some(item => item.id === activeId)) setActiveId(flat[0].id);
+  }, [flat, activeId]);
+
+  // 面板打开：sessions 为空且未在加载时拉一次列表
+  useEffect(() => {
+    if (!open) {
+      loadRequestedRef.current = false;
+      return;
+    }
+    if (loadRequestedRef.current) return;
+    loadRequestedRef.current = true;
+    const state = useProjectsStore.getState();
+    if (state.sessions.length === 0) void state.load();
+  }, [open]);
 
   // 自动聚焦
   useEffect(() => {
     if (open) {
       setQuery("");
-      setActiveIdx(0);
+      setActiveId(null);
       // 延迟聚焦确保 DOM 就绪
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
+
+  /** 在扁平列表里按 id 移动高亮；step=±1，循环 */
+  const moveActive = useCallback(
+    (step: 1 | -1) => {
+      if (flat.length === 0) return;
+      setActiveId(current => {
+        const idx = current ? flat.findIndex(item => item.id === current) : -1;
+        if (idx < 0) return step > 0 ? flat[0].id : flat[flat.length - 1].id;
+        return flat[(idx + step + flat.length) % flat.length].id;
+      });
+    },
+    [flat],
+  );
 
   // 键盘事件
   useEffect(() => {
@@ -130,29 +312,39 @@ export function CommandPalette({ open, onClose }: Props) {
       }
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setActiveIdx(i => (flat.length === 0 ? 0 : (i + 1) % flat.length));
+        moveActive(1);
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        setActiveIdx(i => (flat.length === 0 ? 0 : i <= 0 ? flat.length - 1 : i - 1));
+        moveActive(-1);
         return;
       }
       if (e.key === "Enter") {
         e.preventDefault();
-        const item = flat[activeIdx];
-        if (item) {
-          item.run();
-          onClose();
-        }
+        const item = flat.find(entry => entry.id === activeId);
+        if (item) item.run();
         return;
       }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, flat, activeIdx, onClose]);
+  }, [open, flat, activeId, moveActive, onClose]);
 
   if (!open) return null;
+
+  const groupLabel = (key: PaletteGroup): string => {
+    if (key === "sessions") return t("commandPalette.groupSessions");
+    if (key === "files") {
+      return allMode
+        ? t("commandPalette.groupFiles")
+        : t("commandPalette.fileResults", { count: fileMatches.length });
+    }
+    if (key === "commands") return t("commandPalette.groupCommands");
+    return t("commandPalette.groupSkills");
+  };
+
+  const fileMoreCount = fileMatches.length - PALETTE_FILE_CAP_ALL;
 
   return (
     <div
@@ -178,10 +370,19 @@ export function CommandPalette({ open, onClose }: Props) {
             className="flex-1 bg-transparent text-sm text-primary outline-none placeholder:text-tertiary"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder={t("commandPalette.searchPlaceholder")}
+            placeholder={
+              allMode
+                ? t("commandPalette.searchPlaceholder")
+                : t("commandPalette.searchPlaceholderFiles")
+            }
             spellCheck={false}
             autoComplete="off"
           />
+          {!allMode && fileScopeName && (
+            <span className="text-[calc(10px*var(--font-scale))] text-tertiary shrink-0">
+              {t("commandPalette.scopeLabel", { name: fileScopeName })}
+            </span>
+          )}
           <kbd className="text-[calc(10px*var(--font-scale))] px-1.5 py-0.5 rounded border border-hairline text-tertiary">
             esc
           </kbd>
@@ -189,53 +390,88 @@ export function CommandPalette({ open, onClose }: Props) {
 
         {/* 列表 */}
         <div className="flex-1 overflow-y-auto py-2 min-h-0">
-          {flat.length === 0 ? (
-            <div className="px-4 py-8 text-center text-sm text-tertiary">{t("commandPalette.emptyResult")}</div>
-          ) : (
-            grouped.map(([groupName, items]) => {
-              let running = 0;
-              return (
-                <div key={groupName} className="mb-1">
-                  <div className="px-4 py-1.5 text-[calc(11px*var(--font-scale))] font-semibold text-tertiary tracking-wide uppercase">
-                    {groupName}
-                  </div>
-                  {items.map(item => {
-                    const idx = running;
-                    running++;
-                    // 在全局 flat 数组中找到该项的索引
-                    const globalIdx = flat.indexOf(item);
-                    const isActive = globalIdx === activeIdx;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isActive ? "true" : "false"}
-                        className={`w-full text-left px-4 py-2 flex items-center gap-3 transition-colors ${
-                          isActive ? "bg-surface-hover" : "hover:bg-surface-hover/50"
-                        }`}
-                        onMouseEnter={() => setActiveIdx(globalIdx)}
-                        onClick={() => {
-                          item.run();
-                        }}
-                      >
-                        <span className="flex-1 min-w-0">
-                          <span className="text-sm text-primary font-medium block truncate">{item.title}</span>
-                          {item.hint && (
-                            <span className="text-[calc(11px*var(--font-scale))] text-tertiary block truncate mt-0.5">{item.hint}</span>
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
+          {groups.map(({ key, items }) => (
+            <div key={key} className="mb-1">
+              <div className="px-4 py-1.5 text-[calc(11px*var(--font-scale))] font-semibold text-tertiary tracking-wide uppercase flex items-center gap-2">
+                <span>{groupLabel(key)}</span>
+                {key === "files" && fileSearching && (
+                  <span className="flex items-center gap-1 normal-case font-normal">
+                    <svg
+                      className="animate-spin"
+                      width="10"
+                      height="10"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="3"
+                    >
+                      <path d="M21 12a9 9 0 1 1-6.2-8.6" />
+                    </svg>
+                    {t("commandPalette.fileSearching")}
+                  </span>
+                )}
+              </div>
+              {items.map(item => {
+                const isActive = item.id === activeId;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive ? "true" : "false"}
+                    className={`w-full text-left px-4 py-2 flex items-center gap-3 transition-colors ${
+                      isActive ? "bg-surface-hover" : "hover:bg-surface-hover/50"
+                    }`}
+                    onMouseEnter={() => setActiveId(item.id)}
+                    onClick={() => {
+                      item.run();
+                    }}
+                  >
+                    <span className="flex-1 min-w-0">
+                      <span className="text-sm text-primary font-medium block truncate">{item.title}</span>
+                      {item.hint && (
+                        <span className="text-[calc(11px*var(--font-scale))] text-tertiary block truncate mt-0.5">{item.hint}</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+              {key === "files" && allMode && fileMoreCount > 0 && (
+                <div className="px-4 py-1 text-[calc(11px*var(--font-scale))] text-tertiary">
+                  {t("commandPalette.fileMore", { count: fileMoreCount })}
                 </div>
-              );
-            })
-          )}
+              )}
+            </div>
+          ))}
+
+          {/* 空态：搜索进行中只说「搜索中…」，避免误报「没有匹配」 */}
+          {flat.length === 0 &&
+            (fileSearching && !filesGroupShown ? (
+              <div className="px-4 py-8 text-center text-sm text-tertiary">
+                {t("commandPalette.fileSearching")}
+              </div>
+            ) : allMode ? (
+              <div className="px-4 py-8 text-center text-sm text-tertiary">
+                {trimmedQuery
+                  ? t("commandPalette.emptyWithQuery", { query: trimmedQuery })
+                  : t("commandPalette.emptyResult")}
+              </div>
+            ) : !fileRoot ? (
+              <div className="px-4 py-8 text-center text-sm text-tertiary">
+                {t("commandPalette.noFileRoot")}
+              </div>
+            ) : (
+              !trimmedQuery && (
+                <div className="px-4 py-8 text-center text-sm text-tertiary">
+                  {t("commandPalette.typeToSearchFiles")}
+                </div>
+              )
+            ))}
         </div>
 
         {/* 底部快捷键提示 */}
         <div className="flex items-center gap-3 px-4 py-2 border-t border-hairline text-[calc(10px*var(--font-scale))] text-tertiary">
+          {allMode && !trimmedQuery && <span>{t("commandPalette.typeToSearch")}</span>}
           <span><kbd className="px-1 rounded border border-hairline">↑↓</kbd> {t("commandPalette.hintNavigate")}</span>
           <span><kbd className="px-1 rounded border border-hairline">↩</kbd> {t("commandPalette.hintRun")}</span>
           <span><kbd className="px-1 rounded border border-hairline">esc</kbd> {t("common.close")}</span>

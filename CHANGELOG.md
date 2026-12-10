@@ -1,7 +1,13 @@
 ## 2026-12-10
 - chore(deps,feat): pi 全家桶 1.8.0 → 1.9.0（三包齐步）——致命错误表同步 pi-ai 1.9.0（Google AI Ultra 额度用尽/套餐不含模型，与 429 同现时不再误判临时错误）；模型预设过滤仅支持账号登录的供应商（google-ai-ultra / openai-codex，判定取自 pi 的鉴权声明，目录与元数据仍全量）；MCP stdio 探测改独占进程组并在结束时整组清理（镜像 pi-mcp 1.9.0，服务器自行退出后包装器子进程不再残留；Windows 现状不变，待真机验收）；接受 codemode 新默认（可调工具清单挪到系统提示 codemode 段、默认不内联声明，模型经 api() 查签名；真实会话行为待人工确认）
 - fix(desktop): 主窗口白屏可自愈 + 崩溃现场可查——根因：2026-12-10 11:19 渲染进程 native 崩溃（desktop.log `render-process-gone {"reason":"crashed","exitCode":11}`；系统 .ips `EXC_BAD_ACCESS/SIGSEGV at 0x8`，崩溃线程 CrRendererMain，cr2=8/rax=0/rsi=0x20000000000=V8 cage，41 帧含 14 帧同地址递归；Electron Framework 已 strip 无法符号化），而主进程 render-process-gone 只记一行日志、不 reload 不提示 → 窗口永久空白只能退出重开，且前端 JS 侧零线索。修法：①自愈抽 util/renderer-recovery.cjs（decideRendererRecovery：60s 内首次 crashed/oom/killed 自动 loadURL 回主界面，同窗口再次崩溃改 loadFile src/assets/render-crashed.html 提示页——带 target 跳回/退出应用、中英双语、mainUrl 为空时禁用重载防死循环；launch-failed/integrity-failure 直接进提示页）；②补现场：crashReporter.start 在 whenReady 前启动（uploadToServer:false，本地 crashpad minidump 供离线符号化），主窗口 console-message 把渲染进程 error/warning 转发进 desktop.log（util/renderer-log.cjs 的 createRateGate 限流 30 条/秒、丢弃数补记，info/debug 不收；覆盖未捕获异常与未处理 Promise 拒绝）。验证：util 单测 11 例 + main.cjs 接线结构测试 8 例（变异验证：删掉 recoverRendererCrash 调用即红）+ 真实 Electron E2E 3 例（forcefullyCrashRenderer 真触发：基线 / 首次崩溃自动回主界面且正文非空 / 同窗口再崩出提示页且 target 正确，日志两条分支均有断言）；desktop 全量 521 pass（1 既有 fail：port.cjs.test 固定端口 59775 被本机 agent-browser 占用，与本改动无关）、desktop+frontend typecheck 干净
-
+- fix(frontend): 面板文件结果里的目录回车只在文件树定位、不再当文件打开预览；文件搜索进行中显示「搜索中…」而不是「没有匹配」；files 模式未输入时给一行引导
+- chore(frontend): 删除已失效的非流式 searchFiles 封装（搜索路由改为事件通道送达后其响应体恒为 {ok:true}，全仓无调用方）；fs 搜索路由 responseTypes 收窄为 ["error"]
+- feat(frontend): ⌘K 面板支持按标题搜会话、按文件名搜当前项目文件；侧栏「智能体」行与文件面板标题栏各加一个放大镜入口（文件面板入口为只搜文件模式，列出全部结果并标注范围）；文件回车与文件树双击一致并在文件树中定位
+- feat(kernel): fs:search 新增可选 skipDirs，面板传 node_modules/.git；不传时行为与现状一致，现有 4 个调用方不受影响
+- fix(kernel): /api/fs/search 的终局帧改经 SSE 广播（responseTypes: []）——此前终局结果只进 HTTP 响应体，而前端只监听事件通道，成功搜索的完成回调在生产里永不触发（转圈不停、结果不排序），现有文件选择器同样受影响
+- fix(frontend): searchFilesStream 按 root 记终态——请求失败只结束该 root、其余继续收结果；请求超时不误收尾（结果走事件通道）
+- fix(frontend): 命令面板技能/智能体列表的 store selector 改用稳定空数组回退——字段缺失时每次快照都返回新数组，触发 Maximum update depth exceeded 无限重渲染
 
 ## 2026-12-09
 - chore(release): 0.12.6 发版（只改尾号；mac zip 208929150 / win exe 188228776）——随包收入提问卡片作答草稿保留修复（2e6fb8c8，草稿抽成 AskDrafts 由 AskDock 按 toolCallId 持有）；发布说明按实际改动写（修复 1）

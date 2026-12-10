@@ -3,12 +3,13 @@
 // WaPi 的 listDir 返回 DirEntry{name,isDir}（无 path），前端按父目录拼接绝对路径。
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { TFunction } from "i18next";
-import { Virtuoso } from "react-virtuoso";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { listDir, revealFile, openFileWithDefaultApp } from "../fs-client";
 import { copyToClipboard } from "../util/clipboard";
 import { openInFileManagerLabel } from "../util/platform";
 import { useToastStore } from "../store/toast";
 import { useUiPrefsStore } from "../store/ui-prefs";
+import { useExplorerRevealStore } from "../store/explorer-reveal";
 import { useTranslation } from "../i18n/useTranslation";
 import { Icon } from "./ui/Icon";
 import { ShareResultModal } from "./ui/ShareButton";
@@ -28,6 +29,12 @@ function joinPath(parent: string, name: string): string {
 	return parent.endsWith("/") || parent === ""
 		? parent + name
 		: parent + "/" + name;
+}
+
+/** 路径比较口径：统一正斜杠并去掉末尾分隔符（Windows 反斜杠路径也能比较） */
+function normalizePath(p: string): string {
+	const n = p.replace(/\\/g, "/");
+	return n.length > 1 ? n.replace(/\/+$/, "") : n;
 }
 
 /** 右键菜单：多选（sel.length > 1）时只显示「分享所选」，单选时显示原菜单 + 「分享」 */
@@ -188,6 +195,7 @@ const ExplorerRow = memo(
 				className="ep-node"
 				data-kind={node.entry.isDir ? "dir" : "file"}
 				data-selected={selected ? "true" : "false"}
+				data-path={node.entry.path}
 				style={{ paddingLeft: 8 + node.depth * 16 }}
 				onPointerDown={(e) => onPointerDown(e, node)}
 				onClick={(e) => onClick(node, e)}
@@ -284,6 +292,21 @@ export function ExplorerPanel({
 	// Shift 连选锚点：最近一次单选/Ctrl 点击的节点 path
 	const lastSelectedRef = useRef<string | null>(null);
 	const addToast = useToastStore((s) => s.add);
+	// 外部定位请求（store）：非空时展开祖先目录并选中目标行
+	const reveal = useExplorerRevealStore((s) => s.reveal);
+	const treeRef = useRef<HTMLDivElement>(null);
+	const virtuosoRef = useRef<VirtuosoHandle>(null);
+	// 待滚动的目标行：DOM 提交后由下方 effect 滚到视口中央
+	const pendingRevealRef = useRef<string | null>(null);
+	// 是否已向 Virtuoso 发过 scrollToIndex（避免同一次定位反复调用）
+	const revealScrollTriedRef = useRef(false);
+	// 滚动后的复查定时器（Virtuoso 换窗口只重渲染自己，不会触发本组件重跑 effect）
+	const revealRecheckRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	// 挂载标记：定位流程跨 await，卸载后不再写 state
+	const aliveRef = useRef(true);
+	// latest 工作区：定位流程跨 await，用它判断「工作区是否已切换」
+	const workspaceDirRef = useRef(workspaceDir);
+	workspaceDirRef.current = workspaceDir;
 
 	// 加载单层目录：WaPi 的 listDir 返回 DirEntry{name,isDir}，前端补 path
 	// showHidden=true：显示 .git/.env 等点开头隐藏文件/目录（kernel 默认过滤 dotfile）
@@ -448,6 +471,133 @@ export function ExplorerPanel({
 		[loadDir],
 	);
 
+	// 卸载后定位流程不再写 state（store 清理照旧）
+	useEffect(() => {
+		aliveRef.current = true;
+		return () => {
+			aliveRef.current = false;
+			if (revealRecheckRef.current !== null) clearTimeout(revealRecheckRef.current);
+		};
+	}, []);
+
+	// 外部定位（如命令面板回车打开文件）：逐级展开祖先目录、选中目标行并滚到视口中央。
+	// 展开集与选中集是组件内部状态，这里复用 loadDir/rebuildExpanded，让祖先目录的
+	// 子项按「用户点开目录」的同一路径加载。
+	// 流程跨 await，每步都要自证仍是当前请求（nonce 未变、工作区未切、仍挂载），
+	// 否则旧任务不得写 state，也不得清掉后发请求。
+	useEffect(() => {
+		if (!reveal) return;
+		const nonce = reveal.nonce;
+		const myWorkspaceDir = workspaceDir;
+		// 未设置工作区：无法比较前缀（空串会把任意绝对路径当成在工作区内）
+		if (!myWorkspaceDir) {
+			useExplorerRevealStore.getState().clear();
+			return;
+		}
+		const target = normalizePath(reveal.path);
+		const root = normalizePath(myWorkspaceDir);
+		const inWorkspace =
+			root === "/"
+				? target.startsWith("/")
+				: target === root || target.startsWith(root + "/");
+		// 不在当前工作区内：忽略请求
+		if (!inWorkspace) {
+			useExplorerRevealStore.getState().clear();
+			return;
+		}
+		const isCurrent = () =>
+			aliveRef.current &&
+			workspaceDirRef.current === myWorkspaceDir &&
+			useExplorerRevealStore.getState().reveal?.nonce === nonce;
+
+		const names = target.slice(root.length).split("/").filter(Boolean);
+		void (async () => {
+			try {
+				if (names.length === 0) return; // 定位到工作区根本身：没有可选中的行
+				// 祖先目录自根下一级逐级拼接（joinPath 沿用组件内路径口径）
+				const ancestors: string[] = [];
+				for (const name of names.slice(0, -1)) {
+					ancestors.push(
+						joinPath(ancestors[ancestors.length - 1] ?? myWorkspaceDir, name),
+					);
+				}
+				// 目标行 path 按组件口径重建，保证与 flatList 里的 path 完全一致
+				const targetPath = joinPath(
+					ancestors[ancestors.length - 1] ?? myWorkspaceDir,
+					names[names.length - 1]!,
+				);
+				for (const dir of ancestors) expandedRef.current.add(dir);
+
+				const entries = await loadDir(myWorkspaceDir);
+				if (!isCurrent()) return;
+				const rootNodes: FlatNode[] = entries.map((e) => ({
+					key: e.path,
+					entry: e,
+					depth: 0,
+					expanded: expandedRef.current.has(e.path),
+					hasChildren: e.isDir
+						? expandedRef.current.has(e.path)
+							? true
+							: null
+						: null,
+				}));
+				const fullTree = await rebuildExpanded(rootNodes);
+				if (!isCurrent()) return;
+				setFlatList(fullTree);
+				setSelectedPaths(new Set([targetPath]));
+				lastSelectedRef.current = targetPath;
+				pendingRevealRef.current = targetPath;
+				revealScrollTriedRef.current = false;
+			} finally {
+				// 只消费仍属于自己的请求，避免清新后发请求
+				if (isCurrent()) useExplorerRevealStore.getState().clear();
+			}
+		})();
+	}, [reveal, workspaceDir, loadDir, rebuildExpanded]);
+
+	// 在已渲染的行里按 path 找目标行（虚拟列表只有窗口内的行在 DOM 里）
+	const findRenderedRow = (path: string): HTMLElement | null => {
+		const rows = treeRef.current?.querySelectorAll<HTMLElement>(
+			'.ep-node[data-selected="true"]',
+		);
+		for (const row of rows ?? []) if (row.dataset.path === path) return row;
+		return null;
+	};
+
+	// 无依赖：每次提交后处理待滚动行。目标行已渲染则直接滚；还在视口外
+	// （虚拟列表只渲染窗口内的行）则让 Virtuoso 按扁平下标滚过去，
+	// 再延迟复查一次：窗口换过来后把该行滚到视口中央。
+	useEffect(() => {
+		const path = pendingRevealRef.current;
+		if (!path) return;
+		const row = findRenderedRow(path);
+		if (row) {
+			pendingRevealRef.current = null;
+			revealScrollTriedRef.current = false;
+			row.scrollIntoView?.({ block: "center" });
+			return;
+		}
+		if (revealScrollTriedRef.current) return; // 本次定位已请求过滚动
+		const index = flatListRef.current.findIndex((n) => n.entry.path === path);
+		if (index === -1) {
+			// 目标不在树里（列表还没走到它）：不再惦记
+			pendingRevealRef.current = null;
+			return;
+		}
+		revealScrollTriedRef.current = true;
+		virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+		revealRecheckRef.current = setTimeout(() => {
+			revealRecheckRef.current = null;
+			const pending = pendingRevealRef.current;
+			if (!pending) return;
+			const target = findRenderedRow(pending);
+			if (!target) return; // 仍未渲染（极端窗口尺寸）：仅保留选中态
+			pendingRevealRef.current = null;
+			revealScrollTriedRef.current = false;
+			target.scrollIntoView?.({ block: "center" });
+		}, 0);
+	});
+
 	const handleClick = useCallback(
 		(node: FlatNode, e: React.MouseEvent) => {
 			// Ctrl/Cmd+点击：toggle 进出选中集（目录不展开，避免与多选冲突）
@@ -611,9 +761,10 @@ export function ExplorerPanel({
 	}
 
 	return (
-		<div className="ep-tree" data-testid="explorer-panel">
+		<div className="ep-tree" data-testid="explorer-panel" ref={treeRef}>
 			{/* 虚拟滚动：行高固定 24px（.ep-node），只渲染视口内行，大目录不再全量挂载 DOM */}
 			<Virtuoso
+				ref={virtuosoRef}
 				data={flatList}
 				fixedItemHeight={24}
 				itemContent={(_, node) => (

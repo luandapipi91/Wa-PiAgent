@@ -31,3 +31,20 @@ test("点击折叠栏调用 onMore，且不再渲染 top-3 列表", () => {
   fireEvent.click(screen.getByTestId("agent-collapsed"));
   expect(onMore).toHaveBeenCalledTimes(1);
 });
+
+test("放大镜按钮：渲染并派发 wa-pi:open-palette（mode=all）", () => {
+  useAgentsStore.setState({ list: [] } as any);
+  const seen: any[] = [];
+  const onPalette = (e: Event) => seen.push((e as CustomEvent).detail);
+  window.addEventListener("wa-pi:open-palette", onPalette);
+  try {
+    render(<AgentListSection onMore={() => {}} />);
+    // 折叠栏入口保持不变（现有测试与用户习惯都依赖它）
+    expect(screen.getByTestId("agent-collapsed")).toBeTruthy();
+    expect(screen.getByText("智能体")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("agent-search"));
+    expect(seen).toEqual([{ mode: "all" }]);
+  } finally {
+    window.removeEventListener("wa-pi:open-palette", onPalette);
+  }
+});

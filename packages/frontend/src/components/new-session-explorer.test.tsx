@@ -114,3 +114,18 @@ test("默认工作区项目：隐藏文件浏览按钮（workdir 是内部会话
 	expect(screen.queryByTestId("btn-new-session-explorer")).toBeNull();
 	expect(screen.queryByTestId("new-session-explorer-aside")).toBeNull();
 });
+
+test("文件面板标题栏有放大镜，点击派发 wa-pi:open-palette（mode=files）", () => {
+	// 面板展开后才渲染标题栏（beforeEach 默认收起）
+	useNewSessionExplorerStore.setState({ open: true });
+	const seen: any[] = [];
+	const onPalette = (e: Event) => seen.push((e as CustomEvent).detail);
+	window.addEventListener("wa-pi:open-palette", onPalette);
+	try {
+		render(<NewSessionPane />);
+		fireEvent.click(screen.getByTestId("explorer-search"));
+		expect(seen).toEqual([{ mode: "files" }]);
+	} finally {
+		window.removeEventListener("wa-pi:open-palette", onPalette);
+	}
+});
