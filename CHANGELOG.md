@@ -1,3 +1,9 @@
+## 2026-12-10
+- feat(frontend): ⌘K 面板支持按标题搜会话、按文件名搜当前项目文件；侧栏「智能体」行与文件面板标题栏各加一个放大镜入口（文件面板入口为只搜文件模式，列出全部结果并标注范围）；文件回车与文件树双击一致并在文件树中定位
+- feat(kernel): fs:search 新增可选 skipDirs，面板传 node_modules/.git；不传时行为与现状一致，现有 4 个调用方不受影响
+- fix(kernel): /api/fs/search 的终局帧改经 SSE 广播（responseTypes: []）——此前终局结果只进 HTTP 响应体，而前端只监听事件通道，成功搜索的完成回调在生产里永不触发（转圈不停、结果不排序），现有文件选择器同样受影响
+- fix(frontend): searchFilesStream 按 root 记终态——请求失败只结束该 root、其余继续收结果；请求超时不误收尾（结果走事件通道）
+
 ## 2026-12-09
 - chore(release): 0.12.6 发版（只改尾号；mac zip 208929150 / win exe 188228776）——随包收入提问卡片作答草稿保留修复（2e6fb8c8，草稿抽成 AskDrafts 由 AskDock 按 toolCallId 持有）；发布说明按实际改动写（修复 1）
 - fix(desktop): 启动时复核内置 MCP 已装版本——依赖清单指纹一致即跳过 install、不读已装实际版本，标记写完后 node_modules 顶层包被删/被换版本的半装会静默拿旧依赖跑；修法：verifyInstall 的逐包校验抽成 collectInstallMismatches，跳过前复核一遍，不符走既有重装+校验链；先红后绿，runtime-deps 新增 6 例（collect 三态 / 版本对跳过 / 版本错、包缺、package.json 损坏重装），desktop 全量 503 pass / 0 fail、typecheck 干净；平台二进制（optionalDependencies）缺失不在本次范围
