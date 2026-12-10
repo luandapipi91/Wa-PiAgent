@@ -141,6 +141,16 @@ type VirtuosoRow =
 	| { kind: "message"; key: string; row: RenderedRow; index: number }
 	| { kind: "streaming"; key: string; streaming: SessionMessage };
 
+/** 按 JSONL 条目 id 找到消息行的下标；流式占位行不参与，找不到返回 -1。 */
+export function findRowIndex(rows: VirtuosoRow[], entryId: string): number {
+	return rows.findIndex(
+		(vr) =>
+			vr.kind === "message" &&
+			(vr.row.main.message as { entryId?: string } | undefined)?.entryId ===
+				entryId,
+	);
+}
+
 export function MessageList({ sessionId, readOnly = false }: Props) {
 	const { t } = useTranslation();
 	const messages = useSessionStore(
@@ -149,6 +159,10 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	const streaming = useSessionStore(
 		(s) => s.streamingBySession[sessionId] ?? null,
 	);
+	/** 面板正文命中后的跳转目标（消息就绪后定位并高亮，然后清空） */
+	const jumpTarget = useSessionStore((s) => s.jumpTarget);
+	/** 正在高亮闪烁的消息条目 id（1.5 秒后清除） */
+	const [flashEntryId, setFlashEntryId] = useState<string | null>(null);
 	// 本会话是否有正在运行的子代理（delegate/fleet）。返回布尔：running 期间稳定 true，
 	// 不随 progress 内容更新（output/tools 每帧变）重渲染，只有开始/结束转换才触发重渲染。
 	// 用于驱动「子代理回复期间自动滚动」——子代理流式内容走 progressByToolCall，不走
@@ -564,6 +578,47 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 		return out;
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [displayRows, streaming, mergeStreamingIntoLast]);
+
+	// 面板正文命中：消息就绪后定位到目标行并高亮；找不到（被压缩/别的分支）只打开会话
+	useEffect(() => {
+		if (!jumpTarget || jumpTarget.sessionId !== sessionId) return;
+		if (messages.length === 0) return; // 等历史加载（5 秒兜底见下一个 effect）
+		const index = findRowIndex(listRows, jumpTarget.entryId);
+		if (index >= 0) {
+			virtuosoRef.current?.scrollToIndex({
+				index,
+				align: "center",
+				behavior: "auto",
+			});
+			setFlashEntryId(jumpTarget.entryId);
+		}
+		useSessionStore.getState().clearJump();
+	}, [jumpTarget, sessionId, messages.length, listRows]);
+
+	// 跳转目标一直等不到消息（加载失败/会话为空）：5 秒后放弃，只保留「打开会话」
+	useEffect(() => {
+		if (!jumpTarget || jumpTarget.sessionId !== sessionId) return;
+		if (messages.length > 0) return;
+		const target = jumpTarget;
+		const timer = setTimeout(() => {
+			const cur = useSessionStore.getState().jumpTarget;
+			if (
+				cur &&
+				cur.sessionId === target.sessionId &&
+				cur.entryId === target.entryId
+			) {
+				useSessionStore.getState().clearJump();
+			}
+		}, 5000);
+		return () => clearTimeout(timer);
+	}, [jumpTarget, sessionId, messages.length]);
+
+	// 高亮闪烁：1.5 秒后自动消退
+	useEffect(() => {
+		if (!flashEntryId) return;
+		const timer = setTimeout(() => setFlashEntryId(null), 1500);
+		return () => clearTimeout(timer);
+	}, [flashEntryId]);
 
 	useEffect(() => {
 		// 空列表（无消息）没有内容可等：直接视为渲染完成（rangeChanged 不会触发）
@@ -1016,8 +1071,14 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 					const isMergedStreamingRow =
 						mergeStreamingIntoLast && i === displayRows.length - 1;
 					const showResend = !isMergedStreamingRow && i === resendUserIdx;
+					const entryId = (
+						row.main.message as { entryId?: string } | undefined
+					)?.entryId;
 					return (
-						<div className="px-4 pb-4">
+						<div
+							className={`px-4 pb-4${entryId && flashEntryId === entryId ? " jump-flash" : ""}`}
+							data-entry-id={entryId}
+						>
 							<MessageRow
 								row={row}
 								sessionId={sessionId}

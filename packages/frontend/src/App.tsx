@@ -559,7 +559,9 @@ export function App() {
 	};
 
 	// 打开会话（侧栏点会话 / 命令面板选中会话共用）：切到会话视图并恢复该会话的预览
-	const openSession = (id: string) => {
+	const openSession = (id: string, entryId?: string) => {
+		// 面板正文命中：先登记跳转目标，MessageList 在消息就绪后定位并高亮
+		if (entryId) useSessionStore.getState().requestJump(id, entryId);
 		useBrowserStore.getState().activateSession(id);
 		const st = useProjectsStore.getState();
 		if (st.sessions.some((x) => x.id === id)) {
@@ -598,7 +600,10 @@ export function App() {
 				const sessionId = (e as CustomEvent).detail?.sessionId as
 					| string
 					| undefined;
-				if (sessionId) openSession(sessionId);
+				const entryId = (e as CustomEvent).detail?.entryId as
+					| string
+					| undefined;
+				if (sessionId) openSession(sessionId, entryId);
 			},
 			// 面板选中文件：与文件树双击同一入口（openFileOrPreview）；
 			// 目录不当文件打开（预览窗会报「二进制文件不支持预览」），只让文件树定位；

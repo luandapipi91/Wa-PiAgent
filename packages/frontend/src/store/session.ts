@@ -337,6 +337,10 @@ interface SessionState {
 		messages: SessionMessage[],
 		stats?: SessionStatsPayload | null,
 	) => void;
+	/** 面板正文命中后请求跳转到指定会话的指定消息（entryId = JSONL 条目 id） */
+	jumpTarget: { sessionId: string; entryId: string } | null;
+	requestJump: (sessionId: string, entryId: string) => void;
+	clearJump: () => void;
 }
 
 /** kernel session:stats 响应（pi get_session_stats 或本地降级后的统一结构）。 */
@@ -492,6 +496,11 @@ export const useSessionStore = create<SessionState>((set) => {
 		filePreview: null,
 		mediaPreview: null,
 		transcript: null,
+		jumpTarget: null,
+
+		requestJump: (sessionId, entryId) =>
+			set({ jumpTarget: { sessionId, entryId } }),
+		clearJump: () => set({ jumpTarget: null }),
 
 		seedTokenTotal: (sessionId, messages, stats) => {
 			// lastUsage（供「本轮」胶囊）取可见消息中最后一条真实 usage
