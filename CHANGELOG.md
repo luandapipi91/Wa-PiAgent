@@ -1,5 +1,5 @@
 ## 2026-12-10
-- chore(release): 0.12.7 发版（只改尾号）——随包收入 macOS 双架构打包（arm64 原生包 + 官网按芯片选包）与委派卡片缺字段崩溃修复；发布说明按实际改动写（新增 1 / 修复 1）
+- chore(release): 0.12.7 发版（只改尾号；mac x64 dmg 208899655 / zip 209735072、arm64 dmg 200381761 / zip 200958215、win exe 188241536）——随包收入 macOS 双架构打包（arm64 原生包 + 官网按芯片选包）与委派卡片缺字段崩溃修复；发布说明按实际改动写（新增 1 / 修复 1）
 - feat(frontend): ⌘K 面板的技能项改为把 $[技能名] 插入聊天输入框（有光标插在光标处，没光标追加末尾），复用 insert-mention 的既有插入语义；发送时展开为 /skill:名称
 - fix(frontend): styles.css 的 BOM 被挤到 @tailwind base 之前导致 postcss「Unknown word」、dev server 与打包失败——把 BOM 移回文件首字节（vite build 验证通过）
 - feat(kernel): 会话正文搜索索引——独立 session-search.db 只存用户/助手正文（单条 2 万字截断），按偏移从会话记录增量同步、启动后空闲回填、硬删清理；新接口 POST /api/sessions/search 返回片段；历史消息附条目 id
