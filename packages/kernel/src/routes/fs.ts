@@ -113,10 +113,12 @@ export const registerFsRoutes: RouteRegistrar = (r, callApi, ctx) => {
 		return Response.json({ type: "fs:roots", roots: ["/"] });
 	});
 
-	// 搜索：进度帧经 callApi 自动转 SSE 总线（带 requestId），最终结果为响应体
+	// 搜索：进度帧与终局帧都走 SSE 总线（带 requestId）。
+	// 前端 searchFilesStream 只监听事件通道、不读响应体，终局帧留在响应体里会导致
+	// 完成回调永不触发；responseTypes: [] 让 callApi 把所有 reply 广播（先例见 routes/agents.ts）
 	r.add("POST", "/api/fs/search", async (req) => {
 		const b = await readJsonBody(req);
-		return callApi({ type: "fs:search", ...b });
+		return callApi({ type: "fs:search", ...b }, { responseTypes: [] });
 	});
 
 	r.add("POST", "/api/fs/search/cancel", async (req) => {
