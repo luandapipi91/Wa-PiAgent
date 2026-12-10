@@ -6,6 +6,12 @@ import { E2E_WA_PI_DIR } from "../playwright.config";
 
 test.describe.serial("设置页供应商管理", () => {
 
+  // 防无 provider 首启 onboarding 向导遮挡点击（与 about-no-kernel-version.spec 同款）：
+  // global-setup 不 seed providers，隔离数据目录下单独跑本文件时必须有 provider。
+  test.beforeAll(async () => {
+    await ensureProvider();
+  });
+
   test("打开设置页", async ({ page }) => {
     // headless 默认 navigator=en-US，显式锁定中文界面（「模型管理」等文案断言依赖）
     await setUiPrefs(page, "zh");
@@ -176,5 +182,27 @@ test.describe.serial("设置页供应商管理", () => {
       // 共享 kernel：用完立即清掉覆盖层，避免污染其他 spec
       await rm(storePath, { force: true });
     }
+  });
+
+  test("预设搜索：仅支持账号登录的供应商（Google AI Ultra / OpenAI Codex）不再出现", async ({ page }) => {
+    await setUiPrefs(page, "zh");
+    await page.goto("/");
+    await createProject("e2e-presets-oauth", "/tmp/e2e-presets-oauth");
+
+    await page.goto("/");
+    await page.getByTestId("settings-btn").click();
+    await page.getByRole("button", { name: "模型管理" }).click();
+    await page.getByTestId("add-provider-btn").click();
+
+    await page.getByTestId("preset-search").focus();
+    await expect(page.getByTestId("preset-option").first()).toBeVisible({ timeout: 10000 });
+    // "google" 同时匹配 Google 与 Google AI Ultra plan 的名字：前者在、Ultra 不在
+    await page.getByTestId("preset-search").fill("google");
+    await expect(page.locator('[data-testid="preset-option"][data-key="google"]')).toBeVisible();
+    await expect(page.locator('[data-testid="preset-option"][data-key="google-ai-ultra"]')).toHaveCount(0);
+    // "openai" 同时匹配 OpenAI 与 OpenAI Codex：前者在、Codex 不在
+    await page.getByTestId("preset-search").fill("openai");
+    await expect(page.locator('[data-testid="preset-option"][data-key="openai"]')).toBeVisible();
+    await expect(page.locator('[data-testid="preset-option"][data-key="openai-codex"]')).toHaveCount(0);
   });
 });

@@ -153,6 +153,36 @@ function providerDisplayName(providerKey: string): string {
 }
 
 /**
+ * 是否「仅支持账号登录（OAuth）、不收 API Key」的 provider。
+ *
+ * 预设流程只收集 API Key，选了这类供应商必然用不了（pi 1.9.0 实测 44 家里只有
+ * google-ai-ultra 与 openai-codex 两家）。判定与显示名提取同一套路——读模块文本不执行：
+ * `auth` 里出现 `oauth:` 且没有 `apiKey:`。两种都支持的（anthropic / github-copilot 等）不算。
+ * 模块缺失或读失败 → false：判不了的隐藏比多显示一个更糟。
+ * 只供 model:presets 过滤；目录数据、远程刷新、元数据补全保持全量。
+ */
+const oauthOnlyCache = new Map<string, boolean>();
+export function isOAuthOnlyProvider(providerKey: string): boolean {
+  const cached = oauthOnlyCache.get(providerKey);
+  if (cached !== undefined) return cached;
+  let result = false;
+  try {
+    const file = join(
+      piAiPackageDir(),
+      "dist",
+      "providers",
+      `${providerKey}.js`,
+    );
+    const text = readFileSync(file, "utf8");
+    result = /\boauth:\s/.test(text) && !/\bapiKey:\s/.test(text);
+  } catch {
+    /* 文件不存在/读失败：判不了的不过滤 */
+  }
+  oauthOnlyCache.set(providerKey, result);
+  return result;
+}
+
+/**
  * 合并用的键：`provider \0 type \0 id`。
  *
  * 为什么带 provider：pi 的去重范围是**单个 provider 内**（`withRemoteCatalog` 对每个
