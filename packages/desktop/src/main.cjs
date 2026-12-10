@@ -11,6 +11,7 @@ const {
 	dialog,
 	shell,
 	screen,
+	crashReporter,
 } = require("electron");
 const path = require("node:path");
 const os = require("node:os");
@@ -21,6 +22,10 @@ const { gpuSwitchesFor } = require("./util/gpu-switches.cjs");
 const { summarizeGpuStatus } = require("./util/gpu-status.cjs");
 const { wireModKeyRelay } = require("./modkey-relay.cjs");
 const { createStartupTimeline } = require("./util/startup-timeline.cjs");
+const {
+	decideRendererRecovery,
+} = require("./util/renderer-recovery.cjs");
+const { createRateGate } = require("./util/renderer-log.cjs");
 
 // 启动时间线：定位「进程启动 → 主窗口首帧」各阶段耗时。
 // 以前这段（尤其是「内核就绪 → 首帧」）没有任何埋点，两个平台报的「启动页空白/
@@ -49,6 +54,52 @@ const { switchPortAndRelaunch } = require("./util/port-switch.cjs");
 const WA_PI_DIR =
 	process.env.WA_PI_DIR || path.join(os.homedir(), ".pi", "agent");
 const log = createLogger(path.join(WA_PI_DIR, "logs", "desktop.log"));
+
+// ── 崩溃现场采集（2026-12-10 主窗口白屏事故后补）──────────────────────────────
+// 事故复盘：渲染进程 native 崩溃（SIGSEGV / EXC_BAD_ACCESS at 0x8），主进程日志只有
+// `render-process-gone` 一行，系统 .ips 里 Electron Framework 已 strip、符号不可用，
+// 前端 JS 侧一行线索都没有，只能停在「知道崩了、不知道为什么」。
+// 这里做两件事补现场：
+// ① crashpad 本地收集 minidump（uploadToServer:false 不上传、compress:false 便于离线读取），
+//    路径在 app.getPath("crashDumps")，可用 Electron 官方 symbols 符号化；
+// ② 把渲染进程的 console.error / console.warn（含未捕获异常与未处理 Promise 拒绝，
+//    Chromium 会把它们都打到 console）转发进 desktop.log，崩溃前最后几行因此可读。
+// 启动失败一律不影响主流程（crashReporter 在部分环境不可用）。
+try {
+	crashReporter.start({
+		productName: "WA PI Agent",
+		companyName: "wa-pi",
+		uploadToServer: false,
+		compress: false,
+	});
+} catch (e) {
+	log.error("[crash] crashReporter 启动失败（跳过）", e);
+}
+
+// 渲染进程 console 转发：只收 error/warning（info/debug 量大且无诊断价值，会打穿 10MB 轮转）。
+// 限流闸门见 util/renderer-log.cjs（每秒 30 条，超出丢弃并在下一条补记丢弃数）。
+const rendererLogGate = createRateGate({ maxPerSec: 30 });
+function relayRendererConsole(detail) {
+	try {
+		const level = detail?.level;
+		if (level !== "error" && level !== "warning") return;
+		const ticket = rendererLogGate.take();
+		if (ticket.flushedDropped > 0) {
+			log.info(`[renderer] （上一秒限流丢弃 ${ticket.flushedDropped} 条）`);
+		}
+		if (!ticket.allowed) return;
+		// sourceId 形如 http://127.0.0.1:9778/assets/index-xxx.js —— 去掉本机来源前缀留文件名
+		const source = String(detail?.sourceId || "")
+			.replace(/^https?:\/\/127\.0\.0\.1:\d+/, "")
+			.replace(/^https?:\/\/localhost:\d+/, "");
+		const where = source ? ` @${source}:${Number(detail?.lineNumber) || 0}` : "";
+		const text = String(detail?.message || "").slice(0, 4000);
+		if (level === "error") log.error(`[renderer] ERROR ${text}${where}`);
+		else log.info(`[renderer] WARN ${text}${where}`);
+	} catch {
+		// 日志通道自身不能影响渲染进程
+	}
+}
 
 // 语言来源：桌面主进程不经过 react-i18next（desktop 无它），且启动进度窗早于前端挂载，
 // 不能依赖前端传语言。用 Electron app.getLocale() 定模块级 LOCALE，内联最简 zh/en 文案字典 + t()。
@@ -586,6 +637,62 @@ function activateApp() {
 	}
 }
 
+// ── 渲染进程崩溃自愈（2026-12-10 白屏事故后补）────────────────────────────
+// 渲染进程（Chromium renderer）崩掉后，BrowserWindow 仍在、但页面整体消失 = 持久白屏，
+// 而用户没有任何自助恢复入口（之前只记一行日志，必须退出重开）。
+// 策略：60s 内首次崩溃自动重载（多数 native 崩溃重载即可恢复）；
+// 同时段内再次崩溃 = 重载救不回来（很可能反复命中同一现场），改加载本地崩溃提示页，
+// 页面上给「重新加载 / 退出应用」两个出口，避免无限崩溃循环。
+// launch-failed / integrity-failure 重载注定失败，直接进提示页。
+const RENDER_CRASH_RELOAD_WINDOW_MS = 60_000;
+const RENDER_CRASH_MAX_AUTO_RELOADS = 1;
+const RENDER_CRASH_PAGE = path.join(__dirname, "assets", "render-crashed.html");
+// 主界面地址（崩溃提示页「重新加载」跳回用）；loadURL 前赋值，随端口切换刷新
+let mainUrl = "";
+let renderCrashAt = [];
+
+function recoverRendererCrash(details) {
+	if (isQuitting) return;
+	if (!mainWindow || mainWindow.isDestroyed()) return;
+	const reason = String(details?.reason || "");
+	// 判定见 util/renderer-recovery.cjs：可控 reason + 窗口内首次 → 自动重载；否则提示页
+	const verdict = decideRendererRecovery({
+		reason,
+		crashTimes: renderCrashAt,
+		windowMs: RENDER_CRASH_RELOAD_WINDOW_MS,
+		maxAutoReloads: RENDER_CRASH_MAX_AUTO_RELOADS,
+	});
+	renderCrashAt = verdict.crashTimes;
+	if (verdict.action === "reload") {
+		log.info(
+			`[startup] 渲染进程崩溃首次，自动重载界面（reason=${reason}）`,
+		);
+		// 崩溃回调里立刻 loadURL 偶发无效（旧进程尚未回收完），让出一拍
+		setTimeout(() => {
+			if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+			try {
+				if (mainUrl) mainWindow.webContents.loadURL(mainUrl);
+				else mainWindow.webContents.reload();
+			} catch (e) {
+				log.error("[startup] 崩溃后自动重载失败", e);
+			}
+		}, 200);
+		return;
+	}
+	log.error(
+		`[startup] 渲染进程 ${RENDER_CRASH_RELOAD_WINDOW_MS / 1000}s 内崩溃第 ${verdict.count} 次（reason=${reason}），改为展示崩溃提示页`,
+	);
+	mainWindow.webContents
+		.loadFile(RENDER_CRASH_PAGE, {
+			query: {
+				target: mainUrl,
+				reason,
+				code: String(details?.exitCode ?? ""),
+			},
+		})
+		.catch((e) => log.error("[startup] 崩溃提示页加载失败", e));
+}
+
 // GPU 硬件加速开关：必须在 app.whenReady 之前 appendSwitch 才生效。
 //
 // 2026-09-18 修正（原实现无条件加四个开关，在两个平台都把界面拖垮）：
@@ -607,6 +714,16 @@ app.whenReady().then(async () => {
 	startup.mark("ready");
 	// ready 后重算界面语言（ready 前 getLocale 返回空串，见顶部 LOCALE 注释）
 	LOCALE = app.getLocale().startsWith("zh") ? "zh" : "en";
+	// 崩溃现场：把 minidump 落盘位置与上一次崩溃报告记进日志——下次再崩按路径去取
+	// crashpad 文件（不能只靠「启动失败才记」，否则永远无法确认现场采集到底有没有生效）
+	try {
+		const lastCrash = crashReporter.getLastCrashReport();
+		log.info(
+			`[crash] crashpad 就绪 dumps=${app.getPath("crashDumps")} last=${lastCrash ? JSON.stringify(lastCrash) : "none"}`,
+		);
+	} catch (e) {
+		log.error("[crash] 读取 crashpad 状态失败（跳过）", e);
+	}
 	// 「跟随系统」主题：同步系统主题到 themeSource（Windows 区分系统/应用主题），
 	// 并监听系统主题变化（nativeTheme updated）持续同步。
 	syncThemeSource();
@@ -1598,16 +1715,26 @@ document.getElementById('quit').onclick = () => window.waPiApp.quit();
 		mainWindow.webContents.on("unresponsive", () =>
 			log.error("[startup] 主窗口渲染进程无响应（界面卡死）"),
 		);
-		mainWindow.webContents.on("render-process-gone", (_e, d) =>
-			log.error(`[startup] 主窗口渲染进程退出: ${JSON.stringify(d)}`),
+		// 渲染进程 console（含未捕获异常 / 未处理 Promise 拒绝）转发进日志：
+		// 崩溃前最后几行错误只有 renderer 自己知道，以前完全拿不到
+		mainWindow.webContents.on("console-message", (detail) =>
+			relayRendererConsole(detail),
 		);
+		// 崩溃后自愈（重载 / 崩溃提示页），否则窗口永久白屏直到用户退出重开
+		mainWindow.webContents.on("render-process-gone", (_e, d) => {
+			log.error(
+				`[startup] 主窗口渲染进程退出: ${JSON.stringify(d)} url=${mainUrl || "(未加载)"}`,
+			);
+			recoverRendererCrash(d);
+		});
 		mainWindow.webContents.on(
 			"did-fail-load",
 			(_e, code, desc, url) =>
 				log.error(`[startup] 主窗口页面加载失败 code=${code} ${desc} ${url}`),
 		);
 		startup.mark("loadURL");
-		mainWindow.loadURL(`http://127.0.0.1:${actualPort}`);
+		mainUrl = `http://127.0.0.1:${actualPort}`;
+		mainWindow.loadURL(mainUrl);
 	} catch (e) {
 		clearInterval(trickle);
 		log.error("kernel 启动失败", e);
