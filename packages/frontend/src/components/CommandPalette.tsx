@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentConfig, SessionEntity, SkillInfo } from "@wa-pi/shared";
+import type { SessionEntity, SkillInfo } from "@wa-pi/shared";
 import { selectAvailableSkillsForProject, skillKeyOf, useSkillsStore } from "../store/skills";
 import { useProjectsStore } from "../store/projects";
 import { useSettingsStore } from "../store/settings";
-import { useAgentsStore } from "../store/agents";
 import { useTranslation } from "../i18n/useTranslation";
 import { searchFilesStream, type SearchMatch } from "../fs-client";
 import {
@@ -52,7 +51,6 @@ const FILE_SEARCH_SKIP_DIRS = ["node_modules", ".git"];
  * getSnapshot 都会返回新数组，useSyncExternalStore 判定快照不稳定并无限重渲染。
  */
 const EMPTY_SKILLS: SkillInfo[] = [];
-const EMPTY_AGENTS: AgentConfig[] = [];
 
 /** 模糊匹配：每个空格分隔的 token 必须在候选 haystack 中按顺序出现（大小写不敏感） */
 function fuzzyMatch(item: PaletteItem, query: string): boolean {
@@ -89,7 +87,6 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
     () => selectAvailableSkillsForProject(skills, currentProjectId),
     [skills, currentProjectId],
   );
-  const agents = useAgentsStore(s => s.list ?? EMPTY_AGENTS);
   const sessions = useProjectsStore(s => s.sessions);
   const projects = useProjectsStore(s => s.projects);
 
@@ -153,21 +150,27 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
   }, [allMode, trimmedQuery, sessions, projects, onClose]);
 
   // 文件组：all 模式截到 PALETTE_FILE_CAP_ALL，files 模式全量
+  // 目录也参与搜索：回车只让文件树定位到它（不当文件预览打开）
   const fileItems = useMemo<PaletteItem[]>(() => {
     const shown = allMode ? fileMatches.slice(0, PALETTE_FILE_CAP_ALL) : fileMatches;
-    return shown.map(match => ({
-      id: `file:${match.path}`,
-      group: "files",
-      title: match.name,
-      hint: fileDirHint(match.path, fileRoot ?? ""),
-      run: () => {
-        onClose();
-        window.dispatchEvent(
-          new CustomEvent("wa-pi:open-file", { detail: { path: match.path } }),
-        );
-      },
-    }));
-  }, [allMode, fileMatches, fileRoot, onClose]);
+    return shown.map(match => {
+      const dirHint = fileDirHint(match.path, fileRoot ?? "");
+      return {
+        id: `file:${match.path}`,
+        group: "files",
+        title: match.name,
+        hint: match.isDir ? `${dirHint} · ${t("commandPalette.dirHint")}` : dirHint,
+        run: () => {
+          onClose();
+          window.dispatchEvent(
+            new CustomEvent("wa-pi:open-file", {
+              detail: { path: match.path, isDir: match.isDir },
+            }),
+          );
+        },
+      };
+    });
+  }, [allMode, fileMatches, fileRoot, onClose, t]);
 
   const filteredCommands = useMemo(
     () => (trimmedQuery ? commandItems.filter(item => fuzzyMatch(item, query)) : commandItems),
@@ -193,6 +196,8 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
 
   // 扁平条目列表（键盘导航与回车执行都基于它）
   const flat = useMemo(() => groups.flatMap(group => group.items), [groups]);
+  /** 文件组标题里已经在转圈时不再在空态区重复一行「搜索中…」 */
+  const filesGroupShown = useMemo(() => groups.some(group => group.key === "files"), [groups]);
 
   // 文件搜索：防抖 + 序号守卫；查询变化或面板关闭后到达的回调一律丢弃
   useEffect(() => {
@@ -439,17 +444,26 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
             </div>
           ))}
 
+          {/* 空态：搜索进行中只说「搜索中…」，避免误报「没有匹配」 */}
           {flat.length === 0 &&
-            (allMode ? (
+            (fileSearching && !filesGroupShown ? (
+              <div className="px-4 py-8 text-center text-sm text-tertiary">
+                {t("commandPalette.fileSearching")}
+              </div>
+            ) : allMode ? (
               <div className="px-4 py-8 text-center text-sm text-tertiary">
                 {trimmedQuery
                   ? t("commandPalette.emptyWithQuery", { query: trimmedQuery })
                   : t("commandPalette.emptyResult")}
               </div>
+            ) : !fileRoot ? (
+              <div className="px-4 py-8 text-center text-sm text-tertiary">
+                {t("commandPalette.noFileRoot")}
+              </div>
             ) : (
-              !fileRoot && (
+              !trimmedQuery && (
                 <div className="px-4 py-8 text-center text-sm text-tertiary">
-                  {t("commandPalette.noFileRoot")}
+                  {t("commandPalette.typeToSearchFiles")}
                 </div>
               )
             ))}

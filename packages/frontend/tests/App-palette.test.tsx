@@ -204,6 +204,39 @@ test("wa-pi:open-file：打开文件预览，文件面板打开时定位文件�
 	}
 });
 
+test("wa-pi:open-file：detail.isDir 为 true 时只在文件树定位，不打开文件预览", async () => {
+	setupSessionView();
+	useExplorerStore.setState({ open: true });
+	await renderApp();
+
+	const revealPaths: string[] = [];
+	const realReveal = useExplorerRevealStore.getState().revealPath;
+	await act(async () => {
+		useExplorerRevealStore.setState({
+			revealPath: (p: string) => {
+				revealPaths.push(p);
+				realReveal(p);
+			},
+		});
+	});
+	try {
+		await act(async () => {
+			window.dispatchEvent(
+				new CustomEvent("wa-pi:open-file", {
+					detail: { path: "/p1/src", isDir: true },
+				}),
+			);
+		});
+		await flush();
+
+		// 目录当成文件预览会弹「二进制文件不支持预览」：这里只定位
+		expect(useSessionStore.getState().filePreview).toBeNull();
+		expect(revealPaths).toEqual(["/p1/src"]);
+	} finally {
+		useExplorerRevealStore.setState({ revealPath: realReveal });
+	}
+});
+
 test("wa-pi:open-file：文件面板收起时不留下定位请求", async () => {
 	setupSessionView();
 	useExplorerStore.setState({ open: false });

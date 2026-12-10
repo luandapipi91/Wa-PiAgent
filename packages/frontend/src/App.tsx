@@ -601,15 +601,19 @@ export function App() {
 				if (sessionId) openSession(sessionId);
 			},
 			// 面板选中文件：与文件树双击同一入口（openFileOrPreview）；
+			// 目录不当文件打开（预览窗会报「二进制文件不支持预览」），只让文件树定位；
 			// 只在对应文件面板打开时定位，否则收起状态下会留下滞留请求，
 			// 很久之后打开面板会突然展开到旧文件。
 			"wa-pi:open-file": (e) => {
 				const path = (e as CustomEvent).detail?.path as string | undefined;
 				if (!path) return;
-				openFileOrPreview(
-					path,
-					useProjectsStore.getState().currentSessionId ?? "",
-				);
+				const isDir = (e as CustomEvent).detail?.isDir === true;
+				if (!isDir) {
+					openFileOrPreview(
+						path,
+						useProjectsStore.getState().currentSessionId ?? "",
+					);
+				}
 				const panelOpen =
 					view === "session"
 						? useExplorerStore.getState().open

@@ -153,6 +153,68 @@ test("面板按约定参数调用文件搜索", async () => {
 	});
 });
 
+test("目录结果回车派发 open-file，detail 带 isDir: true，hint 末尾标注「目录」", async () => {
+	renderPalette({ mode: "files", fileRoot: "/p", fileScopeName: "Wa-Pi" });
+
+	fireEvent.change(screen.getByPlaceholderText("搜索项目文件"), { target: { value: "src" } });
+	await waitFor(() => expect(searchCalls).toHaveLength(1));
+	act(() => searchCalls[0].handlers.onProgress([{ name: "src", path: "/p/src", isDir: true }]));
+
+	// 目录行的 hint 末尾标注类型，避免用户以为会打开文件
+	await waitFor(() => expect(screen.getByText("（项目根目录） · 目录")).toBeTruthy());
+
+	const details: any[] = [];
+	const onOpenFile = (e: Event) => details.push((e as CustomEvent).detail);
+	window.addEventListener("wa-pi:open-file", onOpenFile);
+	try {
+		fireEvent.keyDown(document, { key: "Enter" });
+	} finally {
+		window.removeEventListener("wa-pi:open-file", onOpenFile);
+	}
+	expect(details).toEqual([{ path: "/p/src", isDir: true }]);
+});
+
+test("文件结果回车派发的 detail 标记 isDir: false", async () => {
+	renderPalette({ mode: "files", fileRoot: "/p" });
+
+	fireEvent.change(screen.getByPlaceholderText("搜索项目文件"), { target: { value: "a" } });
+	await waitFor(() => expect(searchCalls).toHaveLength(1));
+	act(() => searchCalls[0].handlers.onProgress([{ name: "a.ts", path: "/p/a.ts", isDir: false }]));
+
+	await waitFor(() => expect(screen.getByText("a.ts")).toBeTruthy());
+	const details: any[] = [];
+	const onOpenFile = (e: Event) => details.push((e as CustomEvent).detail);
+	window.addEventListener("wa-pi:open-file", onOpenFile);
+	try {
+		fireEvent.keyDown(document, { key: "Enter" });
+	} finally {
+		window.removeEventListener("wa-pi:open-file", onOpenFile);
+	}
+	expect(details).toEqual([{ path: "/p/a.ts", isDir: false }]);
+});
+
+test("all 模式文件搜索进行中显示「搜索中…」而不是「没有匹配」", async () => {
+	renderPalette({ fileRoot: "/p" });
+
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), { target: { value: "zzzzz" } });
+	await waitFor(() => expect(searchCalls).toHaveLength(1));
+
+	expect(screen.getByText("搜索中…")).toBeTruthy();
+	expect(screen.queryByText(/没有匹配/)).toBeNull();
+
+	// 终局回调后落回常规空态
+	act(() => searchCalls[0].handlers.onDone({ durationMs: 1, truncated: false }));
+
+	await waitFor(() => expect(screen.getByText("没有匹配「zzzzz」的结果")).toBeTruthy());
+	expect(screen.queryByText("搜索中…")).toBeNull();
+});
+
+test("files 模式未输入时给出一行引导文案", () => {
+	renderPalette({ mode: "files", fileRoot: "/p", fileScopeName: "Wa-Pi" });
+
+	expect(screen.getByText("输入文件名，搜索当前项目的文件")).toBeTruthy();
+});
+
 test("异步结果到达不改变当前高亮（高亮跟随条目 id，不跟随序号）", async () => {
 	renderPalette({ fileRoot: "/p" });
 
