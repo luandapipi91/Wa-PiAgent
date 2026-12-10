@@ -913,6 +913,8 @@ const en = {
 		groupFiles: "Files",
 		settingsFullHint: "Manage models, skills, plugins, memory, MCP connectors",
 		searchPlaceholder: "Search sessions, files, commands, skills",
+		contentHit: "Content",
+		indexing: "Indexing…",
 		searchPlaceholderFiles: "Search project files",
 		fileResults: "Files · {{count}} results",
 		fileMore: "{{count}} more — keep typing to narrow down",

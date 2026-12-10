@@ -27,6 +27,20 @@ mock.module("../src/fs-client", () => ({
 	},
 }));
 
+interface ContentCall {
+	query: string;
+	resolve: (v: any) => void;
+	reject: (e: any) => void;
+}
+const contentCalls: ContentCall[] = [];
+
+mock.module("../src/session-search-client", () => ({
+	searchSessionContent: (q: string) =>
+		new Promise((resolve, reject) => {
+			contentCalls.push({ query: q, resolve, reject });
+		}),
+}));
+
 import { CommandPalette } from "../src/components/CommandPalette";
 import { useProjectsStore } from "../src/store/projects";
 import { useSkillsStore } from "../src/store/skills";
@@ -60,6 +74,7 @@ function renderPalette(props: Record<string, unknown> = {}) {
 
 beforeEach(() => {
 	searchCalls.length = 0;
+	contentCalls.length = 0;
 	useProjectsStore.setState({
 		sessions: [
 			makeSession({ id: "s1", title: "讨论 mcp 接入", lastActivity: 100 }),
@@ -308,4 +323,147 @@ test("打开时 sessions 为空会触发一次 load()", () => {
 	} finally {
 		useProjectsStore.setState({ load: originalLoad });
 	}
+});
+
+// ===== 会话正文命中（任务 6）=====
+
+test("正文命中：标题行之后出现带片段的会话行，关键字高亮", async () => {
+	renderPalette();
+
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), {
+		target: { value: "打包" },
+	});
+	await waitFor(() => expect(contentCalls).toHaveLength(1), { timeout: 3000 });
+
+	act(() =>
+		contentCalls[0].resolve({
+			ready: true,
+			results: [
+				{ sessionId: "s2", entryId: "b1", snippet: "…帮我打包发版…", ts: 1 },
+			],
+		}),
+	);
+
+	await waitFor(() => expect(screen.getByText("正文")).toBeTruthy());
+	const mark = document.querySelector("mark");
+	expect(mark?.textContent).toBe("打包");
+	// 片段文本（mark 前后）来自正文
+	expect(mark?.parentElement?.textContent).toContain("帮我打包发版");
+});
+
+test("标题与正文都命中的会话只显示一行，且带片段", async () => {
+	renderPalette();
+
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), {
+		target: { value: "mcp" },
+	});
+	await waitFor(() => expect(contentCalls).toHaveLength(1), { timeout: 3000 });
+
+	act(() =>
+		contentCalls[0].resolve({
+			ready: true,
+			results: [
+				{ sessionId: "s1", entryId: "e9", snippet: "…讨论 mcp 接入…", ts: 1 },
+			],
+		}),
+	);
+
+	await waitFor(() => expect(screen.getByText("正文")).toBeTruthy());
+	expect(screen.getAllByText("讨论 mcp 接入")).toHaveLength(1);
+});
+
+test("索引未就绪时会话组标题显示「整理中…」", async () => {
+	renderPalette();
+
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), {
+		target: { value: "打包" },
+	});
+	await waitFor(() => expect(contentCalls).toHaveLength(1), { timeout: 3000 });
+
+	act(() => contentCalls[0].resolve({ ready: false, results: [] }));
+
+	await waitFor(() => expect(screen.getByText("整理中…")).toBeTruthy());
+});
+
+test("正文结果到达不改变当前高亮", async () => {
+	renderPalette();
+
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), {
+		target: { value: "mcp" },
+	});
+	const titleRow = await screen.findByRole("option", { name: /讨论 mcp 接入/ });
+	await waitFor(() =>
+		expect(titleRow.getAttribute("aria-selected")).toBe("true"),
+	);
+
+	await waitFor(() => expect(contentCalls).toHaveLength(1), { timeout: 3000 });
+	act(() =>
+		contentCalls[0].resolve({
+			ready: true,
+			results: [
+				{ sessionId: "s1", entryId: "e9", snippet: "…mcp…", ts: 1 },
+				{ sessionId: "s2", entryId: "b1", snippet: "…mcp…", ts: 2 },
+			],
+		}),
+	);
+
+	await waitFor(() =>
+		expect(screen.getAllByRole("option").length).toBeGreaterThan(1),
+	);
+	expect(
+		screen.getByRole("option", { name: /讨论 mcp 接入/ }).getAttribute("aria-selected"),
+	).toBe("true");
+});
+
+test("清空查询后晚到的正文结果不显示", async () => {
+	renderPalette();
+
+	const input = screen.getByPlaceholderText(PLACEHOLDER_ALL);
+	fireEvent.change(input, { target: { value: "打包" } });
+	await waitFor(() => expect(contentCalls).toHaveLength(1), { timeout: 3000 });
+
+	fireEvent.change(input, { target: { value: "" } });
+	act(() =>
+		contentCalls[0].resolve({
+			ready: true,
+			results: [
+				{ sessionId: "s2", entryId: "b1", snippet: "…打包…", ts: 1 },
+			],
+		}),
+	);
+
+	expect(screen.queryByText("正文")).toBeNull();
+	expect(document.querySelector("mark")).toBeNull();
+});
+
+test("回车正文命中行派发 wa-pi:open-session 并带 entryId", async () => {
+	renderPalette();
+
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), {
+		target: { value: "打包" },
+	});
+	await waitFor(() => expect(contentCalls).toHaveLength(1), { timeout: 3000 });
+
+	act(() =>
+		contentCalls[0].resolve({
+			ready: true,
+			results: [
+				{ sessionId: "s2", entryId: "b1", snippet: "…帮我打包发版…", ts: 1 },
+			],
+		}),
+	);
+	await waitFor(() => expect(screen.getByText("正文")).toBeTruthy());
+	// 等高亮落到正文命中行（默认第一条），再按回车
+	const contentRow = screen.getByRole("option", { name: /别的会话/ });
+	await waitFor(() => expect(contentRow.getAttribute("aria-selected")).toBe("true"));
+
+	const details: any[] = [];
+	const onOpen = (e: Event) => details.push((e as CustomEvent).detail);
+	window.addEventListener("wa-pi:open-session", onOpen);
+	try {
+		fireEvent.keyDown(document, { key: "Enter" });
+	} finally {
+		window.removeEventListener("wa-pi:open-session", onOpen);
+	}
+	expect(details).toEqual([{ sessionId: "s2", entryId: "b1" }]);
 });
