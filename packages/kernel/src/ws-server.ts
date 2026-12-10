@@ -392,6 +392,7 @@ export async function searchFiles(
 	onlyDirs: boolean = false,
 	onMatch?: (m: DirEntry) => void,
 	shouldStop?: () => boolean,
+	skipDirs?: string[],
 ): Promise<{ matches: DirEntry[]; truncated: boolean }> {
 	const lowerQuery = query.toLowerCase();
 	const matches: DirEntry[] = [];
@@ -415,6 +416,8 @@ export async function searchFiles(
 		for (const entry of entries) {
 			if (matches.length >= maxResults) break;
 			if (!showHidden && entry.name.startsWith(".")) continue;
+			// 被跳过的目录：既不下钻也不作为结果返回
+			if (skipDirs && skipDirs.includes(entry.name)) continue;
 
 			const fullPath = join(dir, entry.name);
 			const isDir = entry.isDirectory();
@@ -2606,6 +2609,7 @@ export class WSServer {
 				const maxResults = event.maxResults ?? 100;
 				const showHidden = event.showHidden ?? false;
 				const onlyDirs = event.onlyDirs ?? false;
+				const skipDirs = event.skipDirs;
 
 				let buffer: DirEntry[] = [];
 				let lastFlush = start;
@@ -2637,6 +2641,7 @@ export class WSServer {
 						onlyDirs,
 						onMatch,
 						() => !activeSearches.has(requestId),
+						skipDirs,
 					);
 					flush();
 					if (activeSearches.has(requestId)) {

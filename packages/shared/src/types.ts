@@ -1694,6 +1694,8 @@ export interface FSSearchRequest {
 	maxResults?: number;
 	showHidden?: boolean;
 	onlyDirs?: boolean;
+	/** 按目录名精确匹配跳过（既不下钻也不返回），如 node_modules */
+	skipDirs?: string[];
 	requestId?: string;
 }
 export interface FSSearchCancelRequest {
