@@ -1,3 +1,6 @@
+## 2026-12-10
+- chore(deps,feat): pi 全家桶 1.8.0 → 1.9.0（三包齐步）——致命错误表同步 pi-ai 1.9.0（Google AI Ultra 额度用尽/套餐不含模型，与 429 同现时不再误判临时错误）；模型预设过滤仅支持账号登录的供应商（google-ai-ultra / openai-codex，判定取自 pi 的鉴权声明，目录与元数据仍全量）；MCP stdio 探测改独占进程组并在结束时整组清理（镜像 pi-mcp 1.9.0，服务器自行退出后包装器子进程不再残留；Windows 现状不变，待真机验收）；接受 codemode 新默认（可调工具清单挪到系统提示 codemode 段、默认不内联声明，模型经 api() 查签名；真实会话行为待人工确认）
+
 ## 2026-12-09
 - chore(release): 0.12.6 发版（只改尾号；mac zip 208929150 / win exe 188228776）——随包收入提问卡片作答草稿保留修复（2e6fb8c8，草稿抽成 AskDrafts 由 AskDock 按 toolCallId 持有）；发布说明按实际改动写（修复 1）
 - fix(desktop): 启动时复核内置 MCP 已装版本——依赖清单指纹一致即跳过 install、不读已装实际版本，标记写完后 node_modules 顶层包被删/被换版本的半装会静默拿旧依赖跑；修法：verifyInstall 的逐包校验抽成 collectInstallMismatches，跳过前复核一遍，不符走既有重装+校验链；先红后绿，runtime-deps 新增 6 例（collect 三态 / 版本对跳过 / 版本错、包缺、package.json 损坏重装），desktop 全量 503 pass / 0 fail、typecheck 干净；平台二进制（optionalDependencies）缺失不在本次范围
