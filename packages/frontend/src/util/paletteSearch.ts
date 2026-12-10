@@ -1,4 +1,4 @@
-import type { SessionEntity } from "@wa-pi/shared";
+import type { SessionEntity, SessionSearchHit } from "@wa-pi/shared";
 import type { SearchMatch } from "../fs-client";
 
 /** 命令面板「全部文件」最多展示条数 */
@@ -109,4 +109,65 @@ export function splitByQuery(
 	}
 	if (parts.length === 0) parts.push({ text, hit: false });
 	return parts;
+}
+
+/** 合并后的面板会话条目：标题命中与正文命中同会话只出现一行 */
+export interface MergedSessionEntry {
+	session: SessionEntity;
+	/** 正文命中片段（标题命中但正文未命中时无） */
+	snippet?: string;
+	/** 正文命中消息的 JSONL 条目 id（回车跳转用） */
+	entryId?: string;
+}
+
+/**
+ * 合并「标题命中」与「正文命中」：
+ * - 标题命中排前面（保持传入顺序，调用方已按 lastActivity 排序）；
+ * - 正文命中随后，按会话 lastActivity 倒序；
+ * - 同一会话只出现一次；两者都中时保留片段与 entryId；
+ * - 会话已不在当前列表（含被删/不可见）的正文命中直接丢弃。
+ */
+export function mergeSessionEntries(
+	titleHits: SessionEntity[],
+	contentHits: SessionSearchHit[],
+	sessions: SessionEntity[],
+): MergedSessionEntry[] {
+	const byId = new Map(sessions.map((s) => [s.id, s]));
+	const contentById = new Map(
+		contentHits
+			.filter((h) => byId.has(h.sessionId))
+			.map((h) => [h.sessionId, h]),
+	);
+	const merged: MergedSessionEntry[] = [];
+	const seen = new Set<string>();
+
+	for (const session of titleHits) {
+		if (seen.has(session.id) || !byId.has(session.id)) continue;
+		seen.add(session.id);
+		const hit = contentById.get(session.id);
+		merged.push(
+			hit
+				? { session, snippet: hit.snippet, entryId: hit.entryId }
+				: { session },
+		);
+	}
+
+	const rest = contentHits
+		.filter((h) => byId.has(h.sessionId) && !seen.has(h.sessionId))
+		.sort(
+			(a, b) =>
+				(byId.get(b.sessionId)!.lastActivity || 0) -
+				(byId.get(a.sessionId)!.lastActivity || 0),
+		);
+	for (const hit of rest) {
+		if (seen.has(hit.sessionId)) continue;
+		seen.add(hit.sessionId);
+		merged.push({
+			session: byId.get(hit.sessionId)!,
+			snippet: hit.snippet,
+			entryId: hit.entryId,
+		});
+	}
+
+	return merged;
 }
