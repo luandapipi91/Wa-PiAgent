@@ -309,6 +309,11 @@ export const FATAL_ERROR_PATTERN = new RegExp(
 		"FreeUsageLimitError",
 		"Monthly usage limit reached",
 		"available balance",
+		// pi-ai 1.9.0：Google AI Ultra 套餐的月度/当日共享额度用尽、套餐不含该模型（429，数小时乃至次月才重置，不重试）。
+		// Google 原文常与 "rate limit exceeded" 同条出现，必须靠「致命优先于临时」压住 TRANSIENT 的 rate.?limit
+		"reached (?:your monthly|today's) .*?(?:allowance|limit)",
+		"monthly google ai ultra allowance reached",
+		"is not available on the google ai ultra plan",
 		// pi-ai 1.4.0：ChatGPT Business 工作区用量上限（仅管理员能提额，不重试）
 		"subscription_sharing_workplace_individual_usage_limit_exceeded",
 		// pi 1.5.0：智谱/Z.ai 套餐用量上限（HTTP 429 携带 JSON code 1308，数小时重置，重试必败 #11537）
