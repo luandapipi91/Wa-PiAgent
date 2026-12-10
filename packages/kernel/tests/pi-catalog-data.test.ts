@@ -80,6 +80,14 @@ describe("provider 显示名（从各家模块文本提取，不执行模块）"
 });
 
 describe("仅支持账号登录（OAuth）的 provider 不进预设", () => {
+  test("全量：推断出的「仅 OAuth」集合恰好是这两家（pi 新增仅 OAuth 供应商或改写鉴权声明时，这里变红提醒人工重核）", async () => {
+    const ids = await getBuiltinProviderIds();
+    expect(ids.filter(isOAuthOnlyProvider).sort()).toEqual([
+      "google-ai-ultra",
+      "openai-codex",
+    ]);
+  });
+
   test("判定来自 provider 模块文本：有 oauth 无 apiKey → true；两种都有 / 只有 apiKey → false；模块缺失不过滤", () => {
     // 只有 OAuth（pi 1.9.0 的 44 家里实测仅此两家）
     expect(isOAuthOnlyProvider("google-ai-ultra")).toBe(true);

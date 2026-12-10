@@ -291,7 +291,9 @@ export function stdioCwd(config: McpServerConfig, opts: McpProbeOpts): string {
 }
 
 /** 结束一台被探测的服务器：有独占进程组时先杀整组（组长已退出、子进程还在时组仍然存在），
- *  没有这个组再回退为只杀直接子进程 */
+ *  没有这个组再回退为只杀直接子进程。
+ *  注意：这会一并回收「探测期间被探测命令拉起的常驻子进程」（如 agent-browser 这类 daemon）——
+ *  与 pi-mcp 语义一致（不留孤儿）；代价是下次真实调用时 daemon 需冷启动。 */
 function killProcTree(proc: Bun.Subprocess<"pipe", "pipe", "ignore">): void {
   if (USE_PROCESS_GROUPS) {
     try {
