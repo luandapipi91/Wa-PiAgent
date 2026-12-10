@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionEntity, SkillInfo } from "@wa-pi/shared";
+import type { SessionEntity, SessionSearchHit, SkillInfo } from "@wa-pi/shared";
 import { selectAvailableSkillsForProject, skillKeyOf, useSkillsStore } from "../store/skills";
 import { useProjectsStore } from "../store/projects";
 import { useSettingsStore } from "../store/settings";
 import { useTranslation } from "../i18n/useTranslation";
 import { searchFilesStream, type SearchMatch } from "../fs-client";
+import { searchSessionContent } from "../session-search-client";
 import {
   PALETTE_FILE_CAP_ALL,
   filterSessionsByTitle,
   fileDirHint,
+  mergeSessionEntries,
   rankFileMatches,
+  splitByQuery,
   visibleSessionsForSearch,
 } from "../util/paletteSearch";
 
@@ -25,6 +28,10 @@ interface PaletteItem {
   title: string;
   hint?: string;
   keywords?: string[];
+  /** 会话正文命中片段（第二行展示，关键字高亮） */
+  snippet?: string;
+  /** 正文命中的 JSONL 条目 id（回车跳转到该消息） */
+  entryId?: string;
   run: () => void;
 }
 
@@ -41,6 +48,8 @@ interface Props {
 
 /** 文件搜索防抖（毫秒） */
 const FILE_SEARCH_DEBOUNCE_MS = 250;
+/** 会话正文搜索防抖（毫秒） */
+const CONTENT_SEARCH_DEBOUNCE_MS = 250;
 /** 单次文件搜索最多取回的条数 */
 const FILE_SEARCH_LIMIT = 100;
 /** 文件搜索跳过的目录（体积大、噪声多） */
@@ -73,9 +82,15 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
   const [activeId, setActiveId] = useState<string | null>(null);
   const [fileMatches, setFileMatches] = useState<SearchMatch[]>([]);
   const [fileSearching, setFileSearching] = useState(false);
+  /** 会话正文命中：异步到达，按序号守卫丢弃过期结果 */
+  const [contentResults, setContentResults] = useState<SessionSearchHit[]>([]);
+  /** 正文索引是否就绪（false = 内核仍在回填，组标题显示「整理中…」；null = 尚未查询） */
+  const [contentReady, setContentReady] = useState<boolean | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   /** 文件搜索序号：查询变化/面板关闭后到达的回调一律丢弃 */
   const fileSeqRef = useRef(0);
+  /** 正文搜索序号：同上 */
+  const contentSeqRef = useRef(0);
   const cancelSearchRef = useRef<(() => void) | null>(null);
   const loadRequestedRef = useRef(false);
 
@@ -129,25 +144,34 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
     }));
   }, [allMode, availableSkills, onClose]);
 
-  // 会话组：仅在 all 模式且已输入时出现
+  // 会话组：仅在 all 模式且已输入时出现。
+  // 标题命中即时；正文命中异步追加，同一会话合并为一行（带片段与 entryId）。
   const sessionItems = useMemo<PaletteItem[]>(() => {
     if (!allMode || !trimmedQuery) return [];
     const projectNames = new Map(projects.map(p => [p.id, p.name]));
-    return filterSessionsByTitle(visibleSessionsForSearch(sessions), trimmedQuery).map(
-      (session: SessionEntity) => ({
+    const visible = visibleSessionsForSearch(sessions);
+    const titleHits = filterSessionsByTitle(visible, trimmedQuery);
+    return mergeSessionEntries(titleHits, contentResults, visible).map(
+      ({ session, snippet, entryId }) => ({
         id: `session:${session.id}`,
         group: "sessions",
         title: session.title,
         hint: projectNames.get(session.projectId) ?? "",
+        snippet,
+        entryId,
         run: () => {
           onClose();
           window.dispatchEvent(
-            new CustomEvent("wa-pi:open-session", { detail: { sessionId: session.id } }),
+            new CustomEvent("wa-pi:open-session", {
+              detail: entryId
+                ? { sessionId: session.id, entryId }
+                : { sessionId: session.id },
+            }),
           );
         },
       }),
     );
-  }, [allMode, trimmedQuery, sessions, projects, onClose]);
+  }, [allMode, trimmedQuery, sessions, projects, onClose, contentResults]);
 
   // 文件组：all 模式截到 PALETTE_FILE_CAP_ALL，files 模式全量
   // 目录也参与搜索：回车只让文件树定位到它（不当文件预览打开）
@@ -184,7 +208,11 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
   // 分组顺序固定：会话、文件、命令、技能
   const groups = useMemo(() => {
     const out: Array<{ key: PaletteGroup; items: PaletteItem[] }> = [];
-    if (sessionItems.length > 0) out.push({ key: "sessions", items: sessionItems });
+    // 索引未就绪（ready=false）时即使暂无命中也保留会话组标题，展示「整理中…」
+    const showSessionGroup =
+      sessionItems.length > 0 ||
+      (allMode && Boolean(trimmedQuery) && contentReady === false);
+    if (showSessionGroup) out.push({ key: "sessions", items: sessionItems });
     // files 模式即使暂无结果也保留组标题（含「搜索中」与结果数）
     const showFileGroup =
       fileItems.length > 0 || (!allMode && Boolean(fileRoot) && trimmedQuery.length > 0);
@@ -192,7 +220,7 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
     if (filteredCommands.length > 0) out.push({ key: "commands", items: filteredCommands });
     if (filteredSkills.length > 0) out.push({ key: "skills", items: filteredSkills });
     return out;
-  }, [sessionItems, fileItems, allMode, fileRoot, trimmedQuery, filteredCommands, filteredSkills]);
+  }, [sessionItems, fileItems, allMode, fileRoot, trimmedQuery, contentReady, filteredCommands, filteredSkills]);
 
   // 扁平条目列表（键盘导航与回车执行都基于它）
   const flat = useMemo(() => groups.flatMap(group => group.items), [groups]);
@@ -251,6 +279,38 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
       cancelSearchRef.current = null;
     };
   }, [open, trimmedQuery, fileRoot]);
+
+  // 会话正文搜索：防抖 + 序号守卫；查询变化或面板关闭后到达的结果一律丢弃
+  useEffect(() => {
+    contentSeqRef.current += 1;
+    const seq = contentSeqRef.current;
+    // 新一轮查询开始：清掉上一轮结果与就绪态，避免旧 query 的命中残留
+    setContentResults([]);
+    setContentReady(null);
+
+    if (!open || !allMode || !trimmedQuery) return;
+
+    const timer = setTimeout(() => {
+      searchSessionContent(trimmedQuery)
+        .then(res => {
+          if (contentSeqRef.current !== seq) return;
+          setContentReady(res.ready);
+          setContentResults(res.results ?? []);
+        })
+        .catch(() => {
+          if (contentSeqRef.current !== seq) return;
+          // 正文查询失败不阻塞面板：按就绪处理，保留标题命中
+          setContentReady(true);
+          setContentResults([]);
+        });
+    }, CONTENT_SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      clearTimeout(timer);
+      // 推进序号，晚到的响应看到过期序号直接丢弃
+      contentSeqRef.current += 1;
+    };
+  }, [open, allMode, trimmedQuery]);
 
   // 查询变化时把高亮交回列表顶部（与旧版按序号重置的行为一致）
   useEffect(() => {
@@ -394,6 +454,11 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
             <div key={key} className="mb-1">
               <div className="px-4 py-1.5 text-[calc(11px*var(--font-scale))] font-semibold text-tertiary tracking-wide uppercase flex items-center gap-2">
                 <span>{groupLabel(key)}</span>
+                {key === "sessions" && contentReady === false && (
+                  <span className="normal-case font-normal">
+                    {t("commandPalette.indexing")}
+                  </span>
+                )}
                 {key === "files" && fileSearching && (
                   <span className="flex items-center gap-1 normal-case font-normal">
                     <svg
@@ -429,8 +494,27 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
                   >
                     <span className="flex-1 min-w-0">
                       <span className="text-sm text-primary font-medium block truncate">{item.title}</span>
-                      {item.hint && (
-                        <span className="text-[calc(11px*var(--font-scale))] text-tertiary block truncate mt-0.5">{item.hint}</span>
+                      {item.snippet ? (
+                        <span className="mt-0.5 flex items-center gap-1.5 min-w-0 text-[calc(11px*var(--font-scale))]">
+                          <span className="shrink-0 px-1 rounded border border-hairline text-tertiary">
+                            {t("commandPalette.contentHit")}
+                          </span>
+                          <span className="truncate text-tertiary">
+                            {splitByQuery(item.snippet, trimmedQuery).map((part, i) =>
+                              part.hit ? (
+                                <mark key={i} className="bg-transparent text-primary font-semibold">
+                                  {part.text}
+                                </mark>
+                              ) : (
+                                <span key={i}>{part.text}</span>
+                              ),
+                            )}
+                          </span>
+                        </span>
+                      ) : (
+                        item.hint && (
+                          <span className="text-[calc(11px*var(--font-scale))] text-tertiary block truncate mt-0.5">{item.hint}</span>
+                        )
                       )}
                     </span>
                   </button>

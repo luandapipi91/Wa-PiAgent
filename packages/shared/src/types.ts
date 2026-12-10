@@ -585,6 +585,18 @@ export interface SessionEntity {
 	source?: "im" | "scheduler";
 }
 
+
+/** 会话正文搜索命中（kernel `/api/sessions/search` 返回，上限 50）。 */
+export interface SessionSearchHit {
+	sessionId: string;
+	/** 命中消息在会话 JSONL 里的条目 id（与 readSessionHistory 的 entryId 同源） */
+	entryId: string;
+	/** 命中处前后约 60 字的片段（已折叠空白） */
+	snippet: string;
+	/** 命中消息的落盘时间戳（ms） */
+	ts: number;
+}
+
 // ===== Pi 原生消息类型（镜像 @mariozechner/pi-ai，避免运行时依赖）=====
 // 说明：Pi 原生类型还带 textSignature/thinkingSignature/redacted/thoughtSignature
 // 等签名/脱敏字段，前端渲染用不到，这里按"最小可渲染集"省略。
@@ -614,6 +626,8 @@ export interface UserMessage {
 	role: "user";
 	content: string | (TextContent | ImageContent)[];
 	timestamp: number;
+	/** JSONL 条目 id（kernel 历史加载时注入；实时事件无此字段） */
+	entryId?: string;
 }
 
 export interface AssistantMessage {
@@ -622,6 +636,8 @@ export interface AssistantMessage {
 	model: string;
 	stopReason: string;
 	timestamp: number;
+	/** JSONL 条目 id（kernel 历史加载时注入；实时事件无此字段） */
+	entryId?: string;
 	// 运行时错误文案：SDK 把 provider 失败编码成 stopReason:"error" 的消息时携带。
 	// kernel 读取它翻译成 {type:"error"} 广播给前端；前端渲染层不直接消费。
 	errorMessage?: string;
@@ -1029,6 +1045,11 @@ export interface SessionAsksRequest {
 	type: "session:asks";
 	sessionId: string;
 }
+/** 会话正文搜索（q 为关键字；可见性由 kernel 按当前会话列表过滤） */
+export interface SessionSearchRequest {
+	type: "session:search";
+	q: string;
+}
 /** 查询会话 token 统计（pi get_session_stats 官方口径，或本地 jsonl 降级）：
  *  全会话累计 tokens + 当前上下文窗口占用 contextUsage。 */
 export interface SessionStatsRequest {
@@ -1295,6 +1316,7 @@ export type WSClientEvent =
 	| ProjectsListRequest
 	| SessionMessagesRequest
 	| SessionAsksRequest
+	| SessionSearchRequest
 	| SessionStatsRequest
 	| ProviderListEvent
 	| ProviderSaveEvent
@@ -1487,6 +1509,12 @@ export interface SessionMessagesEvent {
 	messages: SessionMessage[];
 	isActive: boolean;
 	thinkingSince: number | null;
+}
+/** 会话正文搜索结果；ready=false 表示索引仍在回填（前端显示「整理中…」） */
+export interface SessionSearchResult {
+	type: "session:search";
+	ready: boolean;
+	results: SessionSearchHit[];
 }
 export interface SessionAsksEvent {
 	type: "session:asks";
@@ -2034,6 +2062,7 @@ export type WSServerEvent =
 	| SessionCreatedEvent
 	| SessionMessagesEvent
 	| SessionAsksEvent
+	| SessionSearchResult
 	| SessionStatsResult
 	| SessionActivatedEvent
 	| SessionEchoUserEvent

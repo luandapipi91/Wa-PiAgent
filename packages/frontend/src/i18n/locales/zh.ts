@@ -884,6 +884,8 @@ const zh = {
 		groupFiles: "文件",
 		settingsFullHint: "管理模型、技能、插件、记忆、MCP 连接器",
 		searchPlaceholder: "搜索会话、文件、命令、技能",
+		contentHit: "正文",
+		indexing: "整理中…",
 		searchPlaceholderFiles: "搜索项目文件",
 		fileResults: "文件 · {{count}} 个结果",
 		fileMore: "还有 {{count}} 个，继续输入以缩小范围",

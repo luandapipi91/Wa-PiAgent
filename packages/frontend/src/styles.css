@@ -1,3 +1,16 @@
+/* 面板正文命中跳转：目标消息短暂高亮（1.5s 后由组件移除类） */
+.jump-flash {
+  animation: jump-flash-fade 1.5s ease-out;
+}
+@keyframes jump-flash-fade {
+  from {
+    background: var(--surface-hover);
+  }
+  to {
+    background: transparent;
+  }
+}
+
 ﻿@tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -2354,3 +2367,4 @@ input[type="range"]::-moz-range-thumb {
 :root[data-theme="tactical"] .titlebar-bar {
 	display: block;
 }
+

@@ -1,7 +1,8 @@
 import { test, expect } from "bun:test";
-import type { SessionEntity } from "@wa-pi/shared";
+import type { SessionEntity, SessionSearchHit } from "@wa-pi/shared";
 import type { SearchMatch } from "../src/fs-client";
 import {
+  mergeSessionEntries,
   filterSessionsByTitle,
   visibleSessionsForSearch,
   rankFileMatches,
@@ -99,4 +100,31 @@ test("splitByQuery：按字面子串切分，特殊字符不当正则", () => {
 
 test("PALETTE_FILE_CAP_ALL 等于 8", () => {
   expect(PALETTE_FILE_CAP_ALL).toBe(8);
+});
+
+test("mergeSessionEntries：标题命中排前，正文命中随后；两者都中的会话合并为一行并带片段", () => {
+  const A = mk("A", "打包 相关", 1);
+  const B = mk("B", "别的标题", 2);
+  const titleHits = [A];
+  const contentHits: SessionSearchHit[] = [
+    { sessionId: "B", entryId: "b1", snippet: "…打包…", ts: 5 },
+    { sessionId: "A", entryId: "a9", snippet: "…打包…", ts: 6 },
+  ];
+  expect(mergeSessionEntries(titleHits, contentHits, [A, B])).toEqual([
+    { session: A, snippet: "…打包…", entryId: "a9" },
+    { session: B, snippet: "…打包…", entryId: "b1" },
+  ]);
+  // 无正文命中时标题命中不带片段
+  expect(mergeSessionEntries([A], [], [A])).toEqual([{ session: A }]);
+});
+
+test("mergeSessionEntries：正文命中但会话已不在列表里的丢弃", () => {
+  const A = mk("A", "打包", 1);
+  expect(
+    mergeSessionEntries(
+      [],
+      [{ sessionId: "ghost", entryId: "g1", snippet: "…", ts: 1 }],
+      [A],
+    ),
+  ).toEqual([]);
 });
