@@ -1026,9 +1026,11 @@ const zh = {
 		trashSection: "会话归档区",
 		exportSection: "对话导出",
 		trashAutoArchive: "自动归档未活动的会话",
-		trashArchiveDays: "超过 {{days}} 天未活动",
+		trashArchiveDaysPrefix: "超过",
+		trashArchiveDaysSuffix: "天未活动",
 		trashAutoPurge: "自动清理归档区",
-		trashPurgeDays: "超过 {{days}} 天自动删除",
+		trashPurgeDaysPrefix: "超过",
+		trashPurgeDaysSuffix: "天自动删除",
 		share: {
 			channel: "分享渠道",
 			token: "API Token",

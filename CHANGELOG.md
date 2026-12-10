@@ -1,3 +1,6 @@
+## 2026-12-10
+- fix(frontend): 设置 > 通用「会话归档区」两行天数输入框嵌进句子（超过 [N] 天未活动 / 超过 [N] 天自动删除），去掉左侧独立数字框；i18n trashArchiveDays/trashPurgeDays 拆为 Prefix/Suffix 四个 key（全仓仅 GeneralSection.tsx 引用），输入行为/属性/testid/置灰不变；GeneralSection 组件测试新增 2 例（8 pass / 0 fail）+ E2E 新增 settings-trash-days 1 例（真实浏览器断言行内顺序，绿）、SettingsModal 回归 9 pass、typecheck 干净
+
 ## 2026-12-09
 - chore(release): 0.12.6 发版（只改尾号；mac zip 208929150 / win exe 188228776）——随包收入提问卡片作答草稿保留修复（2e6fb8c8，草稿抽成 AskDrafts 由 AskDock 按 toolCallId 持有）；发布说明按实际改动写（修复 1）
 - fix(desktop): 启动时复核内置 MCP 已装版本——依赖清单指纹一致即跳过 install、不读已装实际版本，标记写完后 node_modules 顶层包被删/被换版本的半装会静默拿旧依赖跑；修法：verifyInstall 的逐包校验抽成 collectInstallMismatches，跳过前复核一遍，不符走既有重装+校验链；先红后绿，runtime-deps 新增 6 例（collect 三态 / 版本对跳过 / 版本错、包缺、package.json 损坏重装），desktop 全量 503 pass / 0 fail、typecheck 干净；平台二进制（optionalDependencies）缺失不在本次范围

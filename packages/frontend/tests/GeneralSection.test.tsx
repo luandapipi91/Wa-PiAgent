@@ -142,3 +142,48 @@ test("保存失败（如次数超过 10 被 kernel 拒绝）→ 用 toast 提示
 	// 保存按钮旁不再渲染 inline 报错
 	expect(screen.queryByTestId("retry-save-error")).toBeNull();
 });
+
+test("归档天数：输入框嵌进句子（前缀 → 输入框 → 后缀），行内无独立数字框", async () => {
+	render(<GeneralSection />);
+	await waitFor(() =>
+		expect(
+			(screen.getByTestId("retry-max-input") as HTMLInputElement).value,
+		).toBe("3"),
+	);
+	const input = screen.getByTestId(
+		"trash-archive-days-input",
+	) as HTMLInputElement;
+	const row = input.parentElement as HTMLElement;
+	// 行内 DOM 顺序：前缀文本 → input → 后缀文本
+	const spans = Array.from(row.querySelectorAll("span"));
+	expect(spans.map((s) => s.textContent)).toEqual(["超过", "天未活动"]);
+	expect(
+		spans[0].compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING,
+	).toBeTruthy();
+	// 该行只有 1 个 number 输入框（左侧独立框已去）
+	expect(row.querySelectorAll('input[type="number"]')).toHaveLength(1);
+	// 输入数字后值更新
+	fireEvent.change(input, { target: { value: "20" } });
+	expect(input.value).toBe("20");
+});
+
+test("清理天数：输入框嵌进句子（前缀 → 输入框 → 后缀），行内无独立数字框", async () => {
+	render(<GeneralSection />);
+	await waitFor(() =>
+		expect(
+			(screen.getByTestId("retry-max-input") as HTMLInputElement).value,
+		).toBe("3"),
+	);
+	const input = screen.getByTestId(
+		"trash-purge-days-input",
+	) as HTMLInputElement;
+	const row = input.parentElement as HTMLElement;
+	const spans = Array.from(row.querySelectorAll("span"));
+	expect(spans.map((s) => s.textContent)).toEqual(["超过", "天自动删除"]);
+	expect(
+		spans[0].compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING,
+	).toBeTruthy();
+	expect(row.querySelectorAll('input[type="number"]')).toHaveLength(1);
+	fireEvent.change(input, { target: { value: "45" } });
+	expect(input.value).toBe("45");
+});
