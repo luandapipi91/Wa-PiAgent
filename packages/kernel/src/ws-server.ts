@@ -490,6 +490,8 @@ export interface WSServerOpts {
 	generatedDir?: string;
 	/** 测试钩子：bridge 流式响应被消费方取消（断连）时回调，生产环境不传 */
 	onBridgeStreamCancel?: () => void;
+	/** 会话正文搜索服务（index.ts 构造后注入；缺省时 session:search 返回 501） */
+	sessionSearch?: import("./session-search/service").SessionSearchService;
 	port?: number;
 	staticDir?: string;
 }
@@ -1642,6 +1644,8 @@ export class WSServer {
 			case "trash:restore": {
 				for (const id of event.sessionIds) {
 					await this.opts.projectStore.restoreSession(id);
+					// 恢复的会话触发一次增量读，让旧内容重新进索引
+					void this.opts.sessionSearch?.notify(id);
 				}
 				await this.broadcastProjectsList();
 				reply({ type: "trash:op", success: true });
@@ -1655,6 +1659,7 @@ export class WSServer {
 					await this.opts.backgroundTasks?.purgeSession(id);
 				}
 				await this.opts.projectStore.permanentlyDeleteSessions(event.sessionIds);
+				this.opts.sessionSearch?.removeSessions(event.sessionIds);
 				reply({ type: "trash:op", success: true });
 				break;
 			}
@@ -1669,7 +1674,32 @@ export class WSServer {
 					await this.opts.backgroundTasks?.purgeSession(id);
 				}
 				const deleted = await this.opts.projectStore.emptyTrash();
+				this.opts.sessionSearch?.removeSessions(toClear);
 				reply({ type: "trash:op", success: true, deleted });
+				break;
+			}
+			case "session:search": {
+				// 外部请求可能不带 q：运行时兜底为空串，走 400
+				const q = typeof event.q === "string" ? event.q : "";
+				if (!q.trim()) {
+					reply({
+						type: "error",
+						message: "缺少 q",
+						failure: { code: "common.missingParam", params: { name: "q" } },
+					} as any);
+					break;
+				}
+				const svc = this.opts.sessionSearch;
+				if (!svc) {
+					reply({
+						type: "error",
+						message: "session search unavailable",
+						status: 501,
+					});
+					break;
+				}
+				const { ready, results } = await svc.search(q);
+				reply({ type: "session:search", ready, results });
 				break;
 			}
 			case "session:asks": {

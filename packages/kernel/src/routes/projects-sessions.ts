@@ -140,6 +140,11 @@ export const registerProjectSessionRoutes: RouteRegistrar = (
 	r.add("GET", "/api/sessions/:sessionId/subagents", async (_req, p) =>
 		handleSubagentList(p.sessionId),
 	);
+	// ===== 会话正文搜索（q 为关键字；kernel 侧按当前可见会话过滤）=====
+	r.add("POST", "/api/sessions/search", async (req) => {
+		const b = await readJsonBody(req);
+		return callApi({ type: "session:search", q: b.q });
+	});
 	// ===== 回收站（软删除会话）HTTP 路由 =====
 	r.add("GET", "/api/trash/sessions", async (req) => {
 		const url = new URL(req.url, "http://localhost");

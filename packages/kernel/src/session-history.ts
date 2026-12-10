@@ -262,6 +262,8 @@ export async function readSessionHistory(
 				}
 				return {
 					...(e.message as any),
+					// JSONL 条目 id：前端据此在虚拟列表里定位并高亮命中的那条消息
+					entryId: typeof e.id === "string" ? e.id : undefined,
 					_lineTs: e.timestamp ? Date.parse(e.timestamp) : undefined,
 				};
 			});
