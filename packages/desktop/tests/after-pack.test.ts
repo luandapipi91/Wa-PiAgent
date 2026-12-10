@@ -1,138 +1,99 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+// after-pack（按 arch 分发 kernel/native 资源）测试。
+//
+// 背景（双架构打包）：electron-builder 一次 `--mac --x64 --arm64` 调用会共用同一份
+// extraResources。kernel 单二进制与 sharp/onnxruntime/sqlite-vector 都是架构相关的，
+// 静态 extraResources 必然让其中一个 arch 带上另一个 arch 的二进制（在 arm 上跑 x64
+// 内核 = Rosetta 转译，性能雪崩）。改为 resources/<arch>/ 分目录存放，afterPack 钩子
+// 按 context.arch 拷进 app 的 Contents/Resources/。
+import { test, expect } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 
-// CJS mock 手法：require 缓存共享——先拿到 mac-sign.cjs 的导出对象，
-// 在每个用例里替换其 signMacApp，再加载 after-pack.cjs（它 require 到同一缓存对象）。
-const macSign = require("../scripts/mac-sign.cjs");
-const originalSignMacApp = macSign.signMacApp;
-const afterPack = require("../scripts/after-pack.cjs");
+const { archDirName, copyArchResources } = require("../scripts/after-pack.cjs");
 
-/** 构造一个「mac 产物目录已存在」的 AfterPackContext 最小桩 */
-function makeContextWithApp(): { dir: string; ctx: Record<string, unknown> } {
-	const dir = mkdtempSync(join(tmpdir(), "after-pack-test-"));
-	mkdirSync(join(dir, "release", "mac", "WA PI Agent.app"), {
-		recursive: true,
-	});
-	return {
-		dir,
-		ctx: {
-			electronPlatformName: "darwin",
-			appOutDir: join(dir, "release", "mac"),
-			packager: { appInfo: { productFilename: "WA PI Agent" } },
-		},
-	};
-}
-
-const saveEnv = { skip: process.env.WA_PI_SKIP_MAC_SIGN };
-
-describe("after-pack（macOS 签名钩子）", () => {
-	beforeEach(() => {
-		macSign.signMacApp = originalSignMacApp;
-	});
-	afterEach(() => {
-		macSign.signMacApp = originalSignMacApp;
-		if (saveEnv.skip === undefined) delete process.env.WA_PI_SKIP_MAC_SIGN;
-		else process.env.WA_PI_SKIP_MAC_SIGN = saveEnv.skip;
-	});
-
-	test("签名失败（signed:false）→ 终止打包（throw，禁止产出无签名/坏签名包）", async () => {
-		const { dir, ctx } = makeContextWithApp();
-		try {
-			macSign.signMacApp = () => ({
-				signed: false,
-				identity: "-",
-				error: "no identity",
-			});
-			await expect(afterPack.default(ctx)).rejects.toThrow(/签名失败|no identity/);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	test("WA_PI_SKIP_MAC_SIGN=1 → 跳过签名不报错（锁定既有行为）", async () => {
-		const { dir, ctx } = makeContextWithApp();
-		try {
-			let called = false;
-			macSign.signMacApp = () => {
-				called = true;
-				return { signed: true, identity: "x" };
-			};
-			process.env.WA_PI_SKIP_MAC_SIGN = "1";
-			await afterPack.default(ctx);
-			expect(called).toBe(false);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	test("签名成功 → 不抛错（锁定既有行为）", async () => {
-		const { dir, ctx } = makeContextWithApp();
-		try {
-			macSign.signMacApp = () => ({
-				signed: true,
-				identity: "WA PI Agent Self-Signed",
-			});
-			await expect(afterPack.default(ctx)).resolves.toBeUndefined();
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+test("archDirName: Electron Arch 枚举 → 目录名（x64=1 / arm64=3）", () => {
+	expect(archDirName(1)).toBe("x64");
+	expect(archDirName(3)).toBe("arm64");
+	// universal / ia32 / armv7l 不应出现在本项目打包目标里：直接抛错，避免静默拷错资源
+	expect(() => archDirName(0)).toThrow();
+	expect(() => archDirName(2)).toThrow();
+	expect(() => archDirName(4)).toThrow();
+	expect(() => archDirName(undefined)).toThrow();
 });
 
-// ─── Windows 分支：签名改变了 kernel exe 大小，必须在打包时刷新清单 ────────────────
-const winSign = require("../scripts/win-sign.cjs");
-const originalRefreshKernelManifest = winSign.refreshKernelManifest;
+test("copyArchResources: 只把目标 arch 的 kernel/native 拷进 app Resources", async () => {
+	const root = mkdtempSync(join(tmpdir(), "after-pack-"));
+	try {
+		const resourcesRoot = join(root, "resources");
+		const appResources = join(root, "app", "Contents", "Resources");
+		mkdirSync(appResources, { recursive: true });
 
-describe("after-pack（Windows 清单刷新）", () => {
-	beforeEach(() => {
-		winSign.refreshKernelManifest = originalRefreshKernelManifest;
-	});
-	afterEach(() => {
-		winSign.refreshKernelManifest = originalRefreshKernelManifest;
-	});
-
-	function makeWinContext(): { dir: string; ctx: Record<string, unknown> } {
-		const dir = mkdtempSync(join(tmpdir(), "after-pack-win-"));
-		mkdirSync(join(dir, "win-unpacked", "resources", "kernel"), {
-			recursive: true,
-		});
-		return {
-			dir,
-			ctx: {
-				electronPlatformName: "win32",
-				appOutDir: join(dir, "win-unpacked"),
-				packager: { appInfo: { productFilename: "WA PI Agent" } },
-			},
-		};
-	}
-
-	test("win32 → 刷新 resources/kernel/manifest.json（否则启动自检每天误报 size-mismatch）", async () => {
-		const { dir, ctx } = makeWinContext();
-		try {
-			const calls: string[] = [];
-			winSign.refreshKernelManifest = (kernelDir: string) => {
-				calls.push(kernelDir);
-				return { updated: true, before: { size: 1 }, after: { size: 2 } };
-			};
-			await expect(afterPack.default(ctx)).resolves.toBeUndefined();
-			expect(calls).toEqual([join(dir, "win-unpacked", "resources", "kernel")]);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	test("清单不存在（老产物/首建）→ 不抛错", async () => {
-		const { dir, ctx } = makeWinContext();
-		try {
-			winSign.refreshKernelManifest = () => ({
-				updated: false,
-				reason: "manifest-missing",
+		// 两个 arch 各放一份可区分的 kernel 与 native 资产
+		for (const arch of ["x64", "arm64"] as const) {
+			mkdirSync(join(resourcesRoot, arch, "kernel"), { recursive: true });
+			writeFileSync(join(resourcesRoot, arch, "kernel", "WaPiKernel"), `kernel-${arch}`);
+			mkdirSync(join(resourcesRoot, arch, "native", "node_modules", "pkg"), {
+				recursive: true,
 			});
-			await expect(afterPack.default(ctx)).resolves.toBeUndefined();
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
+			writeFileSync(
+				join(resourcesRoot, arch, "native", "node_modules", "pkg", "arch.txt"),
+				arch,
+			);
 		}
-	});
+
+		copyArchResources({ resourcesRoot, appResourcesDir: appResources, arch: 3 });
+
+		expect(readFileSync(join(appResources, "kernel", "WaPiKernel"), "utf8")).toBe(
+			"kernel-arm64",
+		);
+		expect(
+			readFileSync(
+				join(appResources, "native", "node_modules", "pkg", "arch.txt"),
+				"utf8",
+			),
+		).toBe("arm64");
+		// 不得留下另一个 arch 的影子（重打包/重复钩子时先清后拷）
+		expect(existsSync(join(appResources, "kernel", "WaPiKernel"))).toBe(true);
+
+		// 再切 x64：旧内容必须被清掉，不能两者混合
+		copyArchResources({ resourcesRoot, appResourcesDir: appResources, arch: 1 });
+		expect(readFileSync(join(appResources, "kernel", "WaPiKernel"), "utf8")).toBe(
+			"kernel-x64",
+		);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("copyArchResources: 源目录缺失直接抛错（防止产出没有内核/原生库的包）", async () => {
+	const root = mkdtempSync(join(tmpdir(), "after-pack-missing-"));
+	try {
+		const appResources = join(root, "app", "Contents", "Resources");
+		mkdirSync(appResources, { recursive: true });
+		expect(() =>
+			copyArchResources({
+				resourcesRoot: join(root, "resources"),
+				appResourcesDir: appResources,
+				arch: 3,
+			}),
+		).toThrow();
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+const { appResourcesDirFor } = require("../scripts/after-pack.cjs");
+
+test("appResourcesDirFor: mac 在 .app/Contents/Resources，win/linux 在分区根 resources", () => {
+	const packager = { appInfo: { productFilename: "WA PI Agent" } };
+	expect(appResourcesDirFor("/out/mac-arm64", packager, "darwin")).toBe(
+		join("/out/mac-arm64", "WA PI Agent.app", "Contents", "Resources"),
+	);
+	expect(appResourcesDirFor("/out/win-unpacked", packager, "win32")).toBe(
+		join("/out/win-unpacked", "resources"),
+	);
+	expect(appResourcesDirFor("/out/linux-unpacked", packager, "linux")).toBe(
+		join("/out/linux-unpacked", "resources"),
+	);
 });

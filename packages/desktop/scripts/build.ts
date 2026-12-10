@@ -1,12 +1,14 @@
 // 构建编排：[0]测试钩子 → [1]build-kernel-sidecar(组装 resources/) → [2]electron-builder 出 portable/AppImage。
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { buildSidecar } from "./build-kernel-sidecar";
+import { buildSidecar, buildWeb } from "./build-kernel-sidecar";
+import { parseArchList, type TargetArch } from "./build-arch";
 import { stageNativeAssets } from "./stage-native-assets";
 import { ensureSigningMaterial } from "./win-cert.cjs";
 import { verifyWindowsRelease } from "./win-sign.cjs";
+import { syncMacManifest } from "./latest-mac-manifest.cjs";
 
 // 固化国内镜像：electron-builder 默认从 GitHub 下载 Electron 二进制 / winCodeSign / nsis，
 // 国内直连 20.205.243.166(GitHub) 经常 ETIMEDOUT，导致打包 hang 住数分钟。
@@ -84,31 +86,79 @@ function verifyWinReleaseGate(version: string) {
   );
 }
 
+/**
+ * 确保目标 arch 的 SQLite dylib 已编译（macOS 语义检索依赖）。
+ * 交叉打 arm64 时不能复用 x64 产物——arch 不符的 dylib 在 arm64 内核里无法 dlopen，
+ * 所以命中缺失就把编译脚本跑一次（首次会下载 amalgamation，~5MB）。
+ */
+function ensureSqliteDylib(arch: TargetArch) {
+  const name = arch === "arm64" ? "libsqlite3-arm64.dylib" : "libsqlite3.dylib";
+  const p = join(ROOT, "packages", "kernel", "assets", "sqlite", name);
+  if (existsSync(p)) return;
+  console.log(`[build] 步骤1b-0: 编译 macOS sqlite dylib（arch=${arch}）`);
+  run(
+    "bun",
+    ["run", "packages/kernel/scripts/build-sqlite-dylib.ts", `--arch=${arch}`],
+    ROOT,
+  );
+}
+
 (async () => {
   const { values } = parseArgs({
-    options: { target: { type: "string" }, "no-test": { type: "boolean" } },
+    options: {
+      target: { type: "string" },
+      arch: { type: "string" },
+      "no-test": { type: "boolean" },
+    },
   });
   const target = values.target ?? "win";
+  const arches = parseArchList(target, values.arch);
   await step0TestGate(!!values["no-test"]);
-  console.log("[build] 步骤1: 组装 kernel sidecar + web");
+  console.log(`[build] 目标 ${target} 架构: ${arches.join(" + ")}`);
+  console.log("[build] 步骤1: 组装 web（所有架构共用）");
+  await buildWeb();
   // electron-builder 用 --mac；sidecar 平台名为 darwin
   const sidecarTarget = target === "mac" ? "darwin" : target;
-  await buildSidecar(sidecarTarget);
-  // 步骤1b：按目标平台准备模型与原生依赖。模型内置是「离线可用」的前提；原生 .node/.dll
-  // 既不能内联进编译产物（内联后加载不到），也不能从 asar 内 dlopen。必须在 electron-builder
-  // 之前——它会把 resources/native 与 resources/models 经 extraResources 拷进安装包（asar 之外）。
-  console.log("[build] 步骤1b: 准备原生资产（模型 + onnxruntime-node / sharp / sqlite-vector）");
-  await stageNativeAssets(sidecarTarget as "win" | "linux" | "darwin");
+  for (const arch of arches) {
+    console.log(`[build] 步骤1a: 组装 kernel sidecar（${arch}）`);
+    await buildSidecar(sidecarTarget, arch);
+    if (target === "mac") ensureSqliteDylib(arch);
+    console.log(
+      `[build] 步骤1b: 准备原生资产（${arch}: onnxruntime-node / sharp / sqlite-vector）`,
+    );
+    await stageNativeAssets(
+      sidecarTarget as "win" | "linux" | "darwin",
+      arch,
+    );
+  }
   // macOS：用 iconutil 预生成标准 .icns（避免 electron-builder 内置转换产生 JPEG-2000 花屏图标）
   if (target === "mac")
     run("bash", [join(import.meta.dir, "generate-icons.sh")]);
   // 步骤1c：Windows 签名材料（缺就报错，绝不能静默产出未签名包）
   if (target === "win") provisionWinSigning();
-  console.log(`[build] 步骤2: electron-builder 出 ${target}`);
+  console.log(`[build] 步骤2: electron-builder 出 ${target}（${arches.join(", ")}）`);
   // --bun：electron-builder 依赖 stream/promises（Node 15+），系统 node v14 没有；
   // 强制 bun runtime 执行（与前端 vite --bun 同理）。env 镜像变量已在上方 process.env 设置，
   // bun 子进程继承，electron-builder 仍能走 npmmirror 镜像。
-  run("bun", ["--bun", "x", "electron-builder", `--${target}`]);
+  // 双架构：显式 --x64/--arm64（不依赖构建机默认）；win/linux 不传（固定 x64）。
+  const archFlags = target === "mac" ? arches.map((a) => `--${a}`) : [];
+  run("bun", [
+    "--bun",
+    "x",
+    "electron-builder",
+    `--${target}`,
+    ...archFlags,
+  ]);
+  // 收尾校准：electron-builder 在 afterAllArtifactBuild 之后还会重写 latest-mac.yml，
+  // 而 zip 已被 ditto 重打包 → 必须在子进程退出后按文件实际值再校一次（否则 OTA 校验失败）。
+  if (target === "mac") {
+    const r = syncMacManifest(join(PKG, "release"));
+    if (r.updated) {
+      console.log(`[build] ✅ latest-mac.yml 已按实际产物校准（${r.files.join(", ")}）`);
+    } else {
+      console.log(`[build] ⚠️ latest-mac.yml 未校准（${r.reason}）`);
+    }
+  }
   if (target === "win" && process.env.WA_PI_SKIP_WIN_SIGN !== "1") {
     const version = JSON.parse(
       readFileSync(join(PKG, "package.json"), "utf8"),

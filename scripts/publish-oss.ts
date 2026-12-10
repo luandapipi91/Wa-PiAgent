@@ -76,16 +76,21 @@ interface Artifact {
 export function listArtifacts(releaseDir: string, version: string): Artifact[] {
 	const names = readdirSync(releaseDir);
 	const out: Artifact[] = [];
-	// electron-updater 按平台读不同清单：Windows 读 latest.yml，macOS 读 latest-mac.yml
+	// electron-updater 按平台读不同清单：Windows 读 latest.yml，macOS 读 latest-mac.yml。
+	// macOS 双架构：产物名带 -x64/-arm64（electron-builder.yml 的 mac.artifactName），
+	// 两个 arch 的 dmg/zip 都要上传；electron-updater 按 arch 从 latest-mac.yml 选文件。
+	const macArchNames = ["x64", "arm64"].flatMap((arch) => [
+		`WaPi-Setup-${version}-${arch}.dmg`,
+		`WaPi-Setup-${version}-${arch}.dmg.blockmap`,
+		`WaPi-Setup-${version}-${arch}.zip`,
+		`WaPi-Setup-${version}-${arch}.zip.blockmap`,
+	]);
 	const targets = [
 		"latest.yml",
 		"latest-mac.yml",
 		`WaPi-Setup-${version}.exe`,
 		`WaPi-Setup-${version}.exe.blockmap`,
-		`WaPi-Setup-${version}.dmg`,
-		`WaPi-Setup-${version}.dmg.blockmap`,
-		`WaPi-Setup-${version}.zip`,
-		`WaPi-Setup-${version}.zip.blockmap`,
+		...macArchNames,
 	];
 	for (const name of names) {
 		if (targets.includes(name)) {

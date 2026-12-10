@@ -178,3 +178,64 @@ describe("afterAllArtifactBuild（平台判定）", () => {
 		expect(seen.appOutDir).toBe(join("/fake/release", "win-unpacked"));
 	});
 });
+
+// ─── macOS 双架构：zip 按 arch 找 app 目录 + latest-mac.yml 按文件精确更新 ─────
+const { rewriteLatestMacYml, archOfZipName } = require("../scripts/after-all-artifact-build.cjs");
+
+test("archOfZipName: 文件名含 -arm64 → arm64；x64/无后缀 → x64", () => {
+	expect(archOfZipName("WaPi-Setup-0.12.7-arm64.zip")).toBe("arm64");
+	expect(archOfZipName("WaPi-Setup-0.12.7-x64.zip")).toBe("x64");
+	// 旧版单架构产物名（无 arch）按 x64 处理，保证兼容
+	expect(archOfZipName("WaPi-Setup-0.12.7.zip")).toBe("x64");
+});
+
+test("rewriteLatestMacYml: 两个 arch 的 sha512/size 各自更新，不把同一个哈希刷到两处", () => {
+	const yml = [
+		"version: 0.12.7",
+		"files:",
+		"  - url: WaPi-Setup-0.12.7-x64.zip",
+		"    sha512: OLD_X64",
+		"    size: 100",
+		"  - url: WaPi-Setup-0.12.7-arm64.zip",
+		"    sha512: OLD_ARM",
+		"    size: 200",
+		"path: WaPi-Setup-0.12.7-x64.zip",
+		"sha512: OLD_X64",
+		"size: 100",
+		"releaseDate: '2026-12-10T00:00:00.000Z'",
+	].join("\n");
+
+	const out = rewriteLatestMacYml(yml, [
+		{ file: "WaPi-Setup-0.12.7-x64.zip", sha512: "NEW_X64", size: 101 },
+		{ file: "WaPi-Setup-0.12.7-arm64.zip", sha512: "NEW_ARM", size: 201 },
+	]);
+
+	expect(out).not.toContain("OLD_");
+	// files 数组内：x64 条目保持 x64 的新哈希，arm64 条目保持 arm64 的新哈希
+	expect(out).toMatch(
+		/- url: WaPi-Setup-0\.12\.7-x64\.zip\n\s+sha512: NEW_X64\n\s+size: 101/,
+	);
+	expect(out).toMatch(
+		/- url: WaPi-Setup-0\.12\.7-arm64\.zip\n\s+sha512: NEW_ARM\n\s+size: 201/,
+	);
+	// 顶部 path 指向 x64 → 顶部 sha512/size 同步为该文件的新值
+	expect(out).toMatch(/path: WaPi-Setup-0\.12\.7-x64\.zip\nsha512: NEW_X64\nsize: 101/);
+	// 未涉及的字段原样保留
+	expect(out).toContain("releaseDate: '2026-12-10T00:00:00.000Z'");
+	expect(out).toContain("version: 0.12.7");
+});
+
+test("rewriteLatestMacYml: 单架构旧清单（无 files 数组）仍更新顶部 sha512/size", () => {
+	const yml = [
+		"version: 0.12.6",
+		"path: WaPi-Setup-0.12.6.zip",
+		"sha512: OLD",
+		"size: 9",
+	].join("\n");
+	const out = rewriteLatestMacYml(yml, [
+		{ file: "WaPi-Setup-0.12.6.zip", sha512: "NEW", size: 10 },
+	]);
+	expect(out).toContain("sha512: NEW");
+	expect(out).toContain("size: 10");
+	expect(out).not.toContain("OLD");
+});

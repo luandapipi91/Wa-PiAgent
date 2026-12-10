@@ -7,32 +7,40 @@ import { listArtifacts, injectReleaseNotes, historyArtifact, orderArtifactsForUp
 describe("listArtifacts", () => {
 	const dir = mkdtempSync(join(tmpdir(), "r2-artifacts-"));
 	beforeEach(() => {
-		// targets 匹配项（Win + macOS）
+		// targets 匹配项（Win + macOS 双架构）
 		writeFileSync(join(dir, "latest.yml"), "a");
 		writeFileSync(join(dir, "latest-mac.yml"), "a");
 		writeFileSync(join(dir, "WaPi-Setup-1.2.3.exe"), "a");
 		writeFileSync(join(dir, "WaPi-Setup-1.2.3.exe.blockmap"), "a");
-		writeFileSync(join(dir, "WaPi-Setup-1.2.3.dmg"), "a");
-		writeFileSync(join(dir, "WaPi-Setup-1.2.3.dmg.blockmap"), "a");
-		writeFileSync(join(dir, "WaPi-Setup-1.2.3.zip"), "a");
-		writeFileSync(join(dir, "WaPi-Setup-1.2.3.zip.blockmap"), "a");
-		// 应被排除：无关文件 + Linux 产物（当前不走自动更新）
+		for (const arch of ["x64", "arm64"]) {
+			writeFileSync(join(dir, `WaPi-Setup-1.2.3-${arch}.dmg`), "a");
+			writeFileSync(join(dir, `WaPi-Setup-1.2.3-${arch}.dmg.blockmap`), "a");
+			writeFileSync(join(dir, `WaPi-Setup-1.2.3-${arch}.zip`), "a");
+			writeFileSync(join(dir, `WaPi-Setup-1.2.3-${arch}.zip.blockmap`), "a");
+		}
+		// 应被排除：无关文件 + Linux 产物（当前不走自动更新）+ 旧版单架构 mac 名（已被 -x64/-arm64 取代）
 		writeFileSync(join(dir, "README.txt"), "a");
 		writeFileSync(join(dir, "latest-linux.yml"), "a");
 		writeFileSync(join(dir, "WaPi-Setup-1.2.3.AppImage"), "a");
+		writeFileSync(join(dir, "WaPi-Setup-1.2.3.dmg"), "a");
+		writeFileSync(join(dir, "WaPi-Setup-1.2.3.zip"), "a");
 	});
 	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-	it("只挑选 Win+macOS 更新产物并带 releases/ 前缀", () => {
+	it("两个架构的 dmg/zip 全部纳入，旧版无架构后缀的产物不纳入", () => {
 		const out = listArtifacts(dir, "1.2.3");
 		const keys = out.map((a) => a.key).sort();
 		expect(keys).toEqual([
-			"releases/WaPi-Setup-1.2.3.dmg",
-			"releases/WaPi-Setup-1.2.3.dmg.blockmap",
+			"releases/WaPi-Setup-1.2.3-arm64.dmg",
+			"releases/WaPi-Setup-1.2.3-arm64.dmg.blockmap",
+			"releases/WaPi-Setup-1.2.3-arm64.zip",
+			"releases/WaPi-Setup-1.2.3-arm64.zip.blockmap",
+			"releases/WaPi-Setup-1.2.3-x64.dmg",
+			"releases/WaPi-Setup-1.2.3-x64.dmg.blockmap",
+			"releases/WaPi-Setup-1.2.3-x64.zip",
+			"releases/WaPi-Setup-1.2.3-x64.zip.blockmap",
 			"releases/WaPi-Setup-1.2.3.exe",
 			"releases/WaPi-Setup-1.2.3.exe.blockmap",
-			"releases/WaPi-Setup-1.2.3.zip",
-			"releases/WaPi-Setup-1.2.3.zip.blockmap",
 			"releases/latest-mac.yml",
 			"releases/latest.yml",
 		]);

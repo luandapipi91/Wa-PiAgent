@@ -37,15 +37,24 @@ describe("nativeTargetSpec", () => {
 		});
 	});
 
-	test("darwin 随构建机架构（本机编译，Intel 构建机只能出 x64 包）", () => {
-		const spec = nativeTargetSpec("darwin");
-		const arch = process.arch === "arm64" ? "arm64" : "x64";
-		expect(spec).toEqual({
+	test("darwin 显式 arch：Intel 构建机可交叉准备 arm64 原生资产", () => {
+		expect(nativeTargetSpec("darwin", "arm64")).toEqual({
 			ortPlatform: "darwin",
-			ortArch: arch,
-			sharpPackage: `@img/sharp-darwin-${arch}`,
-			vectorPackage: `@sqliteai/sqlite-vector-darwin-${arch === "arm64" ? "arm64" : "x86_64"}`,
+			ortArch: "arm64",
+			sharpPackage: "@img/sharp-darwin-arm64",
+			vectorPackage: "@sqliteai/sqlite-vector-darwin-arm64",
 		});
+		expect(nativeTargetSpec("darwin", "x64")).toEqual({
+			ortPlatform: "darwin",
+			ortArch: "x64",
+			sharpPackage: "@img/sharp-darwin-x64",
+			vectorPackage: "@sqliteai/sqlite-vector-darwin-x86_64",
+		});
+	});
+
+	test("darwin 默认随构建机架构（不传 arch 时与原行为等价）", () => {
+		const host = process.arch === "arm64" ? "arm64" : "x64";
+		expect(nativeTargetSpec("darwin")).toEqual(nativeTargetSpec("darwin", host));
 	});
 
 	test("不支持的 target 直接抛错（不静默 fallback 到 host 平台）", () => {
@@ -136,21 +145,20 @@ describe("完整性护栏：ORT 原生绑定与模型权重缺失时必须抛错
 	// （原「模型权重完整性护栏」随模型内置方案移除：模型改为初始化下载，不随包。）
 });
 
-describe("electron-builder 配置：原生资产必须随包分发到 asar 之外", () => {
-	test("extraResources 映射 resources/{kernel,web,native/node_modules}（模型不随包，改为初始化下载）", async () => {
+describe("electron-builder 配置：原生资产由 afterPack 按 arch 分发（asar 之外）", () => {
+	test("web 走 extraResources；kernel/native 不再静态拷贝（防两种架构互相覆盖）", async () => {
 		const yml = await readFile(
 			join(import.meta.dir, "..", "electron-builder.yml"),
 			"utf8",
 		);
-		expect(yml).toContain("from: resources/kernel");
 		expect(yml).toContain("from: resources/web");
 		// 模型已改为初始化下载（kernel preloadModel → WA_PI_DIR/models），不得再随包内置
 		expect(yml).not.toContain("from: resources/models");
-		// 原生二进制：asar 内无法 dlopen；运行时由 main.cjs 链接到 runtime/node_modules
-		// ⚠️ from 必须直接指向 node_modules（源目录根下名为 node_modules 的那层会被 electron-builder
-		//    的 filter 无条件排掉，实测会让整包资产静默消失）
-		expect(yml).toContain("from: resources/native/node_modules");
-		expect(yml).toContain("to: native/node_modules");
+		// 双架构：kernel/native 按 arch 分目录放在 resources/<arch>/，由 afterPack 钩子
+		// 按 context.arch 拷入 app——电子构建器的一次调用会共用同一份 extraResources，
+		// 静态拷贝会让 arm64 包带上 x64 内核/原生库。
+		expect(yml).not.toContain("from: resources/kernel");
+		expect(yml).not.toContain("from: resources/native/node_modules");
 	});
 });
 

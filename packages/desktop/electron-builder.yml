@@ -18,24 +18,14 @@ files:
   - package.json
   - node_modules/**
 extraResources:
-  - from: resources/kernel
-    to: kernel
-    filter: ["**/*"]
   - from: resources/web
     to: web
     filter: ["**/*"]
-  # 原生依赖（onnxruntime-node / sharp / @sqliteai/sqlite-vector + 各自平台分包）：
-  #  ① 原生 .node/.dll 无法从 asar 内 dlopen → 必须落在 asar 之外（extraResources 天然如此）；
-  #  ② bun 编译产物的运行时解析根是 cwd/node_modules，**不是可执行文件同目录**
-  #     → 运行时由 main.cjs 的 linkNativeAssets 把 native/node_modules/* 链进
-  #       WA_PI_DIR/runtime/node_modules（= kernel 的 cwd）。
-  # 资产由 scripts/stage-native-assets.ts 按 --target 准备（交叉打包不会自动切换平台二进制）。
-  # ⚠️ from 必须直接指向 node_modules 本体：electron-builder 的 filter 会无条件排掉
-  #    「源目录根下名为 node_modules 的那一层」（fileMatcher 的 createFilter），
-  #    写 from: resources/native + to: native 会让整个 native/node_modules 静默消失（实测踩过）。
-  - from: resources/native/node_modules
-    to: native/node_modules
-    filter: ["**/*"]
+  # 内核与原生依赖（kernel / native）**不走 extraResources**：双架构时 electron-builder
+  # 一次调用共用同一份 extraResources，静态拷贝会让 arm64 包带上 x64 内核/原生库。
+  # 改为构建期按 arch 分目录（resources/<arch>/），由 scripts/after-pack.cjs 在签名前
+  # 按 context.arch 拷入 app 的 Contents/Resources/（asar 之外，原生库无法从 asar dlopen）。
+  # 原生 .node/.dylib 的运行时寻址与链接逻辑不变（main.cjs 的 linkNativeAssets）。
 asarUnpack:
   - resources/**
 win:
@@ -71,6 +61,9 @@ mac:
   target:
     - dmg
     - zip
+  # 双架构：文件名必须带 arch，否则 x64/arm64 产物同名互相覆盖，electron-updater
+  # 也无法按 arch 从 latest-mac.yml 选择正确的 zip。
+  artifactName: "WaPi-Setup-${version}-${arch}.${ext}"
   icon: src/assets/icon-mac.icns
   category: public.app-category.productivity
   hardenedRuntime: true

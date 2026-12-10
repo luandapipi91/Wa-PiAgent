@@ -8,7 +8,9 @@ import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	compileKernelBinary,
+	hostArch,
 	kernelBinaryName,
+	type TargetArch,
 } from "../../kernel/scripts/compile-binary";
 import kernelPkg from "../../kernel/package.json" with { type: "json" };
 
@@ -98,8 +100,19 @@ export function buildKernelManifest(opts: {
 	};
 }
 
+export async function buildWeb(): Promise<void> {
+	const webDir = join(RES, "web");
+	await rm(webDir, { recursive: true, force: true });
+	run("bun", ["--bun", "run", "--filter", "@wa-pi/frontend", "build"]);
+	await cp(join(ROOT, "packages", "frontend", "dist"), webDir, {
+		recursive: true,
+	});
+	console.log("[sidecar] ✅ resources/web 组装完成（所有 arch 共用）");
+}
+
 export async function buildSidecar(
 	target: "win" | "linux" | "darwin" | string,
+	arch: TargetArch = hostArch(),
 ) {
 	if (target !== "win" && target !== "linux" && target !== "darwin") {
 		throw new Error(
@@ -107,15 +120,15 @@ export async function buildSidecar(
 		);
 	}
 	// bun ≥1.4 支持 --target 交叉编译（首次编译会下载目标平台 runtime，~40MB），
-	// 故 mac 上可打 win/linux 包；target 为 darwin 时本机编译不传 --target。
-	const kernelDir = join(RES, "kernel");
-	const webDir = join(RES, "web");
-	await rm(RES, { recursive: true, force: true });
+	// 故 mac 上可打 win/linux 包；arch 与 host 相同不传 --target（本机编译）。
+	// 双架构：每个 arch 独立目录 resources/<arch>/kernel，afterPack 按 context.arch 拷入 app。
+	const kernelDir = join(RES, arch, "kernel");
+	await rm(kernelDir, { recursive: true, force: true });
 	await mkdir(kernelDir, { recursive: true });
 
 	// 1. WaPiKernel 单二进制（bun --compile；bridge 三文件经 --asset 嵌入产物 assets/）
 	const kernelBinary = join(kernelDir, kernelBinaryName(target));
-	await compileKernelBinary(kernelBinary, target);
+	await compileKernelBinary(kernelBinary, target, undefined, arch);
 
 	// 1b) 校验清单（壳/核一致性自检的真相源）：version 取应用版本（desktop package.json，
 	// 发版唯一升版点），exe 大小/哈希锁当次编译产物。NSIS 升级覆盖安装曾因 kernel 进程
@@ -143,7 +156,7 @@ export async function buildSidecar(
 		),
 	);
 	console.log(
-		`[sidecar] manifest.json 已写入（version=${appVersion} size=${exeStat.size}）`,
+		`[sidecar] manifest.json 已写入（version=${appVersion} arch=${arch} size=${exeStat.size}）`,
 	);
 
 	// 2. 依赖清单（package.json + bun.lock）：仅磁盘必需的 external 包。
@@ -161,13 +174,4 @@ export async function buildSidecar(
 	console.log(
 		"[sidecar] 已剔除 node_modules（首启 BUN_BE_BUN=1 动态安装；仅随包分发 package.json + bun.lock）",
 	);
-
-	// 3. web（前端 dist）
-	// --bun：vite bin shebang 为 #!/usr/bin/env node，系统 node v14 过旧不支持
-	// vite 8 的 ??= 语法（SyntaxError），强制用 bun runtime 执行（与 dev.ts 一致）。
-	run("bun", ["--bun", "run", "--filter", "@wa-pi/frontend", "build"]);
-	await cp(join(ROOT, "packages", "frontend", "dist"), webDir, {
-		recursive: true,
-	});
-	console.log("[sidecar] ✅ resources/kernel + resources/web 组装完成");
 }

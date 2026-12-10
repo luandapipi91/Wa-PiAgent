@@ -62,13 +62,26 @@ export function kernelBinaryName(target?: "win" | "linux" | "darwin"): string {
 	return plat === "win" ? "WaPiKernel.exe" : "WaPiKernel";
 }
 
-/** 目标平台 → bun --target 交叉编译参数（本机平台无需指定） */
+/** 目标架构（仅 x64/arm64；本项目不发布 ia32/armv7） */
+export type TargetArch = "x64" | "arm64";
+
+/** 构建机架构（未知/其他平台按 x64 处理，与历史行为一致） */
+export function hostArch(): TargetArch {
+	return process.arch === "arm64" ? "arm64" : "x64";
+}
+
+/** 目标平台 → bun --target 交叉编译参数。
+ *  win/linux 固定 x64（electron-builder 只出 x64）；
+ *  darwin 与构建机同 arch 时返回 undefined（本机编译，bun 默认 host 平台），
+ *  交叉 arch 时返回 bun-darwin-<arch>（Intel 构建机可出 arm64 包，反之亦然）。 */
 export function bunTargetFor(
 	target: "win" | "linux" | "darwin",
+	arch: TargetArch = hostArch(),
 ): string | undefined {
 	if (target === "win") return "bun-windows-x64";
 	if (target === "linux") return "bun-linux-x64";
-	return undefined; // darwin：本机编译，bun 默认 host 平台
+	// darwin：同 arch 走本机编译（不传 --target，保持原有行为）
+	return arch === hostArch() ? undefined : `bun-darwin-${arch}`;
 }
 
 /** bun build --compile 参数（纯函数，便于测试断言） */
@@ -76,6 +89,7 @@ export function buildCompileArgs(
 	outfile: string,
 	assetDir: string,
 	target?: "win" | "linux" | "darwin",
+	arch: TargetArch = hostArch(),
 ): string[] {
 	const args = [
 		"build",
@@ -90,7 +104,7 @@ export function buildCompileArgs(
 		"--outfile",
 		outfile,
 	];
-	const bunTarget = bunTargetFor(target!);
+	const bunTarget = bunTargetFor(target!, arch);
 	if (bunTarget) args.push("--target", bunTarget);
 	return args;
 }
@@ -152,7 +166,8 @@ export function resolveCompilerBun(candidates?: string[]): string | null {
 }
 
 /** 编译 kernel 单二进制到 outfile。用 process.execPath（真实 bun，≥1.4.0）避免 .cmd shim 问题。
- * target 传 win/linux 时用 --target 交叉编译（bun ≥1.4 支持，首次会下载目标平台 runtime）。
+ * target 传 win/linux 时用 --target 交叉编译（bun ≥1.4 支持，首次会下载目标平台 runtime）；
+ * arch 传入时按目标架构交叉（darwin-arm64 可在 Intel 构建机上产出）。
  * bunPath 可注入：PATH 首位可能是桌面端放的 bun shim（execPath 是打包内核自己，
  * 拿它编译会报 SectionExists），调用方（如打包链/打包态冒烟测试）可传真 bun 路径。 */
 export async function compileKernelBinary(
@@ -162,13 +177,14 @@ export async function compileKernelBinary(
 	// 宿主启动的 bash 里 PATH 首位是 shim、execPath 是打包内核，拿去 --compile 报
 	// SectionExists（2026-11-07 实测）；resolveCompilerBun 失败才回退 execPath（原行为）。
 	bunPath: string = resolveCompilerBun() ?? process.execPath,
+	arch: TargetArch = hostArch(),
 ): Promise<void> {
 	// 先把扩展源码与依赖打成预构建资产（web-access-deploy.ts packaged 分支读它）；
 	// 必须在 stageAssetDir 之前完成，否则 cpSync 找不到 assets/web-access.bundle.js。
 	await buildWebAccessBundle(join(KERNEL_SRC, "assets", "web-access.bundle.js"));
 	const assetDir = stageAssetDir();
 	try {
-		const args = buildCompileArgs(outfile, assetDir, target);
+		const args = buildCompileArgs(outfile, assetDir, target, arch);
 		console.log(`[compile] $ bun ${args.join(" ")}`);
 		const r = spawnSync(bunPath, args, { stdio: "inherit" });
 		if (r.status !== 0)

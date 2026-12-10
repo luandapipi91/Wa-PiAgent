@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { readdirSync, rmSync } from "node:fs";
 import {
   buildCompileArgs,
+  bunTargetFor,
   compileKernelBinary,
   stageAssetDir,
   EXTERNAL_PACKAGES,
@@ -59,9 +60,31 @@ test("buildCompileArgs: target=win 追加 --target bun-windows-x64（交叉编�
   expect(buildCompileArgs("/tmp/out/k", "/tmp/assets", "linux")).toContain(
     "bun-linux-x64",
   );
-  // darwin：本机编译不追加 --target
+  // darwin：本机 arch 不追加 --target（bun 默认 host 平台）
   const darwin = buildCompileArgs("/tmp/out/k", "/tmp/assets", "darwin");
   expect(darwin).not.toContain("--target");
+});
+
+test("buildCompileArgs: darwin 交叉 arch 追加 --target bun-darwin-<arch>（Intel 构建机出 arm64 包）", () => {
+  const host = process.arch === "arm64" ? "arm64" : "x64";
+  const cross = host === "arm64" ? "x64" : "arm64";
+  const args = buildCompileArgs("/tmp/out/k", "/tmp/assets", "darwin", cross);
+  expect(args).toContain("--target");
+  expect(args[args.indexOf("--target") + 1]).toBe(`bun-darwin-${cross}`);
+  // 显式传本机 arch 与不传等价（保持本机编译行为不变）
+  const same = buildCompileArgs("/tmp/out/k", "/tmp/assets", "darwin", host);
+  expect(same).not.toContain("--target");
+});
+
+test("bunTargetFor: win/linux 固定 x64；darwin 按显式 arch 交叉（arm64/x64）", () => {
+  expect(bunTargetFor("win")).toBe("bun-windows-x64");
+  expect(bunTargetFor("linux")).toBe("bun-linux-x64");
+  expect(bunTargetFor("darwin", "arm64")).toBe(
+    process.arch === "arm64" ? undefined : "bun-darwin-arm64",
+  );
+  expect(bunTargetFor("darwin", "x64")).toBe(
+    process.arch === "x64" ? undefined : "bun-darwin-x64",
+  );
 });
 
 test("EXTERNAL_PACKAGES: 只含原生 .node 依赖 @napi-rs/keyring", () => {

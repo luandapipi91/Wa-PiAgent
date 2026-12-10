@@ -32,12 +32,21 @@
 //    spec §4 要求按 --target 显式准备，这里对缺失的目标平台分包直接报错退出（宁失败不带病出包）。
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import { spawnSync } from "node:child_process";
 
 const ROOT = join(import.meta.dir, "..", "..", "..");
 const PKG = join(import.meta.dir, "..");
 const RES = join(PKG, "resources");
 const KERNEL_PKG_DIR = join(ROOT, "packages", "kernel");
+
+/** 目标架构（与 kernel/scripts/compile-binary.ts 的 TargetArch 对齐；本地定义避免跨包导入副作用） */
+export type TargetArch = "x64" | "arm64";
+
+/** 构建机架构（未知/其他平台按 x64 处理，与历史行为一致） */
+export function hostArch(): TargetArch {
+	return process.arch === "arm64" ? "arm64" : "x64";
+}
 
 /** 编译目标 → 原生资产的平台标识 */
 export interface NativeTargetSpec {
@@ -52,10 +61,13 @@ export interface NativeTargetSpec {
 
 /**
  * 目标平台的原生资产标识。
- * win/linux 固定 x64（electron-builder 只出 x64）；darwin **本机编译**（compile-binary 对 darwin
- * 不传 --target），故随构建机架构（Intel 构建机只能出 x64 包，见 spec §4）。
+ * win/linux 固定 x64（electron-builder 只出 x64）；darwin 按**显式 arch**（缺省随构建机），
+ * 交叉打包时显式传目标 arch（Intel 构建机可准备 arm64 资产，见 spec §4）。
  */
-export function nativeTargetSpec(target: string): NativeTargetSpec {
+export function nativeTargetSpec(
+	target: string,
+	arch: TargetArch = hostArch(),
+): NativeTargetSpec {
 	if (target === "win") {
 		return {
 			ortPlatform: "win32",
@@ -73,7 +85,6 @@ export function nativeTargetSpec(target: string): NativeTargetSpec {
 		};
 	}
 	if (target === "darwin") {
-		const arch = process.arch === "arm64" ? "arm64" : "x64";
 		return {
 			ortPlatform: "darwin",
 			ortArch: arch,
@@ -134,6 +145,83 @@ async function readPkgJson(dir: string): Promise<Record<string, unknown>> {
 	} catch {
 		return {};
 	}
+}
+
+/** 从主包的 optionalDependencies 取平台分包版本（交叉架构下载需要精确版本） */
+async function optionalDepVersion(pkgDir: string, name: string): Promise<string> {
+	const pkg = await readPkgJson(pkgDir);
+	const deps = pkg.optionalDependencies as Record<string, string> | undefined;
+	const v = deps?.[name];
+	if (!v) {
+		throw new Error(
+			`[native] ${pkgDir} 的 optionalDependencies 缺少 ${name}（无法确定交叉架构分包版本）`,
+		);
+	}
+	return v;
+}
+
+const NPM_MIRROR = "https://registry.npmmirror.com";
+
+/** 平台分包 tarball URL（与 libvips 运行时兜底同源，国内可用镜像） */
+export function platformTarballUrl(pkgName: string, version: string): string {
+	const base = pkgName.split("/").pop()!;
+	return `${NPM_MIRROR}/${pkgName}/-/${base}-${version}.tgz`;
+}
+
+/** 下载并解压平台分包 tarball 到 destDir（package/ 前缀 strip 1 层）。 */
+export async function downloadPlatformPackage(
+	pkgName: string,
+	version: string,
+	destDir: string,
+): Promise<void> {
+	const url = platformTarballUrl(pkgName, version);
+	const parent = dirname(destDir);
+	await mkdir(parent, { recursive: true });
+	// tar -C 要求目标目录已存在（不会自动创建）
+	await mkdir(destDir, { recursive: true });
+	const tgz = join(parent, `.tmp-${basename(destDir)}-${version}.tgz`);
+	try {
+		const res = await fetch(url);
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		await writeFile(tgz, new Uint8Array(await res.arrayBuffer()));
+		// 用相对路径 + cwd（Windows 的 tar 会把 C:\… 当远程主机，与 libvips-runtime 同口径）
+		const rel = relative(parent, destDir);
+		const r = spawnSync(
+			"tar",
+			["-xzf", basename(tgz), "--strip-components", "1", "-C", rel],
+			{ cwd: parent },
+		);
+		if (r.status !== 0) {
+			throw new Error(`tar 解压失败: ${String(r.stderr ?? "")}`);
+		}
+	} finally {
+		await rm(tgz, { force: true });
+	}
+}
+
+/** 解析平台分包目录：已装（host 平台）直接用；缺失（交叉 arch）→ 下载到 cacheDir。 */
+export async function resolvePlatformPackage(opts: {
+	name: string;
+	version: string;
+	fromDir: string;
+	cacheDir: string;
+}): Promise<string> {
+	try {
+		return resolvePackageDir(opts.name, opts.fromDir);
+	} catch {
+		// 交叉 arch：host node_modules 里没有目标平台分包 → 下方下载
+	}
+	const dest = join(opts.cacheDir, ...opts.name.split("/"));
+	if (existsSync(join(dest, "package.json"))) return dest;
+	await rm(dest, { recursive: true, force: true });
+	console.log(
+		`[native] 平台分包缺失（交叉架构），下载 ${opts.name}@${opts.version}`,
+	);
+	await downloadPlatformPackage(opts.name, opts.version, dest);
+	if (!existsSync(join(dest, "package.json"))) {
+		throw new Error(`[native] 下载后仍找不到 ${opts.name}/package.json（${dest}）`);
+	}
+	return dest;
 }
 
 /** 包的真实入口（package.json 的 main / exports["."]） */
@@ -249,12 +337,17 @@ export async function dirSize(dir: string): Promise<number> {
 }
 
 /**
- * 把原生依赖按目标平台复制到 resources/native。
- * 必须在 electron-builder 之前调用（resources/ 已由 buildSidecar 组装完 kernel + web）。
+ * 把原生依赖按目标平台 + 架构复制到 resources/<arch>/native。
+ * 必须在 electron-builder 之前调用（resources/<arch>/ 已由 buildSidecar 组装完 kernel）。
+ * 双架构：每个 arch 独立目录，afterPack 钩子按 context.arch 拷进 app（互不覆盖）。
  */
-export async function stageNativeAssets(target: "win" | "linux" | "darwin") {
-	const spec = nativeTargetSpec(target);
-	const nativeRoot = join(RES, "native");
+export async function stageNativeAssets(
+	target: "win" | "linux" | "darwin",
+	arch: TargetArch = hostArch(),
+) {
+	const spec = nativeTargetSpec(target, arch);
+	const nativeRoot = join(RES, arch, "native");
+	const cacheDir = join(RES, ".cache", "platform-packages");
 
 	// 模型不再随包内置（2026-10-09 改为初始化下载）：embedder 无 WA_PI_MODEL_DIR 时
 	// 显式把下载缓存落 WA_PI_DIR/models（用户目录持久可写），首启由 kernel 的
@@ -318,7 +411,12 @@ export async function stageNativeAssets(target: "win" | "linux" | "darwin") {
 	// 运行时有两条寻址路径：bun 编译产物的 fallback 直接找 <pkg>/sharp.node（实测走的这条），
 	// sharp 自己的 exports 映射指向 ./lib/*.node（普通 Node 解析）。两条都留着最稳。
 	const sharpPlatform = await stagePackage({
-		fromDir: resolvePackageDir(spec.sharpPackage, sharpDir),
+		fromDir: await resolvePlatformPackage({
+			name: spec.sharpPackage,
+			version: await optionalDepVersion(sharpDir, spec.sharpPackage),
+			fromDir: sharpDir,
+			cacheDir,
+		}),
 		nativeRoot,
 		name: spec.sharpPackage,
 	});
@@ -354,7 +452,12 @@ export async function stageNativeAssets(target: "win" | "linux" | "darwin") {
 	);
 	staged.push(
 		await stagePackage({
-			fromDir: resolvePackageDir(spec.vectorPackage, vectorDir),
+			fromDir: await resolvePlatformPackage({
+				name: spec.vectorPackage,
+				version: await optionalDepVersion(vectorDir, spec.vectorPackage),
+				fromDir: vectorDir,
+				cacheDir,
+			}),
 			nativeRoot,
 			name: spec.vectorPackage,
 		}),
@@ -376,12 +479,16 @@ export async function stageNativeAssets(target: "win" | "linux" | "darwin") {
 	// libsqlite3.dylib。dylib 是 build-sqlite-dylib.ts 的编译产物（gitignore，不入库）：
 	// 没编译过就报错退出——宁失败不带病出包（否则静默产出「macOS 语义检索不可用」的包）。
 	// win/linux 的 bun SQLite 可直接 loadExtension，无需此文件。
+	// 双架构：x64 用 libsqlite3.dylib（历史命名），arm64 用 libsqlite3-arm64.dylib；
+	// 交叉打包必须显式编译目标 arch，否则会拷入架构不符的 dylib（运行时 dlopen 失败）。
 	if (spec.ortPlatform === "darwin") {
-		const dylibSrc = join(KERNEL_PKG_DIR, "assets", "sqlite", "libsqlite3.dylib");
+		const dylibName =
+			arch === "arm64" ? "libsqlite3-arm64.dylib" : "libsqlite3.dylib";
+		const dylibSrc = join(KERNEL_PKG_DIR, "assets", "sqlite", dylibName);
 		if (!existsSync(dylibSrc)) {
 			throw new Error(
 				`[native] macOS 语义检索需要 ${dylibSrc}（编译产物不入库）\n` +
-					`  先跑 bun run scripts/build-sqlite-dylib.ts 生成后再打包`,
+					`  先跑 bun run scripts/build-sqlite-dylib.ts --arch=${arch} 生成后再打包`,
 			);
 		}
 		const dylibDir = join(nativeRoot, "node_modules", "wa-pi-sqlite-dylib");
@@ -397,7 +504,7 @@ export async function stageNativeAssets(target: "win" | "linux" | "darwin") {
 
 	const totalMB = (await dirSize(nativeRoot)) / (1024 * 1024);
 	console.log(
-		`[native] 目标 ${target}（${spec.ortPlatform}/${spec.ortArch}）：` +
+		`[native] 目标 ${target}/${arch}（${spec.ortPlatform}/${spec.ortArch}）：` +
 			staged
 				.map((s) => `${s.name}${s.entry ? `(+${s.entry})` : ""}`)
 				.join(" / ") +
