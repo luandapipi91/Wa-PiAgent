@@ -3,6 +3,7 @@
 - feat(kernel): fs:search 新增可选 skipDirs，面板传 node_modules/.git；不传时行为与现状一致，现有 4 个调用方不受影响
 - fix(kernel): /api/fs/search 的终局帧改经 SSE 广播（responseTypes: []）——此前终局结果只进 HTTP 响应体，而前端只监听事件通道，成功搜索的完成回调在生产里永不触发（转圈不停、结果不排序），现有文件选择器同样受影响
 - fix(frontend): searchFilesStream 按 root 记终态——请求失败只结束该 root、其余继续收结果；请求超时不误收尾（结果走事件通道）
+- fix(frontend): 命令面板技能/智能体列表的 store selector 改用稳定空数组回退——字段缺失时每次快照都返回新数组，触发 Maximum update depth exceeded 无限重渲染
 
 ## 2026-12-09
 - chore(release): 0.12.6 发版（只改尾号；mac zip 208929150 / win exe 188228776）——随包收入提问卡片作答草稿保留修复（2e6fb8c8，草稿抽成 AskDrafts 由 AskDock 按 toolCallId 持有）；发布说明按实际改动写（修复 1）
