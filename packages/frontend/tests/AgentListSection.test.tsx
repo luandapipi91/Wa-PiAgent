@@ -5,6 +5,28 @@ import { useAgentsStore } from "../src/store/agents";
 
 afterEach(() => cleanup());
 
+test("放大镜位于标题与数量角标之间（数字左边）", () => {
+  useAgentsStore.setState({ list: [
+    { displayName: "a1", avatar: "", avatarColor: "#4f46e5-#2563eb", description: "", model: null, thinking: null, tools: [], skills: [], mcpServers: [], partners: {} },
+  ] } as any);
+  render(<AgentListSection onMore={() => {}} />);
+  const section = screen.getByTestId("agent-list-section");
+  const order = Array.from(
+    section.querySelectorAll('[data-testid="agent-collapsed"], [data-testid="agent-search"], [data-testid="agent-collapsed-more"]'),
+  ).map((n) => n.getAttribute("data-testid"));
+  // 智能体 ｜ 🔍 ｜ 9 ›
+  expect(order).toEqual(["agent-collapsed", "agent-search", "agent-collapsed-more"]);
+  expect(screen.getByTestId("agent-collapsed-more").textContent).toContain("1");
+});
+
+test("点击数量角标（数字与箭头）同样打开宫格", () => {
+  useAgentsStore.setState({ list: [] } as any);
+  const onMore = mock(() => {});
+  render(<AgentListSection onMore={onMore} />);
+  fireEvent.click(screen.getByTestId("agent-collapsed-more"));
+  expect(onMore).toHaveBeenCalledTimes(1);
+});
+
 test("渲染折叠栏：标题 + 数量角标 + 箭头", () => {
   useAgentsStore.setState({ list: [
     { displayName: "a1", avatar: "", avatarColor: "#4f46e5-#2563eb", description: "", model: null, thinking: null, tools: [], skills: [], mcpServers: [], partners: {} },
