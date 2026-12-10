@@ -474,7 +474,10 @@ export function textToHtml(
  * 文件引用请走 #[x] token（展开后自动带锚）。已知边界：路径含空格时 \S+ 截断
  * （与 expandTokens 展开不转义空格的既有边界一致）。
  */
-export function restoreFilePathTokens(text: string): string {
+export function restoreFilePathTokens(text?: string): string {
+  // 消息文本来自持久化数据，历史/异常数据可能缺字段（undefined）：直接 replace 会抛
+  // "Cannot read properties of undefined"（2026-12-10 同类事故），非字符串按空文本处理。
+  if (typeof text !== "string") return "";
   return text.replace(/#path:(\S+)/g, "#[path:$1]");
 }
 
@@ -484,7 +487,9 @@ const ATTACHMENT_TAIL_RE = /\n\nAttachments:\n\[[\s\S]*?\]$/;
 
 /** 从消息文本的附件尾段提取附件路径列表（无尾段 → 空数组）。
  *  「重新发送」靠它把历史消息（pi 落盘的只留路径）的附件找回。 */
-export function parseAttachmentTailPaths(text: string): string[] {
+export function parseAttachmentTailPaths(text?: string): string[] {
+  // 同上：text 缺失（历史消息）时返回空数组，不抛 undefined.match。
+  if (typeof text !== "string") return [];
   const m = text.match(ATTACHMENT_TAIL_RE);
   if (!m) return [];
   return [...m[0].matchAll(/path:([^,\]]+)/g)].map((x) => x[1].trim());

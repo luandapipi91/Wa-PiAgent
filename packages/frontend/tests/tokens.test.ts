@@ -547,3 +547,11 @@ test("renderAttachmentTail：剥尾段后的正文 + chip 与解析/生成两步
   expect(body).toBe("处理一下");
   expect(html).toBe(attachmentPathsToHtml(parseAttachmentTailPaths(text)));
 });
+
+test("restoreFilePathTokens / parseAttachmentTailPaths：undefined 入参（历史消息缺字段）→ 空结果，不抛", () => {
+	// 与 2026-12-10 「Cannot read properties of undefined (reading 'matchAll')」同一类
+	// 数据边界：消息/委派文本来自持久化数据，历史或异常数据可能缺字段。
+	expect(restoreFilePathTokens(undefined as unknown as string)).toBe("");
+	expect(parseAttachmentTailPaths(undefined as unknown as string)).toEqual([]);
+	expect(parseAttachmentTailPaths(null as unknown as string)).toEqual([]);
+});

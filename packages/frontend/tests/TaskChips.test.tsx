@@ -88,3 +88,25 @@ test("空任务且无附件 → 返回 null（不渲染占位）", () => {
 	expect(container.childElementCount).toBe(0);
 	cleanup();
 });
+
+test("task 为 undefined（历史/异常委派数据缺字段）→ 不崩，渲染空容器", () => {
+	// 现场（2026-12-10 用户反馈）：ErrorBoundary 显示
+	// "Cannot read properties of undefined (reading 'matchAll')"。
+	// 根因：委派卡片的任务文本来自持久化 tool 参数（args.tasks[].task），
+	// 旧数据/模型漏字段时 tk.task 是 undefined，直接进 parseExpandedTask(text.matchAll)。
+	const { container } = render(<TaskChips task={undefined as unknown as string} />);
+	expect(container.childElementCount).toBe(0);
+	cleanup();
+});
+
+test("task 为 undefined 但带附件 → 仍渲染附件 chip（文本部分按空处理）", () => {
+	const { container } = render(
+		<TaskChips
+			task={undefined as unknown as string}
+			attachments={[{ kind: "file", name: "报告.pdf", path: "/up/2.pdf", size: 1 }]}
+		/>,
+	);
+	expect(screen.getByText("报告.pdf")).toBeTruthy();
+	expect(container.textContent).toContain("报告.pdf");
+	cleanup();
+});

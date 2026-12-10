@@ -20,8 +20,14 @@ const SEGMENT_RE = /\/skill:(\S+)|#path:(\S+)/g;
 
 /**
  * 解析展开后的任务文本为段落序列。无匹配 → 单个 text 段；空串 → 空数组。
+ *
+ * 容错（2026-12-10 线上事故）：入参来自持久化 tool 参数（args.tasks[].task）与
+ * 转录解析，历史/异常数据可能缺字段（undefined）——旧实现直接 text.matchAll，
+ * 渲染层报 “Cannot read properties of undefined (reading 'matchAll')” 整页 ErrorBoundary。
+ * 非字符串一律按空文本处理（与“空串 → 空数组”同语义）。
  */
-export function parseExpandedTask(text: string): ExpandedTaskSegment[] {
+export function parseExpandedTask(text?: string): ExpandedTaskSegment[] {
+	if (typeof text !== "string" || text.length === 0) return [];
 	const segs: ExpandedTaskSegment[] = [];
 	let last = 0;
 	for (const m of text.matchAll(SEGMENT_RE)) {

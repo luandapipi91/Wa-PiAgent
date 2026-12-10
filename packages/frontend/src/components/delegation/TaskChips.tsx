@@ -17,8 +17,9 @@ const ICON_BY_KIND: Record<AttachmentRef["kind"], IconName> = {
 };
 
 interface Props {
-	/** 已展开的任务文本（$技能/#文件 已按 expandTokens 规则展开为 /skill:x、#path:x） */
-	task: string;
+	/** 已展开的任务文本（$技能/#文件 已按 expandTokens 规则展开为 /skill:x、#path:x）。
+	 *  可缺省：历史/异常委派数据可能少 task 字段（见 parseExpandedTask 容错注释）。 */
+	task?: string;
 	/** 该任务随带的附件（只读展示，不可移除） */
 	attachments?: AttachmentRef[];
 	className?: string;
