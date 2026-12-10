@@ -226,6 +226,7 @@ test("图片扩展名芯片点击 → 打开媒体画廊（mediaPreview），不
 		items: [{ src: "out/logo-blue.png", kind: "image", name: "logo-blue.png" }],
 		index: 0,
 		sessionId: "s1",
+		gallery: "message",
 	});
 	expect(useSessionStore.getState().filePreview).toBeNull();
 });
@@ -246,6 +247,7 @@ test("视频芯片点击 → 按传入的 mediaItems 清单定位画廊起点（
 		items,
 		index: 1,
 		sessionId: "s1",
+		gallery: "message",
 	});
 });
 

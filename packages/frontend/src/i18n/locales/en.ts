@@ -422,6 +422,10 @@ const en = {
 			shellCopyOutput: "Copy output",
 			shellCopied: "Copied",
 		},
+		// Media preview (gallery)
+		mediaPreview: {
+			browseDir: "Browse same folder",
+		},
 		imageAnnotator: {
 			annotate: "Annotate",
 			toolArrow: "Arrow",

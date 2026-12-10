@@ -36,9 +36,12 @@ export function InlineVideo({
 		const norm = src.replace(/\\/g, "/");
 		const idx = items.findIndex((it) => it.src === norm && it.kind === "video");
 		const list = idx >= 0 ? items : [{ src, kind: "video" as const, name }];
+		// 消息内集合：左右切换只在本条消息的媒体间，需要同目录时用预览窗的「浏览同目录」
 		useSessionStore
 			.getState()
-			.openMediaPreview(list, idx >= 0 ? idx : 0, sessionId);
+			.openMediaPreview(list, idx >= 0 ? idx : 0, sessionId, {
+				gallery: "message",
+			});
 	};
 	return (
 		<span className="group relative block max-w-full my-1" data-testid="inline-video">

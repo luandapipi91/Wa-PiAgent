@@ -129,15 +129,30 @@ test("对话媒体：缩略图网格 + 内联视频 + 画廊切换 + 视频复�
 	// 2) 围栏块内视频路径 → 内联播放器（请求被 stall，元素稳定存在）
 	await expect(page.getByTestId("inline-video").locator("video")).toBeVisible();
 
-	// 3) 点击第 1 张图 → 画廊弹窗；缩略图条改为「同目录」（gallery/ 内 4 项：1 视频 + 3 图）
+	// 3) 点击第 1 张图 → 画廊弹窗；聊天内入口先按「本条消息的媒体」切换（消息内 4 项：
+	//    文档顺序 shot-a → shot-b → clip.mp4 → shot-c）
 	await grid.getByTestId("md-image-card").first().click();
 	await expect(page.getByTestId("media-preview-modal")).toBeVisible();
 	await expect(page.getByTestId("media-thumbs")).toBeVisible();
 	await expect(page.getByTestId("media-thumb")).toHaveCount(4);
-	// 当前项定位到该图在目录清单中的位置（自然序：clip.mp4, shot-a, shot-b, shot-c）
-	await expect(page.getByTestId("media-counter")).toHaveText("2 / 4");
+	await expect(page.getByTestId("media-counter")).toHaveText("1 / 4");
 
-	// 4) 右箭头在同一目录内切换（3/4、4/4 为图片），循环回 1/4 的视频项
+	// 4) 右箭头在消息内集合切换（不是被同目录历史文件顶替）
+	await page.getByTestId("media-next").click();
+	await expect(page.getByTestId("media-counter")).toHaveText("2 / 4");
+	await page.getByTestId("media-next").click();
+	await expect(page.getByTestId("media-counter")).toHaveText("3 / 4");
+	await expect(page.getByTestId("media-video")).toBeVisible();
+	await page.getByTestId("media-next").click();
+	await expect(page.getByTestId("media-counter")).toHaveText("4 / 4");
+	await page.getByTestId("media-next").click();
+	await expect(page.getByTestId("media-counter")).toHaveText("1 / 4");
+
+	// 4.5) 「浏览同目录」→ 换成目录清单（自然序 clip.mp4, shot-a, shot-b, shot-c），
+	//      当前项 shot-a 定位到 2/4；之后在目录内循环
+	await page.getByTestId("media-browse-dir").click();
+	await expect(page.getByTestId("media-counter")).toHaveText("2 / 4");
+	await expect(page.getByTestId("media-thumb")).toHaveCount(4);
 	await page.getByTestId("media-next").click();
 	await expect(page.getByTestId("media-counter")).toHaveText("3 / 4");
 	await page.getByTestId("media-next").click();
@@ -202,7 +217,7 @@ test("对话媒体：缩略图网格 + 内联视频 + 画廊切换 + 视频复�
 	expect(Math.abs(reopened.height - afterResize.height)).toBeLessThan(2);
 	await page.keyboard.press("Escape");
 
-	// 7) 反引号路径芯片（行内 code 媒体路径）已渲染为图片卡片；点击 → 同目录清单定位到 shot-c（第 4 项）
+	// 7) 反引号路径芯片（行内 code 媒体路径）已渲染为图片卡片；点击 → 消息内集合定位到 shot-c（第 4 项）
 	const cards = page.getByTestId("md-image-card");
 	await expect(cards).toHaveCount(3); // 网格 2 张 + 芯片场景 1 张
 	await cards.nth(2).click();
@@ -238,14 +253,14 @@ test("对话媒体：画廊图片缩放控件（− % + 与键盘 +/−/0，视�
 	await row.click();
 	await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 10_000 });
 
-	// 打开画廊：第 1 张图 → 同目录清单定位到 2/4（shot-a，图片项）
+	// 打开画廊：第 1 张图 → 消息内集合 1/4（shot-a，图片项）
 	const grid = page.getByTestId("md-image-grid");
 	await expect(grid).toBeVisible({ timeout: 10_000 });
 	await grid.getByTestId("md-image-card").first().click();
 	await expect(page.getByTestId("media-preview-modal")).toBeVisible();
-	await expect(page.getByTestId("media-counter")).toHaveText("2 / 4");
+	await expect(page.getByTestId("media-counter")).toHaveText("1 / 4");
 
-	// 控件位置：顶部栏内顺序 = 计数 → 缩小 → 百分比 → 放大 → 复制 → 关闭
+	// 控件位置：顶部栏内顺序 = 计数 → 浏览同目录 → 缩小 → 百分比 → 放大 → 复制 → 关闭
 	const order = await page
 		.locator("[data-modal-drag-handle] [data-testid]")
 		.evaluateAll((els) =>
@@ -253,6 +268,7 @@ test("对话媒体：画廊图片缩放控件（− % + 与键盘 +/−/0，视�
 		);
 	expect(order).toEqual([
 		"media-counter",
+		"media-browse-dir",
 		"media-zoom-out",
 		"media-zoom-percent",
 		"media-zoom-in",
@@ -284,7 +300,9 @@ test("对话媒体：画廊图片缩放控件（− % + 与键盘 +/−/0，视�
 	await expect(percent).toHaveText("100%");
 	await expect(img).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)");
 
-	// 视频项（← 到 1/4 clip.mp4）：缩放控件与百分比都不渲染，复制/关闭仍在
+	// 视频项（消息内第 3 项 clip.mp4）：← 两次到视频，缩放控件与百分比都不渲染，复制/关闭仍在
+	await page.getByTestId("media-prev").click();
+	await expect(page.getByTestId("media-counter")).toHaveText("4 / 4");
 	await page.getByTestId("media-prev").click();
 	await expect(page.getByTestId("media-video")).toBeVisible();
 	await expect(page.getByTestId("media-zoom-out")).toHaveCount(0);

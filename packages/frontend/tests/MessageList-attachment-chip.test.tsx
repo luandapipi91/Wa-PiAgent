@@ -216,3 +216,50 @@ test("占位后再次 error 不重复处理（无循环）", () => {
 	expect(img.getAttribute("src")).toBe(after);
 	expect(img.classList.contains("chip-attachment-thumb-broken")).toBe(true);
 });
+
+// ── 同一条消息的多张图片附件：画廊取整条消息的媒体集合（按出现顺序），不再被同目录顶替 ──
+
+test("4 张图片附件点第 2 张 → 画廊 items 为整条消息的 4 张（顺序同消息），index=1，gallery=message", () => {
+	const paths = [
+		"/tmp/uploads/a.png",
+		"/tmp/uploads/b.png",
+		"/tmp/uploads/c.png",
+		"/tmp/uploads/d.png",
+	];
+	render(
+		<MessageRow
+			row={userRow(
+				`看下这个\n\nAttachments:\n${paths.map((p) => `[path:${p}]`).join("\n")}`,
+			)}
+			sessionId={SID}
+		/>,
+	);
+	const chips = document.querySelectorAll(".chip-attachment");
+	expect(chips.length).toBe(4);
+	fireEvent.click(chips[1]);
+	const mp = (useSessionStore.getState() as any).mediaPreview;
+	expect(mp.items.map((i: any) => i.src)).toEqual(paths);
+	expect(mp.index).toBe(1);
+	expect(mp.gallery).toBe("message");
+});
+
+test("附件里图片与视频混合 → 画廊只收媒体（跳过文本），点击定位到对应媒体序号", () => {
+	render(
+		<MessageRow
+			row={userRow(
+				"看下这个\n\nAttachments:\n[path:/tmp/uploads/a.png]\n[path:/tmp/uploads/notes.txt]\n[path:/tmp/uploads/clip.mp4]",
+			)}
+			sessionId={SID}
+		/>,
+	);
+	const chips = document.querySelectorAll(".chip-attachment");
+	// 点第 3 个 chip（clip.mp4）：媒体清单是 [a.png, clip.mp4]，索引 1
+	fireEvent.click(chips[2]);
+	const mp = (useSessionStore.getState() as any).mediaPreview;
+	expect(mp.items.map((i: any) => i.src)).toEqual([
+		"/tmp/uploads/a.png",
+		"/tmp/uploads/clip.mp4",
+	]);
+	expect(mp.index).toBe(1);
+	expect(mp.gallery).toBe("message");
+});

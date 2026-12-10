@@ -99,7 +99,9 @@ export function createMarkdownComponents(
 											onClick={() =>
 												useSessionStore
 													.getState()
-													.openMediaPreview(resolveItems(), Math.max(idx, 0), sessionId)
+													.openMediaPreview(resolveItems(), Math.max(idx, 0), sessionId, {
+														gallery: "message",
+													})
 											}
 											className="absolute inset-0 flex items-center justify-center rounded-md bg-black/55 text-white text-[calc(18px*var(--font-scale))] font-semibold cursor-pointer"
 										>

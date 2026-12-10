@@ -49,6 +49,7 @@ test("点击放大按钮打开画廊（视频项）", () => {
 		items: ITEMS,
 		index: 0,
 		sessionId: "s1",
+		gallery: "message",
 	});
 });
 

@@ -407,6 +407,10 @@ const zh = {
 			shellCopyOutput: "复制输出",
 			shellCopied: "已复制",
 		},
+		// 媒体预览窗（画廊）
+		mediaPreview: {
+			browseDir: "浏览同目录",
+		},
 		imageAnnotator: {
 			annotate: "标注",
 			toolArrow: "箭头",

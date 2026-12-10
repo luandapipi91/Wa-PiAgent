@@ -33,7 +33,9 @@ import {
  *  单媒体退化为纯预览（隐藏箭头/缩略图条/计数器）。图片用 ZoomableImage 缩放视口，
  *  图片顶部栏（计数之后）提供 − % + 缩放控件与键盘 +/−/0（视频项不显示）；
  *  视频全尺寸 <video controls autoplay>。点遮罩不关闭（与 FilePreviewModal 同款防误触）。
- *  按住标题栏可拖动窗口移动位置，右下角手柄可拖动调整大小；尺寸与位置均持久化，重开保持。 */
+ *  按住标题栏可拖动窗口移动位置，右下角手柄可拖动调整大小；尺寸与位置均持久化，重开保持。
+ *  数据源两种：聊天内入口（gallery=message）左右只在本条消息的媒体间切换，顶栏
+ *  「浏览同目录」按钮才换成同目录清单；文件系统入口（gallery=dir）打开即按同目录列。 */
 /** 某一项是否可标注：图片 + annotatablePath 指向同一文件 + 扩展名在白名单 */
 function annotatableItem(
 	preview: NonNullable<
@@ -57,8 +59,8 @@ export function MediaPreviewModal() {
 	const addToast = useToastStore((s) => s.add);
 	// 标注保存后 revision 变化 → 主图与缩略图条换上带新版本号的 URL（键与 bump 同一口径：item.src）
 	const revisions = useImageRevisionStore((s) => s.revisions);
-	// 同目录画廊：打开时按当前文件所在目录重建 items（图片 + 视频，名称自然序）
-	useDirGallery();
+	// 同目录画廊：gallery=dir 时打开按当前文件所在目录重建 items；message 模式提供手动入口
+	const { canBrowseDir, browseDir } = useDirGallery();
 	const index = preview?.index ?? 0;
 	const count = preview?.items.length ?? 0;
 	// 缩放命令与百分比：zoom 状态在 ZoomableImage 内部，命令经 ref 下发、百分比经回调上报
@@ -224,6 +226,17 @@ export function MediaPreviewModal() {
 							</span>
 						)}
 					</span>
+					{/* 消息内集合 → 同目录：聊天里点图先只看本条消息的媒体，想看同目录时才切换 */}
+					{canBrowseDir && !inAnnotator && (
+						<button
+							className="fv-btn"
+							onClick={browseDir}
+							title={t("blocks.mediaPreview.browseDir")}
+							data-testid="media-browse-dir"
+						>
+							<Icon name="folder" size={12} />
+						</button>
+					)}
 					{/* 缩放控件：计数之后、复制按钮之前，仅图片项（− % +）；标注态下控标注画布同一套 zoom */}
 					{isImage && (
 						<>

@@ -106,9 +106,12 @@ export function FilePill({
         (it) =>
           it.kind === kind && resolveAbsolutePath(it.src, sessionId) === abs,
       );
+      // 消息内集合：左右切换只在本条消息的媒体间，需要同目录时用预览窗的「浏览同目录」
       useSessionStore
         .getState()
-        .openMediaPreview(items, Math.max(idx, 0), sessionId);
+        .openMediaPreview(items, Math.max(idx, 0), sessionId, {
+          gallery: "message",
+        });
       return;
     }
     openFileOrPreview(abs, sessionId);

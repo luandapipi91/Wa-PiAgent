@@ -79,3 +79,27 @@ test("setMediaPreviewIndex：弹窗未打开时为空操作", () => {
 	useSessionStore.getState().setMediaPreviewIndex(1);
 	expect(useSessionStore.getState().mediaPreview).toBeNull();
 });
+
+// ── 画廊数据源：dir=同目录（文件系统入口，默认）；message=消息内集合（聊天内入口） ──
+
+test("openMediaPreview：gallery 默认 dir，显式传 message 时按消息内集合", () => {
+	useSessionStore.getState().openMediaPreview(ITEMS, 0, "s1");
+	expect(useSessionStore.getState().mediaPreview!.gallery).toBe("dir");
+	useSessionStore.getState().openMediaPreview(ITEMS, 0, "s1", {
+		gallery: "message",
+	});
+	expect(useSessionStore.getState().mediaPreview!.gallery).toBe("message");
+});
+
+test("setMediaPreviewItems：第三参把 gallery 切到 dir（浏览同目录后不再回消息集合）", () => {
+	useSessionStore.getState().openMediaPreview(ITEMS, 0, "s1", {
+		gallery: "message",
+	});
+	const openId = useSessionStore.getState().mediaPreview!.openId;
+	const next: MediaItem[] = [{ src: "/d/a.png", kind: "image", name: "a.png" }];
+	useSessionStore.getState().setMediaPreviewItems(next, 0, "dir");
+	const st = useSessionStore.getState().mediaPreview!;
+	expect(st.gallery).toBe("dir");
+	expect(st.items).toBe(next);
+	expect(st.openId).toBe(openId);
+});

@@ -431,3 +431,69 @@ test("单张图片（无同目录画廊）也渲染缩放控件", () => {
 	fireEvent.click(screen.getByTestId("media-zoom-in"));
 	expect(screen.getByTestId("media-zoom-percent").textContent).toBe("125%");
 });
+
+// ─── 消息内画廊（gallery=message）：聊天里点图先在本条消息的媒体间切换 ───
+
+const MSG_ITEMS: MediaItem[] = [
+	{ src: `${DIR}/shot-a.png`, kind: "image", name: "shot-a.png" },
+	{ src: `${DIR}/shot-10.png`, kind: "image", name: "shot-10.png" },
+	{ src: `${DIR}/clip.mp4`, kind: "video", name: "clip.mp4" },
+];
+
+test("消息内画廊：打开时不列目录，左右只在本条消息的媒体间按顺序切换", () => {
+	useSessionStore
+		.getState()
+		.openMediaPreview(MSG_ITEMS, 0, "s1", { gallery: "message" });
+	render(<MediaPreviewModal />);
+	expect(screen.getByTestId("media-counter").textContent).toBe("1 / 3");
+	expect(fake.calls.some((c) => c.type === "fs:listDir")).toBe(false);
+	// 顺序按消息内集合，而不是目录自然序（目录里 shot-10 在 shot-a 之后）
+	fireEvent.click(screen.getByTestId('media-next'));
+	expect(screen.getByTestId('media-counter').textContent).toBe('2 / 3');
+	fireEvent.click(screen.getByTestId('media-next'));
+	expect(screen.getByTestId('media-counter').textContent).toBe('3 / 3');
+	expect(screen.getByTestId('media-video')).toBeTruthy();
+});
+
+test("消息内画廊：「浏览同目录」→ 换成目录清单并定位当前项，之后在目录内切换", async () => {
+	useSessionStore
+		.getState()
+		.openMediaPreview(MSG_ITEMS, 1, "s1", { gallery: "message" });
+	render(<MediaPreviewModal />);
+	expect(screen.getByTestId("media-browse-dir")).toBeTruthy();
+	fireEvent.click(screen.getByTestId("media-browse-dir"));
+	// 当前项 shot-10.png 在目录自然序（clip.mp4, shot-2.png, shot-10.png, shot-a.png）里是第 3 项
+	await waitFor(() =>
+		expect(screen.getByTestId("media-counter").textContent).toBe("3 / 4"),
+	);
+	expect(useSessionStore.getState().mediaPreview!.gallery).toBe("dir");
+	expect(
+		fake.calls.filter((c) => c.type === "fs:listDir").length,
+	).toBe(1);
+	fireEvent.click(screen.getByTestId("media-next"));
+	expect(screen.getByTestId("media-counter").textContent).toBe("4 / 4");
+});
+
+test("消息内画廊：单张图片也提供「浏览同目录」入口（单张自身无计数/箭头）", async () => {
+	useSessionStore
+		.getState()
+		.openMediaPreview([MSG_ITEMS[0]], 0, "s1", { gallery: "message" });
+	render(<MediaPreviewModal />);
+	expect(screen.queryByTestId("media-counter")).toBeNull();
+	expect(screen.queryByTestId("media-next")).toBeNull();
+	fireEvent.click(screen.getByTestId("media-browse-dir"));
+	await waitFor(() =>
+		expect(screen.getByTestId("media-counter").textContent).toBe("4 / 4"),
+	);
+	expect(screen.getByTestId("media-thumbs")).toBeTruthy();
+});
+
+test("消息内画廊：远程 URL 没有可列目录 → 不显示「浏览同目录」", () => {
+	useSessionStore.getState().openMediaPreview(ITEMS, 0, "s1", {
+		gallery: "message",
+	});
+	render(<MediaPreviewModal />);
+	expect(screen.queryByTestId('media-browse-dir')).toBeNull();
+	// 远程项也在消息内集合里：仍按 3 项切换（缩略图条照常显示）
+	expect(screen.getByTestId('media-counter').textContent).toBe('1 / 3');
+});

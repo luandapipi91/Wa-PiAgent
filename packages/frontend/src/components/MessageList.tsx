@@ -61,6 +61,7 @@ import {
 	splitMediaParagraphs,
 	collectMediaItems,
 	mediaUrlTransform,
+	sameFilePath,
 	type MediaItem,
 } from "./blocks/media-utils";
 import { ThinkingCard } from "./blocks/ThinkingCard";
@@ -89,17 +90,49 @@ import {
 	restoreKnownCommands,
 } from "../quick-invoke/tokens";
 
+/** 消息内媒体清单：附件路径 → 图片/视频项（按出现顺序，同一文件只留首次）。
+ *  用绝对路径做 src（附件尾段多为绝对路径，相对路径按项目 cwd 补全），与画廊定位同口径。 */
+function mediaItemsFromAttachmentPaths(
+	paths: string[],
+	sessionId: string,
+): MediaItem[] {
+	const items: MediaItem[] = [];
+	for (const p of paths) {
+		const abs = resolveAbsolutePath(p, sessionId);
+		const kind = mediaKindOf(abs);
+		if (!kind) continue;
+		if (items.some((it) => sameFilePath(it.src, abs))) continue;
+		items.push({ src: abs, kind, name: abs.split("/").pop() || abs });
+	}
+	return items;
+}
+
 /** 消息内附件 chip（「附件:文件名」）点击：图片/视频 → 媒体画廊，其余 → 文件预览。
  *  与 FilePill 同一分发口径（openFileOrPreview 内部再分发 html → 浏览器面板）。
- *  路径按项目 cwd 补全：chip 的 data-token 存路径原文（上传多在上传目录，为绝对路径）。 */
-function openAttachmentChip(rawPath: string, sessionId: string): void {
+ *  路径按项目 cwd 补全：chip 的 data-token 存路径原文（上传多在上传目录，为绝对路径）。
+ *  画廊以 gallery=message 打开，items 取「整条消息的附件媒体」（siblingPaths）——
+ *  多条图片附件能按 图1→图2→图3 顺序切换，而不是被同目录历史文件顶替。 */
+function openAttachmentChip(
+	rawPath: string,
+	sessionId: string,
+	siblingPaths?: string[],
+): void {
 	const abs = resolveAbsolutePath(rawPath, sessionId);
 	const kind = mediaKindOf(abs);
 	if (kind) {
-		const name = abs.split("/").pop() || abs;
-		useSessionStore
-			.getState()
-			.openMediaPreview([{ src: abs, kind, name }], 0, sessionId);
+		const siblings = siblingPaths?.length ? siblingPaths : [rawPath];
+		const all = mediaItemsFromAttachmentPaths(siblings, sessionId);
+		const idx = all.findIndex(
+			(it) => it.kind === kind && sameFilePath(it.src, abs),
+		);
+		useSessionStore.getState().openMediaPreview(
+			idx >= 0
+				? all
+				: [{ src: abs, kind, name: abs.split("/").pop() || abs }],
+			idx >= 0 ? idx : 0,
+			sessionId,
+			{ gallery: "message" },
+		);
 		return;
 	}
 	openFileOrPreview(abs, sessionId);
@@ -1728,16 +1761,21 @@ export const MessageRow = memo(function MessageRow({
 		// 附件 chip 接在正文后（尾段本就在消息末尾）。
 		// 正文没有尾段时（乐观占位 / 发送失败无 pi 回声），用消息上本地保留的附件引用补 chip
 		// ——与「重新发送」取附件同源，避免「带着附件却看不到附件」的观感。
+		const localAttachmentPaths = (row.main.attachments ?? [])
+			.filter((a) => "path" in a)
+			.map((a) => (a as { path: string }).path);
 		const localChipHtml = attachmentHtml
 			? ""
-			: attachmentPathsToHtml(
-					(row.main.attachments ?? [])
-						.filter((a) => "path" in a)
-						.map((a) => (a as { path: string }).path),
-					{ thumbnailSrc: (p) => attachmentThumbSrc(p, sessionId) },
-				);
+			: attachmentPathsToHtml(localAttachmentPaths, {
+					thumbnailSrc: (p) => attachmentThumbSrc(p, sessionId),
+				});
 		const chipHtml = attachmentHtml || localChipHtml;
 		const displayHtml = chipHtml ? `${base} ${chipHtml}` : base;
+		// 消息内画廊的数据源：尾段（pi 落盘原文）优先，无尾段时用本地保留的附件引用
+		const tailPaths = parseAttachmentTailPaths(rawUserText);
+		const attachmentPaths = tailPaths.length
+			? tailPaths
+			: localAttachmentPaths;
 		// 附件 chip 是 innerHTML 注入的（React 不接管其事件），在气泡上做事件委托：
 		// 只有附件 chip（data-token 以 path: 开头）命中，正文文字 / 其他类型 chip 不触发。
 		const onClickBubble = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1747,7 +1785,7 @@ export const MessageRow = memo(function MessageRow({
 			if (!chip) return;
 			const token = chip.getAttribute("data-token") ?? "";
 			const p = token.slice("path:".length);
-			if (p) openAttachmentChip(p, sessionId);
+			if (p) openAttachmentChip(p, sessionId, attachmentPaths);
 		};
 		return (
 			<div

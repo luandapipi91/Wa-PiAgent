@@ -17,6 +17,7 @@
 - fix(website): 下载按钮按芯片选包（Apple Silicon 不再被引导下载 x64 包）——原逻辑取 latest-mac.yml 第一个 .dmg（双架构清单里 x64 在前），M 系列用户会拿到 Rosetta 版；改为 Chromium 用 userAgentData 探测 arm/x86、Safari 探测不到时主按钮给 x64（Intel 上 arm64 包无法运行，x64 只是慢）并常显「Apple Silicon 版 / Intel 版」双链接兜底；解析逻辑抽 website/download-links.js（extractFileUrls/pickMacDmg/resolveDownload 纯函数 + mount 接线，6 例单测），中英文两页同步；浏览器实测 x64/arm64/Windows 三场景主按钮与双链接均正确、旧版单架构清单兜底不变
 - fix(frontend): 委派卡片任务项缺 task 字段导致整页崩（现场：点开「并行派发 N 个任务」卡片 → ErrorBoundary「Cannot read properties of undefined (reading 'matchAll')」）——根因：任务文本来自持久化 tool 参数 args.tasks[].task，历史/异常数据漏字段时 tk.task 为 undefined，直接进 parseExpandedTask(text.matchAll)；修法：parseExpandedTask 非字符串一律返回空数组（与空串同语义）、TaskChips 的 task 改可选，同类边界一并加固 restoreFilePathTokens / parseAttachmentTailPaths（undefined → 空结果），缺文本的任务行仍显示 agent、其余任务与 chip 化不受影响；先红后绿：TaskChips 2 例 + expanded-task 1 例 + tokens 1 例 + DelegateCard 级复现 1 例（tasks 缺 task → 点开卡片不崩），前端全量 3993 pass / 0 fail（--isolate）、四包 typecheck 干净
 - fix(frontend): 侧栏「智能体」行的搜索放大镜移到数字左边（标题与「数字+箭头」拆成两个点击区，均打开宫格）
+- fix(frontend): 聊天内图片预览改为「消息内集合」优先——附件 chip / markdown 图片 / 内联视频打开画廊时不再被同目录清单顶替，4 张附件按 图1→图2→图3→图4 顺序切换（此前会串到 uploads 里几百张历史图，计数显示 222/319）；预览窗顶栏新增「浏览同目录」按钮可随时切到同目录清单，文件树双击等文件系统入口仍保持同目录浏览（store mediaPreview 增 gallery: dir/message，setMediaPreviewItems 第三参可切源；useDirGallery 在 message 模式下不自动列目录，browseDir 手动触发）
 
 ## 2026-12-09
 - chore(release): 0.12.6 发版（只改尾号；mac zip 208929150 / win exe 188228776）——随包收入提问卡片作答草稿保留修复（2e6fb8c8，草稿抽成 AskDrafts 由 AskDock 按 toolCallId 持有）；发布说明按实际改动写（修复 1）

@@ -61,6 +61,7 @@ test("点击卡片打开画廊：store mediaPreview 指向该图", () => {
 		items: [{ src: "https://x.com/cat.png", kind: "image", name: "cat" }],
 		index: 0,
 		sessionId: "s1",
+		gallery: "message",
 	});
 });
 

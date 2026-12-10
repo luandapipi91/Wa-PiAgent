@@ -43,9 +43,12 @@ export function MarkdownImage({
 			idx >= 0
 				? items
 				: [{ src, kind: "image" as const, name: alt?.trim() || name }];
+		// 消息内集合：左右切换只在本条消息的媒体间，需要同目录时用预览窗的「浏览同目录」
 		useSessionStore
 			.getState()
-			.openMediaPreview(list, idx >= 0 ? idx : 0, sessionId);
+			.openMediaPreview(list, idx >= 0 ? idx : 0, sessionId, {
+				gallery: "message",
+			});
 	};
 	return (
 		<span

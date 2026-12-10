@@ -291,15 +291,27 @@ interface SessionState {
 		annotatablePath?: string;
 		/** 打开即进入标注态：上传完截图点缩略图时直接开始画，不必再点一次笔 */
 		autoAnnotate?: boolean;
+		/** 画廊数据源：dir=同目录（文件树等文件系统入口，默认）；message=消息内集合
+		 *  （聊天里点图先在「本条消息的媒体」间切换）。message 可在预览窗手动切到 dir。 */
+		gallery: "dir" | "message";
 	} | null;
 	openMediaPreview: (
 		items: MediaItem[],
 		index: number,
 		sessionId: string,
-		opts?: { annotatablePath?: string; autoAnnotate?: boolean },
+		opts?: {
+			annotatablePath?: string;
+			autoAnnotate?: boolean;
+			gallery?: "dir" | "message";
+		},
 	) => void;
-	/** 同目录画廊加载完成时回写清单与当前项（openId 保持不变） */
-	setMediaPreviewItems: (items: MediaItem[], index: number) => void;
+	/** 画廊清单回写（同目录加载完成 / 手动浏览同目录）：openId 保持不变；
+	 *  第三参可把数据源切到 dir（消息内集合 → 同目录后不再重复按消息集合渲染） */
+	setMediaPreviewItems: (
+		items: MediaItem[],
+		index: number,
+		gallery?: "dir" | "message",
+	) => void;
 	closeMediaPreview: () => void;
 	setMediaPreviewIndex: (index: number) => void;
 	// 全局子代理转录弹窗（单例）：由委托卡「查看全部内容」写入目标实例，渲染在 App 根的
@@ -1197,11 +1209,12 @@ export const useSessionStore = create<SessionState>((set) => {
 					openId: ++mediaOpenSeq,
 					annotatablePath: opts?.annotatablePath,
 					autoAnnotate: opts?.autoAnnotate,
+					gallery: opts?.gallery ?? "dir",
 				},
 			});
 		},
 		// 同目录画廊回写：items 换成目录内媒体、index 定位到当前项；openId 不变，避免再次触发加载
-		setMediaPreviewItems: (items, index) => {
+		setMediaPreviewItems: (items, index, gallery) => {
 			set((s) =>
 				s.mediaPreview
 					? {
@@ -1209,6 +1222,7 @@ export const useSessionStore = create<SessionState>((set) => {
 								...s.mediaPreview,
 								items,
 								index: index >= 0 && index < items.length ? index : 0,
+								gallery: gallery ?? s.mediaPreview.gallery,
 							},
 						}
 					: {},
