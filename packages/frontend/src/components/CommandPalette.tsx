@@ -140,7 +140,17 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
       title: s.name,
       hint: s.description,
       keywords: [s.name, s.description],
-      run: () => { onClose(); /* 将技能名写入剪贴板，方便用户在输入框中用 $[技能名] 引用 */ },
+      run: () => {
+        onClose();
+        // 插入到聊天输入框：有缓存光标插在光标处，没有则追加末尾
+        // （ComposerInput 监听 wa-pi:insert-mention；$[名称] 是技能 token，
+        //  发送时展开为 /skill:名称）。尾随空格是 token 边界，也是 SDK 分隔技能名与参数的约定。
+        window.dispatchEvent(
+          new CustomEvent("wa-pi:insert-mention", {
+            detail: { text: `$[${s.name}] ` },
+          }),
+        );
+      },
     }));
   }, [allMode, availableSkills, onClose]);
 

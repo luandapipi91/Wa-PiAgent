@@ -192,3 +192,18 @@ describe("CommandPalette", () => {
     expect(screen.getByPlaceholderText("搜索会话、文件、命令、技能")).toBeTruthy();
   });
 });
+
+test("点击技能项：派发 insert-mention 把 $[技能名] 插入聊天输入框并关闭面板", () => {
+  const details: any[] = [];
+  const onInsert = (e: Event) => details.push((e as CustomEvent).detail);
+  window.addEventListener("wa-pi:insert-mention", onInsert);
+  let closed = false;
+  try {
+    render(<CommandPalette open={true} onClose={() => { closed = true; }} />);
+    fireEvent.click(screen.getByText("pi-lens"));
+  } finally {
+    window.removeEventListener("wa-pi:insert-mention", onInsert);
+  }
+  expect(closed).toBe(true);
+  expect(details).toEqual([{ text: "$[pi-lens] " }]);
+});
