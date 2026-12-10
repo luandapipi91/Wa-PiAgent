@@ -262,27 +262,6 @@ export async function overwriteFile(
 	return { path: data.path ?? path };
 }
 
-export async function searchFiles(
-	query: string,
-	opts: {
-		root?: string;
-		maxResults?: number;
-		showHidden?: boolean;
-		onlyDirs?: boolean;
-	} = {},
-): Promise<{
-	query: string;
-	matches: { name: string; isDir: boolean; path: string }[];
-	durationMs: number;
-	truncated: boolean;
-}> {
-	const res = (await transport.post("/api/fs/search", {
-		query,
-		...opts,
-	})) as any;
-	return res;
-}
-
 export interface SearchMatch {
 	name: string;
 	isDir: boolean;

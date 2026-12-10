@@ -1,6 +1,6 @@
 // POST /api/fs/search 的送达语义：
 // 前端 searchFilesStream 只监听 SSE 上的 fs:search（不读 HTTP 响应体），
-// 所以路由必须把终局帧也广播出去（responseTypes: []）。
+// 所以路由必须把终局帧也广播出去（responseTypes 收窄为 ["error"]）。
 // 这里直接走 HttpRouter，才能真正覆盖路由注册处传的 opts。
 import { test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
