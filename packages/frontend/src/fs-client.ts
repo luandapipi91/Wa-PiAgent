@@ -301,6 +301,7 @@ export function searchFilesStream(
 		maxResults?: number;
 		showHidden?: boolean;
 		onlyDirs?: boolean;
+		skipDirs?: string[];
 	},
 	handlers: SearchStreamHandlers,
 ): () => void {
@@ -356,6 +357,8 @@ export function searchFilesStream(
 			maxResults: opts.maxResults,
 			showHidden: opts.showHidden,
 			onlyDirs: opts.onlyDirs,
+			// 不传时请求体保持原样，避免给后端多一个 undefined 字段
+			...(opts.skipDirs ? { skipDirs: opts.skipDirs } : {}),
 			requestId: r.requestId,
 		});
 	}
