@@ -153,22 +153,32 @@ test("面板按约定参数调用文件搜索", async () => {
 	});
 });
 
-test("异步结果到达不改变当前高亮", async () => {
+test("异步结果到达不改变当前高亮（高亮跟随条目 id，不跟随序号）", async () => {
 	renderPalette({ fileRoot: "/p" });
 
-	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), { target: { value: "mcp" } });
+	const input = screen.getByPlaceholderText(PLACEHOLDER_ALL);
+	fireEvent.change(input, { target: { value: "mcp" } });
 
-	const sessionRow = await screen.findByRole("option", { name: /讨论 mcp 接入/ });
-	await waitFor(() => expect(sessionRow.getAttribute("aria-selected")).toBe("true"));
+	// 会话行排在最前：先 ↓ 把高亮移到命令行（不是第 0 行），
+	// 这样「按序号」的实现一旦在中间插入文件行就会把高亮让给文件行。
+	await screen.findByRole("option", { name: /讨论 mcp 接入/ });
+	await screen.findByRole("option", { name: /系统设置/ });
+	fireEvent.keyDown(document, { key: "ArrowDown" });
+	await waitFor(() =>
+		expect(screen.getByRole("option", { name: /系统设置/ }).getAttribute("aria-selected")).toBe("true"),
+	);
 
+	// 文件结果到达并插到会话行与命令行之间
 	await waitFor(() => expect(searchCalls).toHaveLength(1));
 	act(() =>
 		searchCalls[0].handlers.onProgress([{ name: "mcp.ts", path: "/p/mcp.ts", isDir: false }]),
 	);
+	await waitFor(() => expect(screen.getByText("mcp.ts")).toBeTruthy());
 
+	expect(screen.getByRole("option", { name: /系统设置/ }).getAttribute("aria-selected")).toBe("true");
 	expect(
 		screen.getByRole("option", { name: /讨论 mcp 接入/ }).getAttribute("aria-selected"),
-	).toBe("true");
+	).toBe("false");
 });
 
 test("files 模式且 fileRoot 为空 → 显示没有可搜索的项目目录", () => {

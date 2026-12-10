@@ -83,3 +83,61 @@ test("searchFilesStream 不传 skipDirs 时请求体没有该键（回归）", a
 	expect(doneCalled).toBe(true);
 	cancel();
 });
+
+test("searchFilesStream 请求失败（reject）时调用 onDone 收尾，不会永久挂起", async () => {
+	const failing = makeFakeFsTransport((evt) => {
+		if (evt.type === "fs:search") throw new Error("boom");
+	});
+	_setFsTransport(failing.transport);
+
+	const dones: { durationMs: number; truncated: boolean }[] = [];
+	let progressCount = 0;
+	const cancel = searchFilesStream(
+		"q",
+		{ roots: ["/r"] },
+		{
+			onProgress() {
+				progressCount++;
+			},
+			onDone(result) {
+				dones.push(result);
+			},
+		},
+	);
+
+	await flushDynamicImport();
+	expect(dones).toEqual([{ durationMs: 0, truncated: false }]);
+	expect(progressCount).toBe(0);
+
+	cancel();
+	_setFsTransport(fake.transport);
+});
+
+test("searchFilesStream 传输层同步抛错时同样收尾", async () => {
+	_setFsTransport({
+		get: () => Promise.resolve({}),
+		post: (path: string) => {
+			if (path === "/api/fs/search") throw new Error("sync boom");
+			return Promise.resolve({});
+		},
+		del: () => Promise.resolve({}),
+	});
+
+	const dones: { durationMs: number; truncated: boolean }[] = [];
+	const cancel = searchFilesStream(
+		"q",
+		{ roots: ["/r"] },
+		{
+			onProgress() {},
+			onDone(result) {
+				dones.push(result);
+			},
+		},
+	);
+
+	await flushDynamicImport();
+	expect(dones).toEqual([{ durationMs: 0, truncated: false }]);
+
+	cancel();
+	_setFsTransport(fake.transport);
+});

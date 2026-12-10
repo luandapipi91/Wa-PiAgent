@@ -328,6 +328,14 @@ export function searchFilesStream(
 		off?.();
 	};
 
+	// 请求本身失败（抛错/拒绝）时不会有终局事件可等：立即走 onDone 收尾，
+	// 否则调用方会永远停在「搜索中」（表现为转圈不停、0 结果）。
+	const failClosed = () => {
+		if (cleaned) return;
+		handlers.onDone({ durationMs: 0, truncated: false });
+		cleanup();
+	};
+
 	import("./events").then(({ onMessage }) => {
 		if (cleaned) return;
 		off = onMessage((e: any) => {
@@ -351,16 +359,23 @@ export function searchFilesStream(
 	});
 
 	for (const r of requests) {
-		void transport.post("/api/fs/search", {
-			query,
-			root: r.root,
-			maxResults: opts.maxResults,
-			showHidden: opts.showHidden,
-			onlyDirs: opts.onlyDirs,
-			// 不传时请求体保持原样，避免给后端多一个 undefined 字段
-			...(opts.skipDirs ? { skipDirs: opts.skipDirs } : {}),
-			requestId: r.requestId,
-		});
+		try {
+			void Promise.resolve(
+				transport.post("/api/fs/search", {
+					query,
+					root: r.root,
+					maxResults: opts.maxResults,
+					showHidden: opts.showHidden,
+					onlyDirs: opts.onlyDirs,
+					// 不传时请求体保持原样，避免给后端多一个 undefined 字段
+					...(opts.skipDirs ? { skipDirs: opts.skipDirs } : {}),
+					requestId: r.requestId,
+				}),
+			).catch(failClosed);
+		} catch {
+			// 传输层同步抛错（伪传输/适配器错误）同样收尾
+			failClosed();
+		}
 	}
 
 	return () => {
