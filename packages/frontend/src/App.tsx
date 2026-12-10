@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import type { AgentName } from "@wa-pi/shared";
+import {
+	SYSTEM_PROJECT_ID,
+	resolveSessionCwd,
+	type AgentName,
+} from "@wa-pi/shared";
 import i18n from "i18next";
 import { useTranslation } from "./i18n/useTranslation";
 import { Sidebar, type SidebarTab } from "./components/Sidebar";
@@ -22,6 +26,10 @@ import { useOnboardingStore } from "./store/onboarding";
 import { useSettingsStore } from "./store/settings";
 import { useProvidersStore } from "./store/providers";
 import { useProjectsStore } from "./store/projects";
+import { useExplorerStore } from "./store/explorer";
+import { useNewSessionExplorerStore } from "./store/new-session-explorer";
+import { useExplorerRevealStore } from "./store/explorer-reveal";
+import { openFileOrPreview } from "./open-file-preview";
 import { useSessionStore } from "./store/session";
 import { useAgentsStore } from "./store/agents";
 import { useSkillsStore } from "./store/skills";
@@ -102,7 +110,46 @@ export function App() {
 	const [sidebarTab, setSidebarTab] = useState<SidebarTab>("tasks");
 	const [configAgent, setConfigAgent] = useState<AgentName | null>(null);
 	const [galleryOpen, setGalleryOpen] = useState(false);
-	const [paletteOpen, setPaletteOpen] = useState(false);
+	// 命令面板：mode=all 搜全部，mode=files 只搜当前页面文件树的根目录
+	const [palette, setPalette] = useState<{ open: boolean; mode: "all" | "files" }>({
+		open: false,
+		mode: "all",
+	});
+	// 命令面板「搜项目文件」的文件根：与会话页 / 新建页各自的文件树用同一套表达式，
+	// 保证面板搜到的路径与文件树展开的是同一口径。全部用原始值选择器，避免因为
+	// 订阅 sessions/projects 对象而随每次 message_end 重渲染 App。
+	const sessionFileRoot = useProjectsStore((s) => {
+		const sess = s.sessions.find((x) => x.id === s.currentSessionId);
+		if (!sess || sess.projectId == null || sess.createdAt == null) return "";
+		const project = s.projects.find((p) => p.id === sess.projectId);
+		return resolveSessionCwd(
+			{ projectId: sess.projectId, createdAt: sess.createdAt },
+			{ cwd: project?.cwd ?? "" },
+		);
+	});
+	const sessionFileScopeName = useProjectsStore(
+		(s) =>
+			s.projects.find(
+				(p) =>
+					p.id === s.sessions.find((x) => x.id === s.currentSessionId)?.projectId,
+			)?.name,
+	);
+	// 新建页选中的项目：与 NewSessionPane 的 initialProject 同一优先级链
+	const newSessionProjectId = useProjectsStore(
+		(s) =>
+			s.currentProjectId ??
+			s.projects.find((p) => p.id === SYSTEM_PROJECT_ID)?.id ??
+			s.projects[0]?.id ??
+			null,
+	);
+	const newSessionProject = useProjectsStore((s) =>
+		s.projects.find((p) => p.id === newSessionProjectId),
+	);
+	// 默认工作区的 cwd 是 workdir 父目录（海量内部会话目录），新建页不拿它当文件根
+	const newSessionFileRoot =
+		newSessionProject && newSessionProjectId !== SYSTEM_PROJECT_ID
+			? (newSessionProject.cwd ?? "")
+			: "";
 	// 侧栏/宫格「新建会话」预选的智能体，传给 NewSessionPane
 	const [pendingAgent, setPendingAgent] = useState<string | null>(null);
 	// 主智能体已删除的会话 id：kernel 回 agent_missing 时打开重选弹窗
@@ -511,12 +558,26 @@ export function App() {
 		setView("new-session");
 	};
 
-	// ⌘K / Ctrl+K 弹出命令调色板
+	// 打开会话（侧栏点会话 / 命令面板选中会话共用）：切到会话视图并恢复该会话的预览
+	const openSession = (id: string) => {
+		useBrowserStore.getState().activateSession(id);
+		const st = useProjectsStore.getState();
+		if (st.sessions.some((x) => x.id === id)) {
+			st.selectSession(id);
+		} else {
+			// 兜底：会话不在本地列表（如 kernel 侧建的 IM 接入会话尚未同步）时先重拉再选中，
+			// 否则 SessionView 找不到 session 渲染空白
+			void st.load().then(() => useProjectsStore.getState().selectSession(id));
+		}
+		setView("session");
+	};
+
+	// ⌘K / Ctrl+K 弹出命令调色板（总是回到 all 模式）
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
 			if ((e.metaKey || e.ctrlKey) && e.key === "k") {
 				e.preventDefault();
-				setPaletteOpen((v) => !v);
+				setPalette((s) => ({ open: !s.open, mode: "all" }));
 			}
 		};
 		window.addEventListener("keydown", onKey);
@@ -525,7 +586,38 @@ export function App() {
 
 	// 监听来自 CommandPalette 和 SlashMenu 的自定义事件
 	useEffect(() => {
-		const handlers: Record<string, () => void> = {
+		const handlers: Record<string, (e: Event) => void> = {
+			// 统一搜索入口（侧栏 / 文件面板放大镜）：detail.mode 决定搜全部还是只搜文件
+			"wa-pi:open-palette": (e) =>
+				setPalette({
+					open: true,
+					mode: (e as CustomEvent).detail?.mode ?? "all",
+				}),
+			// 面板选中会话：与侧栏点会话同一入口
+			"wa-pi:open-session": (e) => {
+				const sessionId = (e as CustomEvent).detail?.sessionId as
+					| string
+					| undefined;
+				if (sessionId) openSession(sessionId);
+			},
+			// 面板选中文件：与文件树双击同一入口（openFileOrPreview）；
+			// 只在对应文件面板打开时定位，否则收起状态下会留下滞留请求，
+			// 很久之后打开面板会突然展开到旧文件。
+			"wa-pi:open-file": (e) => {
+				const path = (e as CustomEvent).detail?.path as string | undefined;
+				if (!path) return;
+				openFileOrPreview(
+					path,
+					useProjectsStore.getState().currentSessionId ?? "",
+				);
+				const panelOpen =
+					view === "session"
+						? useExplorerStore.getState().open
+						: view === "new-session"
+							? useNewSessionExplorerStore.getState().open
+							: false;
+				if (panelOpen) useExplorerRevealStore.getState().revealPath(path);
+			},
 			// 打开智能体宫格：不关闭已打开的编辑弹窗（允许两者叠加：编辑框盖在列表上）
 			"wa-pi:open-gallery": () => setGalleryOpen(true),
 			"wa-pi:open-settings": () => useSettingsStore.getState().open(),
@@ -648,7 +740,8 @@ export function App() {
 			}
 			window.removeEventListener("wa-pi:pi-command", onPiCommand as EventListener);
 		};
-	}, []);
+		// 事件处理要按当前视图判断该定位哪一侧文件面板：视图切换时重订阅（开销可忽略）
+	}, [view]);
 
 	const hasTitleBar = shouldRenderTitleBar();
 
@@ -659,20 +752,7 @@ export function App() {
 				<Sidebar
 					onNewSession={() => setView("new-session")}
 					onMore={() => setGalleryOpen(true)}
-					onSelectSession={(id) => {
-						// 点会话 = 回到会话视图：切换到该会话的浏览器预览
-						// （按会话各自记住预览：记录当前会话的预览，恢复目标会话的预览）
-						useBrowserStore.getState().activateSession(id);
-						const st = useProjectsStore.getState();
-						if (st.sessions.some((x) => x.id === id)) {
-							st.selectSession(id);
-						} else {
-							// 兜底：会话不在本地列表（如 kernel 侧建的 IM 接入会话尚未同步）时先重拉再选中，
-							// 否则 SessionView 找不到 session 渲染空白
-							void st.load().then(() => useProjectsStore.getState().selectSession(id));
-						}
-						setView("session");
-					}}
+					onSelectSession={openSession}
 					onNewSessionInProject={(pid) => {
 						useProjectsStore.getState().selectProject(pid);
 						useProjectsStore.getState().setCurrentSessionId(null);
@@ -872,8 +952,17 @@ export function App() {
 						onClose={() => useOnboardingStore.getState().closeWizard()}
 					/>
 				)}
-				{paletteOpen && (
-					<CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+				{/* 命令面板：files 模式的文件根与当前页面文件树同源（无目录时面板提示无目录） */}
+				{palette.open && (
+					<CommandPalette
+						open={palette.open}
+						mode={palette.mode}
+						fileRoot={view === "session" ? sessionFileRoot : newSessionFileRoot}
+						fileScopeName={
+							view === "session" ? sessionFileScopeName : newSessionProject?.name
+						}
+						onClose={() => setPalette((s) => ({ ...s, open: false }))}
+					/>
 				)}
 				{/* 浮动模式：预览由独立窗口承载（能拖出主窗口），主窗口这里只剩最小化后的气泡入口 */}
 				{browserOpen && browserMode === "float" && <FloatPreview />}
