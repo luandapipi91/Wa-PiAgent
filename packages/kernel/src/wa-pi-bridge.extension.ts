@@ -376,7 +376,7 @@ async function callBridge(
 // 声明不失效。第三方扩展（用户 packages）的工具曝光由其注册时
 // 的 definition 决定（默认 direct），pi 扩展 API 未暴露 getToolDefinition（完整
 // 定义含 execute 仅存于 AgentSession 内部），事后无法重注册换曝光——第三方工具
-// 在 only 档走脚本（codemode 描述里可见可调，属 only 正常语义，非失效）。
+// 在 only 档走脚本（pi 1.9.0 起可调工具清单见系统提示的 codemode 段，属 only 正常语义，非失效）。
 // 曾尝试 session_start 时遍历 getAllTools 重注册，真机报 getToolDefinition is
 // not a function 已回滚；且 getAllTools 为 runtime action 方法，加载期禁调。
 
