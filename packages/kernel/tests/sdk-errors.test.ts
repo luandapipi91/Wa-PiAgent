@@ -732,6 +732,20 @@ test("pi 1.8.0 新增 transient：Bedrock throttling / upstream SSE / Gemini MAL
 	}
 });
 
+test("pi 1.9.0：Google AI Ultra 额度类文案是致命错误（pi 不重试）；与 429 / rate limit 同现时不得被判成 transient", () => {
+	const texts = [
+		"429 You have reached your monthly allowance for gemini-4-carbon. Rate limit exceeded. Monthly Google AI Ultra allowance reached.",
+		"429 Resource has been exhausted. Model gemini-4-carbon is not available on the Google AI Ultra plan.",
+		"You have reached today's usage limit for this model.",
+	];
+	for (const text of texts) {
+		// 反向探针：pi 自己不重试的额度类文案，kernel 不得判 transient（弹状态条而非红色错误）
+		expect(isRetryableAssistantError({ stopReason: "error", errorMessage: text } as any)).toBe(false);
+		expect(classifySdkError(errEvent(text))?.category).toBe("fatal");
+		expect(isTransientErrorMessage(text)).toBe(false);
+	}
+});
+
 test("pi 1.6.1：kernel 的 transient 判定必须覆盖 pi-ai 的 auto-retry 判定（探针式契约）", () => {
 	// 不变量：pi 会自动重试的失败，kernel 必须判 transient（弹状态条而非红色错误）；
 	// 反过来不要求相等——kernel 多判几条 transient 无害（pi 不重试但我们仍按临时错误提示）。

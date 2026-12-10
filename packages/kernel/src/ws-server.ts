@@ -41,7 +41,7 @@ import {
 	ensureProviderExtensionRegistered,
 	resolveProviderBaseUrl,
 } from "./provider-extension";
-import { getAllCatalogModels, getProviderDisplayName } from "./pi-catalog";
+import { getAllCatalogModels, getProviderDisplayName, isOAuthOnlyProvider } from "./pi-catalog";
 import {
 	readdir,
 	readFile,
@@ -2842,7 +2842,9 @@ export class WSServer {
 			case "model:presets": {
 				try {
 					// pi 内置模型目录（pi-catalog.ts，只读数据，不经 SDK）
-					const all = await getAllCatalogModels();
+					const all = (await getAllCatalogModels()).filter(
+						(m) => !isOAuthOnlyProvider(m.provider),
+					);
 					const map = new Map<string, any>();
 					for (const m of all) {
 						const k = m.provider;

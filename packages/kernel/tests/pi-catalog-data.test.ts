@@ -12,6 +12,7 @@ import {
   getAllCatalogModels,
   getBuiltinProviderIds,
   getProviderDisplayName,
+  isOAuthOnlyProvider,
 } from "../src/pi-catalog.ts";
 
 /** 空 agentDir：避免读到真实 <WA_PI_DIR>/models-store.json 的远程覆盖层，只测内置目录 */
@@ -75,5 +76,29 @@ describe("provider 显示名（从各家模块文本提取，不执行模块）"
     expect(await getProviderDisplayName("not-a-real-provider")).toBe(
       "not-a-real-provider",
     );
+  });
+});
+
+describe("仅支持账号登录（OAuth）的 provider 不进预设", () => {
+  test("判定来自 provider 模块文本：有 oauth 无 apiKey → true；两种都有 / 只有 apiKey → false；模块缺失不过滤", () => {
+    // 只有 OAuth（pi 1.9.0 的 44 家里实测仅此两家）
+    expect(isOAuthOnlyProvider("google-ai-ultra")).toBe(true);
+    expect(isOAuthOnlyProvider("openai-codex")).toBe(true);
+    // 两种鉴权都支持
+    for (const p of ["anthropic", "github-copilot", "openai", "openrouter"])
+      expect(isOAuthOnlyProvider(p)).toBe(false);
+    // 只有 API Key
+    expect(isOAuthOnlyProvider("deepseek")).toBe(false);
+    // 判不了的不过滤
+    expect(isOAuthOnlyProvider("no-such-provider-xyz")).toBe(false);
+  });
+
+  test("数据层不过滤：provider 列表与模型目录仍含这两家（远程刷新、已配置供应商的元数据补全要全量）", async () => {
+    const ids = await getBuiltinProviderIds();
+    expect(ids).toContain("google-ai-ultra");
+    expect(ids).toContain("openai-codex");
+    const all = await getAllCatalogModels(emptyAgentDir());
+    expect(all.some((m) => m.provider === "google-ai-ultra")).toBe(true);
+    expect(all.some((m) => m.provider === "openai-codex")).toBe(true);
   });
 });
