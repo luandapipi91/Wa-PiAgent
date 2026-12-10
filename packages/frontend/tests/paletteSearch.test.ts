@@ -49,9 +49,17 @@ test("filterSessionsByTitle：大小写不敏感的标题子串，按 lastActivi
     mk("s3", "无关会话", 300),
   ];
   expect(filterSessionsByTitle(sessions, "mcp").map((s) => s.id)).toEqual(["s2", "s1"]);
-  // 空查询 / 无命中都不返回结果
+  // 空查询返回全部并倒序；无命中返回空
   expect(filterSessionsByTitle(sessions, "").map((s) => s.id)).toEqual(["s3", "s2", "s1"]);
   expect(filterSessionsByTitle(sessions, "zzz")).toEqual([]);
+});
+
+test("filterSessionsByTitle：lastActivity 缺失时按 createdAt 倒序", () => {
+  const sessions = [
+    mk("old", "mcp 旧", 0, { createdAt: 10, lastActivity: undefined as any }),
+    mk("new", "mcp 新", 0, { createdAt: 20, lastActivity: undefined as any }),
+  ];
+  expect(filterSessionsByTitle(sessions, "mcp").map((s) => s.id)).toEqual(["new", "old"]);
 });
 
 test("rankFileMatches：名称以关键字开头优先，其次层级浅，其次名称", () => {

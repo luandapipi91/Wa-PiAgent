@@ -11,9 +11,8 @@ const ROOT_HINT = "（项目根目录）";
 const toPosix = (p: string): string => p.replace(/\\/g, "/");
 
 /**
- * 可被命令面板搜索的会话：只保留侧栏能看到的会话——
- * 已软删、预热占位、IM 渠道会话、定时任务执行会话都不参与搜索。
- * source 是主判据（im/scheduler），im-/sched- 前缀仅对存量数据兑底。
+ * 可被命令面板搜索的会话：排除软删、预热占位、IM 渠道、定时任务执行的会话。
+ * source 是主判据（im/scheduler），im-/sched- 前缀仅对存量数据兜底。
  */
 export function visibleSessionsForSearch(sessions: SessionEntity[]): SessionEntity[] {
 	return sessions.filter(
@@ -27,7 +26,10 @@ export function visibleSessionsForSearch(sessions: SessionEntity[]): SessionEnti
 	);
 }
 
-/** 按标题做大小写不敏感的子串匹配，结果按最后活跃时间倒序 */
+/**
+ * 按标题做大小写不敏感的子串匹配，结果按最后活跃时间倒序
+ * （lastActivity 缺失时回退 createdAt，与 util/recentSessions.ts 同口径）
+ */
 export function filterSessionsByTitle(
 	sessions: SessionEntity[],
 	query: string,
@@ -35,7 +37,11 @@ export function filterSessionsByTitle(
 	const q = query.toLowerCase();
 	return sessions
 		.filter((s) => s.title.toLowerCase().includes(q))
-		.sort((a, b) => b.lastActivity - a.lastActivity);
+		.sort(
+			(a, b) =>
+				(b.lastActivity || b.createdAt || 0) -
+				(a.lastActivity || a.createdAt || 0),
+		);
 }
 
 /**
