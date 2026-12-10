@@ -39,12 +39,14 @@ export function createSessionSearchService(deps: {
 
 	return {
 		async notify(sessionId: string): Promise<void> {
-			const data = await deps.projectStore.load();
-			const session = data.sessions.find((s) => s.id === sessionId);
-			if (!session || !isSearchableSession(session) || !session.piSessionFile) {
-				return;
-			}
+			// fire-and-forget 调用（message_end / trash:restore）：索引是派生数据，
+			// 读项目列表或同步失败都只跳过本次，不能把拒绝抛到调用方
 			try {
+				const data = await deps.projectStore.load();
+				const session = data.sessions.find((s) => s.id === sessionId);
+				if (!session || !isSearchableSession(session) || !session.piSessionFile) {
+					return;
+				}
 				await syncSession(db, {
 					id: session.id,
 					piSessionFile: session.piSessionFile,
