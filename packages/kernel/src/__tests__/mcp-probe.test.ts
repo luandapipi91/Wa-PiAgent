@@ -150,6 +150,18 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
+/** 模拟 npx/uvx 式包装器：起一个 helper（自己的事件循环、stdio 全忽略、不持有父进程管道），记下 helper pid，然后自行退出、不应答握手 */
+const STDIO_WRAPPER_EXIT_SCRIPT = `import { writeFileSync } from "node:fs";
+const helper = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+writeFileSync(process.env.HELPER_PID_FILE!, String(helper.pid));
+process.exit(0);
+`;
+/** 同上，但 helper 继承 stdout（持有探测进程读的管道）：探测只能等到单台截止才收场 */
+const STDIO_WRAPPER_EXIT_HOLDING_PIPE_SCRIPT = STDIO_WRAPPER_EXIT_SCRIPT.replace(
+	'{ stdin: "ignore", stdout: "ignore", stderr: "ignore" }',
+	'{ stdin: "ignore", stdout: "inherit", stderr: "ignore" }',
+);
+
 describe("probeMcpServer", () => {
 	describe("enabled 门闩", () => {
 		test("enabled:false → disabled，不发起任何连接", async () => {
@@ -479,6 +491,58 @@ describe("probeMcpServer", () => {
 			const res = await probeMcpServer({ name: "bad-stdio", type: "stdio" }, { timeoutMs: 500 });
 			expect(res.state).toBe("failed");
 			expect(res.error).toBeDefined();
+		});
+
+		// Windows 没有进程组：pi-mcp 1.9.0 的同一修复也限定非 Windows，内核在 Windows 上的现状不变
+		const alive = (pid: number) => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		/** 起包装器夹具跑一次探测：等到 helper 被清理或 2s，记录它最终是否仍存活（断言用）；随后兑底杀，不让它漏进后续用例 */
+		async function probeWrapper(script: string, timeoutMs: number) {
+			const dir = mkdtempSync(join(tmpdir(), "mcp-probe-wrapper-"));
+			const pidFile = join(dir, "helper.pid");
+			const wrapper = join(dir, "wrapper.ts");
+			writeFileSync(wrapper, script);
+			const t0 = Date.now();
+			const res = await probeMcpServer(
+				{ name: "wrapper", type: "stdio", command: process.execPath, args: [wrapper], env: { HELPER_PID_FILE: pidFile } },
+				{ timeoutMs },
+			);
+			const elapsed = Date.now() - t0;
+			const helperPid = Number(readFileSync(pidFile, "utf8"));
+			const waitUntil = Date.now() + 2000; // 信号异步到达
+			while (alive(helperPid) && Date.now() < waitUntil) await new Promise((r) => setTimeout(r, 50));
+			const survived = alive(helperPid);
+			try {
+				process.kill(helperPid, "SIGKILL");
+			} catch {
+				/* 已退出 */
+			}
+			rmSync(dir, { recursive: true, force: true });
+			return { res, elapsed, helperPid, survived };
+		}
+
+		test.skipIf(process.platform === "win32")("服务器自行退出后，包装器留下的 helper 子进程被整组清理（镜像 pi-mcp 1.9.0）", async () => {
+			const { res, elapsed, helperPid, survived } = await probeWrapper(STDIO_WRAPPER_EXIT_SCRIPT, 5000);
+			expect(res.state).toBe("failed");
+			expect(res.error).toContain("进程提前退出");
+			expect(elapsed).toBeLessThan(3000); // 不等截止：管道随包装器退出而关闭
+			expect(helperPid).toBeGreaterThan(0);
+			expect(survived).toBe(false);
+		});
+
+		test.skipIf(process.platform === "win32")("helper 持有 stdout 管道时：仍按单台截止 failed，且 helper 同样被清理", async () => {
+			const { res, elapsed, helperPid, survived } = await probeWrapper(STDIO_WRAPPER_EXIT_HOLDING_PIPE_SCRIPT, 800);
+			expect(res.state).toBe("failed");
+			expect(elapsed).toBeGreaterThanOrEqual(700);
+			expect(elapsed).toBeLessThan(3000);
+			expect(helperPid).toBeGreaterThan(0);
+			expect(survived).toBe(false);
 		});
 	});
 

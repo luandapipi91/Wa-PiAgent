@@ -43,6 +43,9 @@ export interface McpProbeOpts {
 }
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
+/** 与 pi-mcp 一致：非 Windows 上让被探测的服务器独占进程组（detached → setsid），探测结束后可整组清理，
+ *  npx/uvx 这类包装器留下的子进程一并清掉。Windows 没有进程组，detached 只会让子进程脱离父进程，不开。 */
+const USE_PROCESS_GROUPS = process.platform !== "win32";
 /** initialize 握手用的协议版本（对齐 pi-mcp 1.8.0 的 LATEST_PROTOCOL_VERSION） */
 export const MCP_PROTOCOL_VERSION = "2025-11-25";
 /** 无状态协议版本（pi-mcp 1.8.0 的 STATELESS_PROTOCOL_VERSION）：拒绝 initialize 的服务器走 server/discover */
@@ -287,6 +290,24 @@ export function stdioCwd(config: McpServerConfig, opts: McpProbeOpts): string {
   return config.cwd ?? opts.cwd ?? WA_PI_DIR;
 }
 
+/** 结束一台被探测的服务器：有独占进程组时先杀整组（组长已退出、子进程还在时组仍然存在），
+ *  没有这个组再回退为只杀直接子进程 */
+function killProcTree(proc: Bun.Subprocess<"pipe", "pipe", "ignore">): void {
+  if (USE_PROCESS_GROUPS) {
+    try {
+      process.kill(-proc.pid, "SIGTERM");
+      return;
+    } catch {
+      /* 没有这个进程组（未 detached / 已回收）：回退只杀直接子进程 */
+    }
+  }
+  try {
+    proc.kill();
+  } catch {
+    /* 已退出 */
+  }
+}
+
 async function probeStdio(
   config: McpServerConfig,
   deadline: number,
@@ -300,6 +321,7 @@ async function probeStdio(
       stdout: "pipe",
       // stderr 直接丢弃：mock server 与真 server 的调试输出不应阻塞管道（同 McpAdmin 的取舍）
       stderr: "ignore",
+      detached: USE_PROCESS_GROUPS,
     });
   let proc: Bun.Subprocess<"pipe", "pipe", "ignore">;
   try {
@@ -313,11 +335,7 @@ async function probeStdio(
     } catch {
       /* 已关闭 */
     }
-    try {
-      proc.kill();
-    } catch {
-      /* 已退出 */
-    }
+    killProcTree(proc);
   };
 
   let reader = proc.stdout.getReader();
