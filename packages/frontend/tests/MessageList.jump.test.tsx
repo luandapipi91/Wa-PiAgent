@@ -2,11 +2,18 @@
 import { test, expect, beforeEach, mock } from "bun:test";
 import { render, screen, waitFor, act } from "@testing-library/react";
 import type { SessionMessage } from "@wa-pi/shared";
-import { createElement, Fragment } from "react";
+import { createElement, forwardRef, Fragment, useImperativeHandle } from "react";
 
 // MessageList 用 react-virtuoso：本文件只验证跳转/高亮逻辑，用全量渲染的简化列表。
+// forwardRef + scrollToIndex 记录：断言跳转滚动与「进会话贴底」的先后/竞争。
+const scrollCalls: Array<{ index: number; align?: string }> = [];
 mock.module("react-virtuoso", () => ({
-	Virtuoso: (props: any) => {
+	Virtuoso: forwardRef((props: any, ref: any) => {
+		useImperativeHandle(ref, () => ({
+			scrollToIndex: (p: { index: number; align?: string }) => {
+				scrollCalls.push(p);
+			},
+		}));
 		const { data, itemContent, computeItemKey } = props;
 		return createElement(
 			"div",
@@ -19,7 +26,7 @@ mock.module("react-virtuoso", () => ({
 				),
 			),
 		);
-	},
+	}),
 	VirtuosoMockContext: { Provider: ({ children }: any) => children },
 }));
 
@@ -67,6 +74,7 @@ function renderList(sessionId = "s1") {
 }
 
 beforeEach(() => {
+	scrollCalls.length = 0;
 	useSessionStore.setState({
 		messagesBySession: {},
 		streamingBySession: {},
@@ -174,4 +182,46 @@ test("消息未加载时 jumpTarget 保留，加载后再执行跳转", async ()
 	});
 	await waitFor(() => expect(useSessionStore.getState().jumpTarget).toBeNull());
 	expect(screen.getByText("二")).toBeTruthy();
+});
+
+test("同回合多条 assistant 折叠成一行：按后续消息的 entryId 也能定位并高亮", async () => {
+	useSessionStore.setState({
+		messagesBySession: {
+			s1: [assistantMsg("第一段", 1, "a1"), assistantMsg("第二段", 2, "a2")],
+		},
+	});
+	useSessionStore.getState().requestJump("s1", "a2");
+
+	renderList();
+
+	await waitFor(() => {
+		const el = document.querySelector(".jump-flash");
+		expect(el).toBeTruthy();
+	});
+	expect(useSessionStore.getState().jumpTarget).toBeNull();
+});
+
+test("有跳转目标时首帧不做贴底（不与跳转抢滚动）", async () => {
+	useSessionStore.setState({
+		messagesBySession: {
+			s1: [
+				userMsg("一", 1, "m1"),
+				assistantMsg("二", 2, "m2"),
+				userMsg("三", 3, "m3"),
+			],
+		},
+	});
+	useSessionStore.getState().requestJump("s1", "m2");
+
+	renderList();
+
+	await waitFor(() =>
+		expect(document.querySelector(".jump-flash")).toBeTruthy(),
+	);
+	// 跳转滚动到目标行（align: center）
+	expect(
+		scrollCalls.some((c) => c.align === "center" && c.index === 1),
+	).toBe(true);
+	// 首帧贴底（align: end）不能发生——否则跳转后会被收敛 interval 拉回底部
+	expect(scrollCalls.some((c) => c.align === "end")).toBe(false);
 });

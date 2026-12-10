@@ -274,3 +274,93 @@ test("同一会话并发同步：不产生重复行、偏移正确", async () =>
 	expect(dup.n).toBe(1);
 	expect(state()!.offset).toBe(statSync(file).size);
 });
+
+test("文件被替换且旧偏移落在行中间：整体重建，旧条目不能残留", async () => {
+	await syncSession(db, { id: "s1", piSessionFile: file });
+
+	// 新文件更大，且旧偏移（旧文件末尾）落在新文件某一行的中间
+	const longText = "很长的替换内容".repeat(400);
+	const g1 = JSON.stringify({
+		type: "message",
+		id: "g1",
+		parentId: null,
+		timestamp: "2026-12-10T03:00:00.000Z",
+		message: { role: "user", content: longText },
+	});
+	writeFileSync(file, `${HEAD}\n${g1}\n`);
+	await syncSession(db, { id: "s1", piSessionFile: file });
+
+	const rows = db.query("SELECT entry_id FROM session_messages").all() as Array<{
+		entry_id: string;
+	}>;
+	expect(rows).toEqual([{ entry_id: "g1" }]);
+	expect(state()!.offset).toBe(statSync(file).size);
+});
+
+test("文件被替换且尺寸相同：头部指纹不一致 → 整体重建", async () => {
+	// 先写一个 >4KB 的文件（头部指纹才参与比对）
+	const initialLong = "初始内容".repeat(500);
+	const e0 = JSON.stringify({
+		type: "message",
+		id: "e0",
+		parentId: null,
+		timestamp: "2026-12-10T02:00:00.000Z",
+		message: { role: "user", content: initialLong },
+	});
+	writeFileSync(file, `${[HEAD, e0].join("\n")}\n`);
+	await syncSession(db, { id: "s1", piSessionFile: file });
+	expect(rowCount()).toBe(1);
+
+	// 同尺寸替换：内容不同、长度完全一致，且末尾以换行结束
+	const size = statSync(file).size;
+	const head2 = JSON.stringify({ type: "session", version: 3, id: "s1", cwd: "/y" });
+	const f1 = JSON.stringify({
+		type: "message",
+		id: "f1",
+		parentId: null,
+		timestamp: "2026-12-10T03:00:00.000Z",
+		message: { role: "user", content: "同尺寸替换内容" },
+	});
+	const base = `${head2}\n${f1}\n`;
+	const newContent = base + "\n".repeat(size - Buffer.byteLength(base));
+	expect(Buffer.byteLength(newContent)).toBe(size);
+	writeFileSync(file, newContent);
+	await syncSession(db, { id: "s1", piSessionFile: file });
+
+	const rows = db.query("SELECT entry_id FROM session_messages").all() as Array<{
+		entry_id: string;
+	}>;
+	expect(rows).toEqual([{ entry_id: "f1" }]);
+});
+
+test("大会话同步期间让出事件循环（能观察到中间偏移）", async () => {
+	const lines = [HEAD];
+	for (let i = 0; i < 1000; i++) {
+		lines.push(
+			JSON.stringify({
+				type: "message",
+				id: `m${i}`,
+				parentId: null,
+				timestamp: "2026-12-10T04:00:00.000Z",
+				message: { role: "user", content: `第 ${i} 条消息` },
+			}),
+		);
+	}
+	writeFileSync(file, `${lines.join("\n")}\n`);
+	const size = statSync(file).size;
+
+	// 同步期间用 0ms 轮询观察状态偏移：分块提交 + 让出的实现会暴露中间偏移
+	const observed: number[] = [];
+	const poll = setInterval(() => {
+		const st = state();
+		if (st) observed.push(st.offset);
+	}, 0);
+	try {
+		await syncSession(db, { id: "s1", piSessionFile: file });
+	} finally {
+		clearInterval(poll);
+	}
+	expect(rowCount()).toBe(1000);
+	expect(state()!.offset).toBe(size);
+	expect(observed.some((o) => o > 0 && o < size)).toBe(true);
+});

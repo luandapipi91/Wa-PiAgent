@@ -441,12 +441,22 @@ export async function startKernel(opts?: {
 		...(opts?.staticDir ? { staticDir: opts.staticDir } : {}),
 	});
 	broadcast = (e) => server.broadcast(e);
-	// 会话正文搜索：独立索引库（可删除重建），message_end 增量同步、启动空闲回填
-	const sessionSearch = createSessionSearchService({
-		waPiDir: WA_PI_DIR,
-		projectStore,
-	});
-	(server as any).opts.sessionSearch = sessionSearch;
+	// 会话正文搜索：独立索引库（可删除重建），message_end 增量同步、启动空闲回填。
+	// 索引库打不开（损坏且自愈失败/目录不可写/磁盘满）绝不能拖垮 kernel 启动——
+	// 它是纯派生数据，缺失时 session:search 返回 501（WSServerOpts.sessionSearch 可选）。
+	let sessionSearch: ReturnType<typeof createSessionSearchService> | undefined;
+	try {
+		sessionSearch = createSessionSearchService({
+			waPiDir: WA_PI_DIR,
+			projectStore,
+		});
+		(server as any).opts.sessionSearch = sessionSearch;
+	} catch (e) {
+		console.warn(
+			"[kernel] 会话正文索引不可用，正文搜索降级（session:search → 501）:",
+			e,
+		);
+	}
 	// 上游代理可用性翻转 → 推前端（代理连不上时弹提示，恢复后收起）
 	onProxyStatus((s) => broadcast({ type: "proxy:status", ...s }));
 	// 上游连接失败 → 重读一次系统代理（节流 2s）：代理软件换端口/重开能自己跟上
@@ -563,7 +573,7 @@ export async function startKernel(opts?: {
 			if ((event as any).type === "message_end") {
 				projectStore.touchSession(sessionId).catch(() => {});
 				// 会话正文索引增量同步（索引器内部按偏移读，重复触发安全）
-				void sessionSearch.notify(sessionId);
+				void sessionSearch?.notify(sessionId);
 			}
 		},
 		// 孤儿会话回滚：删除记录后刷新前端会话列表（projects:list）。
@@ -1076,6 +1086,8 @@ export async function startKernel(opts?: {
 					await backgroundTasks.cancelSession(id, "session-delete");
 					await backgroundTasks.purgeSession(id);
 				}
+				// 与 trash:delete / trash:empty 同口径：硬删的会话不能把正文留在索引里
+				sessionSearch?.removeSessions(toPurge);
 				if (purged > 0) {
 					console.log(`[kernel] 自动清理了 ${purged} 个过期回收站会话`);
 				}
@@ -1087,7 +1099,7 @@ export async function startKernel(opts?: {
 	// 启动时立即检查一次 + 定时执行
 	void runAutoArchive();
 	// 会话正文索引回填：启动 3 秒后空闲进行，每批限时让出，不阻塞请求
-	setTimeout(() => void sessionSearch.backfill(), 3000);
+	setTimeout(() => void sessionSearch?.backfill(), 3000);
 	const archiveTimer = setInterval(
 		() => void runAutoArchive(),
 		ARCHIVE_CHECK_INTERVAL_MS,
