@@ -585,6 +585,18 @@ export interface SessionEntity {
 	source?: "im" | "scheduler";
 }
 
+
+/** 会话正文搜索命中（kernel `/api/sessions/search` 返回，上限 50）。 */
+export interface SessionSearchHit {
+	sessionId: string;
+	/** 命中消息在会话 JSONL 里的条目 id（与 readSessionHistory 的 entryId 同源） */
+	entryId: string;
+	/** 命中处前后约 60 字的片段（已折叠空白） */
+	snippet: string;
+	/** 命中消息的落盘时间戳（ms） */
+	ts: number;
+}
+
 // ===== Pi 原生消息类型（镜像 @mariozechner/pi-ai，避免运行时依赖）=====
 // 说明：Pi 原生类型还带 textSignature/thinkingSignature/redacted/thoughtSignature
 // 等签名/脱敏字段，前端渲染用不到，这里按"最小可渲染集"省略。
