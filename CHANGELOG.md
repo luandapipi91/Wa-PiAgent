@@ -1,4 +1,5 @@
 ## 2026-12-10
+- fix(frontend): styles.css 的 BOM 被挤到 @tailwind base 之前导致 postcss「Unknown word」、dev server 与打包失败——把 BOM 移回文件首字节（vite build 验证通过）
 - feat(kernel): 会话正文搜索索引——独立 session-search.db 只存用户/助手正文（单条 2 万字截断），按偏移从会话记录增量同步、启动后空闲回填、硬删清理；新接口 POST /api/sessions/search 返回片段；历史消息附条目 id
 - feat(frontend): ⌘K 面板会话组增加正文命中（片段高亮、索引整理中状态）；回车打开会话并跳转高亮命中的那条消息
 - chore(deps,feat): pi 全家桶 1.8.0 → 1.9.0（三包齐步）——致命错误表同步 pi-ai 1.9.0（Google AI Ultra 额度用尽/套餐不含模型，与 429 同现时不再误判临时错误）；模型预设过滤仅支持账号登录的供应商（google-ai-ultra / openai-codex，判定取自 pi 的鉴权声明，目录与元数据仍全量）；MCP stdio 探测改独占进程组并在结束时整组清理（镜像 pi-mcp 1.9.0，服务器自行退出后包装器子进程不再残留；Windows 现状不变，待真机验收）；接受 codemode 新默认（可调工具清单挪到系统提示 codemode 段、默认不内联声明，模型经 api() 查签名；真实会话行为待人工确认）

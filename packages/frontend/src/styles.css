@@ -1,4 +1,4 @@
-/* 面板正文命中跳转：目标消息短暂高亮（1.5s 后由组件移除类） */
+﻿/* 面板正文命中跳转：目标消息短暂高亮（1.5s 后由组件移除类） */
 .jump-flash {
   animation: jump-flash-fade 1.5s ease-out;
 }
@@ -11,7 +11,7 @@
   }
 }
 
-﻿@tailwind base;
+@tailwind base;
 @tailwind components;
 @tailwind utilities;
 
