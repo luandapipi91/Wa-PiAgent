@@ -11,15 +11,17 @@ const ROOT_HINT = "（项目根目录）";
 const toPosix = (p: string): string => p.replace(/\\/g, "/");
 
 /**
- * 可被命令面板搜索的会话：与侧栏可见规则一致——
- * IM 渠道会话（im- 前缀）、定时任务执行会话（sched- 前缀）、
- * 已软删会话与预热占位会话都不参与搜索。
+ * 可被命令面板搜索的会话：只保留侧栏能看到的会话——
+ * 已软删、预热占位、IM 渠道会话、定时任务执行会话都不参与搜索。
+ * source 是主判据（im/scheduler），im-/sched- 前缀仅对存量数据兑底。
  */
 export function visibleSessionsForSearch(sessions: SessionEntity[]): SessionEntity[] {
 	return sessions.filter(
 		(s) =>
 			!s.deletedAt &&
 			!s.placeholder &&
+			s.source !== "im" &&
+			s.source !== "scheduler" &&
 			!s.id.startsWith("im-") &&
 			!s.id.startsWith("sched-"),
 	);

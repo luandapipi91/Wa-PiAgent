@@ -34,6 +34,9 @@ test("visibleSessionsForSearch：排除 im-/sched- 前缀、已软删、占位�
     mk("sched-1", "定时任务会话", 3),
     mk("s2", "已软删会话", 4, { deletedAt: 1 }),
     mk("s3", "占位会话", 5, { placeholder: true }),
+    // source 判据：id 不带前缀也要按来源排除（规格要求只搜侧栏可见会话）
+    mk("t1", "定时任务会话（无前缀）", 6, { source: "scheduler" }),
+    mk("t2", "IM 会话（无前缀）", 7, { source: "im" }),
   ];
   expect(visibleSessionsForSearch(sessions).map((s) => s.id)).toEqual(["s1"]);
   expect(visibleSessionsForSearch([])).toEqual([]);
