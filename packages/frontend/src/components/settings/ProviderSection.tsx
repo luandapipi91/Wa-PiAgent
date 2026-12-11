@@ -3,17 +3,26 @@ import { useProvidersStore } from "../../store/providers";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ProviderCard } from "./ProviderCard";
 import { ProviderFormModal } from "./ProviderFormModal";
+import { ProviderLoginModal } from "./ProviderLoginModal";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import type { ModelProvider } from "@wa-pi/shared";
 
+/** provider 在 auth.json / 内核事件里使用的 slug（与 extension 注册一致） */
+function slugOf(p: ModelProvider): string {
+  return p.slug?.trim() || p.name.toLowerCase().trim().replace(/[^a-z0-9\s-]/g, "").replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || p.name;
+}
+
 export function ProviderSection() {
-  const { providers, remove, test } = useProvidersStore();
+  const { providers, remove, test, authStatuses, loginStates, login, answer, cancel, logout } =
+    useProvidersStore();
   const { t } = useTranslation();
   const [editing, setEditing] = useState<ModelProvider | null>(null);
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<ModelProvider | null>(
     null,
   );
+  const [confirmLogout, setConfirmLogout] = useState<ModelProvider | null>(null);
+  const [loginSlug, setLoginSlug] = useState<string | null>(null);
   const [testStatuses, setTestStatuses] = useState<
     Record<
       string,
@@ -48,18 +57,27 @@ export function ProviderSection() {
       >
         {t("settings.provider.add")}
       </button>
-      {providers.map((p) => (
-        <ProviderCard
-          key={p.id}
-          provider={p}
-          onEdit={() => setEditing(p)}
-          onTest={() => {
-            void handleTest(p);
-          }}
-          onDelete={() => setConfirmDelete(p)}
-          testStatus={testStatuses[p.id]}
-        />
-      ))}
+      {providers.map((p) => {
+        const slug = slugOf(p);
+        return (
+          <ProviderCard
+            key={p.id}
+            provider={p}
+            authStatus={authStatuses[slug]}
+            onEdit={() => setEditing(p)}
+            onTest={() => {
+              void handleTest(p);
+            }}
+            onDelete={() => setConfirmDelete(p)}
+            onLogin={() => {
+              setLoginSlug(slug);
+              void login(slug);
+            }}
+            onLogout={() => setConfirmLogout(p)}
+            testStatus={testStatuses[p.id]}
+          />
+        );
+      })}
       {adding && <ProviderFormModal onClose={() => setAdding(false)} />}
       {editing && (
         <ProviderFormModal initial={editing} onClose={() => setEditing(null)} />
@@ -77,6 +95,35 @@ export function ProviderSection() {
             setConfirmDelete(null);
           }}
           onCancel={() => setConfirmDelete(null)}
+        />
+      )}
+      {confirmLogout && (
+        <ConfirmDialog
+          title={t("settings.provider.logout")}
+          message={t("settings.provider.logoutConfirm", { name: confirmLogout.name })}
+          danger
+          confirmText={t("settings.provider.logout")}
+          onConfirm={() => {
+            void logout(slugOf(confirmLogout));
+            setConfirmLogout(null);
+          }}
+          onCancel={() => setConfirmLogout(null)}
+        />
+      )}
+      {loginSlug && (
+        <ProviderLoginModal
+          slug={loginSlug}
+          state={loginStates[loginSlug] ?? { pending: true }}
+          onAnswer={(promptId, value) => {
+            const loginId = loginStates[loginSlug]?.loginId;
+            if (loginId) void answer(loginSlug, loginId, promptId, value);
+          }}
+          onCancel={() => {
+            const loginId = loginStates[loginSlug]?.loginId;
+            if (loginId) void cancel(loginSlug, loginId);
+            setLoginSlug(null);
+          }}
+          onDone={() => setLoginSlug(null)}
         />
       )}
     </div>

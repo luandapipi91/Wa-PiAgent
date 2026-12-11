@@ -1272,6 +1272,7 @@ const zh = {
 			login: "登录",
 			logout: "登出",
 			authExpiresInDays: "{{days}} 天后到期",
+			logoutConfirm: "将断开「{{name}}」的登录，**包含你在 pi 命令行建立的登录**。继续？",
 			authOauthHint: "凭证由 Pi 写入 auth.json，到期自动刷新；保存后在卡片上登录。",
 			modelIdFieldLabel: "模型 ID（输入 | 添加，× 移除）",
 			modelTagPlaceholder: "输入模型 ID，回车或 | 添加",

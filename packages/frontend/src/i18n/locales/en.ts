@@ -1313,6 +1313,7 @@ const en = {
 			login: "Sign in",
 			logout: "Sign out",
 			authExpiresInDays: "expires in {{days}}d",
+			logoutConfirm: "This disconnects {{name}}, **including the login you created in the pi CLI**. Continue?",
 			authOauthHint: "Credentials are stored in auth.json by Pi and refresh automatically; sign in from the card after saving.",
 			modelIdFieldLabel: "Model IDs (type | to add, × to remove)",
 			modelTagPlaceholder: "Type a model ID, press Enter or | to add",
