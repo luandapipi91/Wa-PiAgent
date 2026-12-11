@@ -1,4 +1,5 @@
 ## 2026-12-12
+- fix(oauth): 「复制配对码」按钮从配对码框外移到框内右侧（absolute，不占布局宽度，码区加 pr-24 避免遮挡）；组件测试断言按钮内嵌在码框内
 - fix(oauth): 配对码/授权码登录成功后弹窗不关——`store.setLoginEvent` 的 ok 分支只清了 pending/prompt/error，**没清 device/url**，`done` 判定仍为 false，界面持续显示「等待授权 + 配对码」；成功即清空授权过程态，新增 2 例回归（成功自动关闭 / device 残留不关闭）；`authExpiresInDays` 文案由「{{days}} 天后到期」改为「授权时效 {{days}} 天」（access token 是授权服务器签发的固定 24h，改文案避免被读成「登录 1 天后失效」）
 - fix(frontend): OAuth 登录弹窗四处闭环修复——①「复制配对码」与配对码同一行、贴在码右侧；②登出后卡片不回「登录」（`store.logout` 把回包 `authStatuses` 合并而不是整表替换，被删掉的 provider 旧「已登录」值残留在界面上，用户再也点不到登录按钮）；③浏览器授权与配对码两个方向都能切（统一走 `switchMethod`：取消旧会话 + 带 `prefer` 重跑，浏览器授权态补「改用配对码登录」），作答后旧选项立即消失、旧 `loginId` 的迟到事件不再污染新会话；④内核/pi 上游给的英文登录文案按原文透传，不做前端硬译（只国际化界面自有文案）；store/组件单测 30 例、前端全量 4131 pass、隔离 kernel 接口 curl 3 例、E2E 3 例（回退旧逻辑时「登出」用例复现为红）
 

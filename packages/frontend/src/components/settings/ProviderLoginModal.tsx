@@ -79,10 +79,10 @@ export function ProviderLoginModal({
         {state.device && (
           <div className="flex flex-col gap-2">
             <span className="text-xs text-secondary">{t("settings.provider.loginWaiting")}</span>
-            {/* 配对码 + 复制按钮同一行：码占满剩余宽度，复制按钮贴右侧 */}
-            <div className="flex items-center gap-2">
+            {/* 配对码框 + 内嵌复制按钮：按钮绝对定位在框内右侧，不占框外空间 */}
+            <div className="relative">
               <div
-                className="flex-1 text-center font-bold tracking-widest border border-hairline rounded-sm py-2"
+                className="text-center font-bold tracking-widest border border-hairline rounded-sm py-2 pr-24"
                 style={{ fontFamily: "monospace", fontSize: 22 }}
                 data-testid="provider-login-device-code"
               >
@@ -90,7 +90,7 @@ export function ProviderLoginModal({
               </div>
               <button
                 onClick={() => void navigator.clipboard?.writeText(state.device!.userCode)}
-                className="shrink-0 px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 px-2 py-1 rounded-sm text-xs text-secondary transition-colors hover:text-primary"
                 data-testid="provider-login-copy-code"
               >
                 {t("settings.provider.loginCopyCode")}

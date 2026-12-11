@@ -150,7 +150,7 @@ test("设备码态提供「改用浏览器登录」并回调", () => {
 
 // ===== 复制按钮位置 / 反向切换 / 内核英文文案本地化 =====
 
-test("复制配对码按钮与码在同一行、且在码的右侧", () => {
+test("复制配对码按钮内嵌在码框内右侧", () => {
 	render(
 		<ProviderLoginModal
 			slug="radius"
@@ -167,9 +167,10 @@ test("复制配对码按钮与码在同一行、且在码的右侧", () => {
 	const copy = screen.getByTestId("provider-login-copy-code");
 	const row = code.parentElement!;
 	expect(copy.parentElement === row).toBe(true);
-	// 同一行的子节点顺序：码在前，按钮在后（视觉上按钮在码右侧）
+	// 同一容器的子节点顺序：码在前，按钮在后；按钮绝对定位在框内右侧（不占框外空间）
 	const kids = Array.from(row.children);
 	expect(kids.indexOf(code)).toBeLessThan(kids.indexOf(copy));
+	expect(copy.className).toContain("absolute");
 });
 
 test("浏览器授权态提供「改用配对码登录」并回调", () => {
