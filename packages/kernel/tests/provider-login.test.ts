@@ -62,7 +62,7 @@ const store = {
 
 function makeManager(
 	behavior: Parameters<typeof fakeModels>[0],
-	opts: { importTimeoutMs?: number; failFactory?: boolean } = {},
+	opts: { importTimeoutMs?: number; failFactory?: boolean; sessionTtlMs?: number } = {},
 ) {
 	const { events, emit } = collector();
 	const fake = fakeModels(behavior);
@@ -74,6 +74,7 @@ function makeManager(
 			return fake.models as any;
 		},
 		importTimeoutMs: opts.importTimeoutMs,
+		sessionTtlMs: opts.sessionTtlMs,
 		deviceId: () => "device-fixed",
 		authStatus: async (slug) => ({ provider: slug, kind: "oauth", configured: true }),
 	});
@@ -172,4 +173,42 @@ describe("LoginManager", () => {
 		const b = await manager.start("radius");
 		expect(a.loginId).not.toBe(b.loginId);
 	});
+});
+
+// ===== 会话生命周期（审查遗留）=====
+
+test("同 slug 再次 start：旧会话被 abort（固定端口 provider 不会互相占端口）", async () => {
+	const { manager, events } = makeManager({ hang: true });
+	const a = await manager.start("radius");
+	await new Promise((r) => setTimeout(r, 20));
+	const b = await manager.start("radius");
+	await waitFor(() => events.some((e) => e.loginId === a.loginId && e.phase === "error"));
+	// 新会话仍可用
+	expect(await manager.answer(b.loginId, "x", "y")).toBe(false);
+});
+
+test("cancelBySlug：没有 loginId 也能取消该 provider 的会话", async () => {
+	const { manager, events } = makeManager({ hang: true });
+	await manager.start("radius");
+	await new Promise((r) => setTimeout(r, 20));
+	await manager.cancelBySlug("radius");
+	await waitFor(() => events.some((e) => e.phase === "error"));
+});
+
+test("cancel 校验 slug 归属：slug 不匹配时不取消", async () => {
+	const { manager, events } = makeManager({ hang: true });
+	const { loginId } = await manager.start("radius");
+	await new Promise((r) => setTimeout(r, 20));
+	await manager.cancel(loginId, "anthropic");
+	// 仍在等待，没有 error
+	expect(events.some((e) => e.phase === "error")).toBe(false);
+	await manager.cancel(loginId, "radius");
+	await waitFor(() => events.some((e) => e.phase === "error"));
+});
+
+test("会话 TTL 到期自动 abort 并清理", async () => {
+	const { manager, events } = makeManager({ hang: true }, { sessionTtlMs: 60 });
+	await manager.start("radius");
+	await waitFor(() => events.some((e) => e.phase === "error"), 2000);
+	expect(events.find((e) => e.phase === "error")?.message).toContain("超时");
 });

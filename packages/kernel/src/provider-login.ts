@@ -21,6 +21,8 @@ type ModelsLike = {
 };
 
 const DEFAULT_IMPORT_TIMEOUT_MS = 15_000;
+/** 登录会话默认上限：与设备码/回调的等待时长同量级，且不无限占端口 */
+const DEFAULT_SESSION_TTL_MS = 10 * 60 * 1000;
 
 /** 把「加载 pi 登录模块」限制在超时内；挂住时给用户可操作的提示 */
 function withTimeout<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
@@ -45,6 +47,10 @@ interface LoginSession {
 	controller: AbortController;
 	/** promptId → resolve */
 	pending: Map<string, (value: string) => void>;
+	/** 会话 TTL 定时器（到时自动 abort） */
+	timer?: ReturnType<typeof setTimeout>;
+	/** 超时导致的 abort（用于区分用户取消） */
+	timedOut?: boolean;
 }
 
 export interface LoginManagerOptions {
@@ -59,6 +65,8 @@ export interface LoginManagerOptions {
 	deviceId?: () => string;
 	/** 登录成功后回填鉴权状态；默认返回 oauth/configured */
 	authStatus?: (slug: string) => Promise<ProviderAuthStatus>;
+	/** 会话空闲上限（默认 10 分钟）：防止关窗/断网留下占端口的悬挂会话 */
+	sessionTtlMs?: number;
 }
 
 export class LoginManager {
@@ -69,6 +77,11 @@ export class LoginManager {
 
 	/** 发起一次登录，立即返回 loginId（流程在后台跑，事件经 emit 推送） */
 	async start(slug: string): Promise<{ loginId: string }> {
+		// 同 slug 的旧会话先结束：固定端口的 provider（openai 1455 / radius 1456）
+		// 第二个会话会直接报端口占用，界面上看不到真正原因。
+		for (const existing of this.sessions.values()) {
+			if (existing.slug === slug) existing.controller.abort();
+		}
 		const loginId = randomUUID();
 		const session: LoginSession = {
 			slug,
@@ -77,6 +90,14 @@ export class LoginManager {
 			pending: new Map(),
 		};
 		this.sessions.set(loginId, session);
+		const ttl = this.opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+		session.timer = setTimeout(() => {
+			if (!this.sessions.has(loginId)) return;
+			session.timedOut = true;
+			session.controller.abort();
+		}, ttl);
+		// 不让定时器拖住进程退出
+		(session.timer as { unref?: () => void }).unref?.();
 		void this.run(session);
 		return { loginId };
 	}
@@ -91,11 +112,28 @@ export class LoginManager {
 		return true;
 	}
 
-	/** 取消登录（幂等）。abort 后由 run() 统一发 error 并清理会话 */
-	async cancel(loginId: string): Promise<void> {
+	/**
+	 * 取消登录（幂等）。传入 slug 时校验归属：多客户端下避免用别人的 loginId
+	 * 取消错会话。abort 后由 run() 统一发 error 并清理会话。
+	 */
+	async cancel(loginId: string, slug?: string): Promise<boolean> {
 		const session = this.sessions.get(loginId);
-		if (!session) return;
+		if (!session) return false;
+		if (slug && session.slug !== slug) return false;
 		session.controller.abort();
+		return true;
+	}
+
+	/** 按 slug 取消（前端还没拿到 loginId 时用，例如刚点登录就关窗） */
+	async cancelBySlug(slug: string): Promise<number> {
+		let cancelled = 0;
+		for (const session of this.sessions.values()) {
+			if (session.slug === slug) {
+				session.controller.abort();
+				cancelled++;
+			}
+		}
+		return cancelled;
 	}
 
 	/** 登出：删除该 provider 在 auth.json 的凭证（含用户在 pi CLI 建立的那份） */
@@ -129,13 +167,18 @@ export class LoginManager {
 			this.emit(session, "ok", { authStatus });
 		} catch (e) {
 			if (session.controller.signal.aborted) {
-				this.emit(session, "error", { message: "登录已取消" });
+				this.emit(session, "error", {
+					message: session.timedOut
+						? "登录会话超时，请重新发起登录"
+						: "登录已取消",
+				});
 			} else {
 				this.emit(session, "error", {
 					message: e instanceof Error ? e.message : String(e),
 				});
 			}
 		} finally {
+			if (session.timer) clearTimeout(session.timer);
 			this.sessions.delete(session.loginId);
 		}
 	}

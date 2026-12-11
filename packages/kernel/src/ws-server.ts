@@ -2871,7 +2871,7 @@ export class WSServer {
 				break;
 			}
 			case "provider:cancel-login": {
-				await this.loginManager.cancel(event.loginId);
+				await this.loginManager.cancel(event.loginId, event.slug);
 				break;
 			}
 			case "provider:logout": {
