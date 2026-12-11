@@ -16,8 +16,8 @@
     "eval:memory-trigger": "bun run scripts/eval-memory-trigger.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "~1.9.0",
-    "@earendil-works/pi-coding-agent": "~1.9.0",
+    "@earendil-works/pi-ai": "1.9.1",
+    "@earendil-works/pi-coding-agent": "1.9.1",
     "@earendil-works/pi-tui": "1.9.1",
     "@huggingface/transformers": "4.3.0",
     "@mozilla/readability": "^0.6.0",
