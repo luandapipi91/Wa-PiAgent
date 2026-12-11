@@ -1,5 +1,5 @@
 // pi-speed 扩展接线集成测试：用假的 ExtensionAPI/ctx 驱动真实事件序列，
-// 断言状态栏文案（正文带 ~、TTFT 用秒、思考不参与速度、会话结束清空）。
+// 断言状态栏文案（思考也计入、TTFT 用秒、会话结束清空）。
 import { test, expect } from "bun:test";
 import piSpeedExtension from "../src/pi-speed.extension";
 
@@ -36,7 +36,7 @@ function fakeCtx(sessionId: string) {
 	};
 }
 
-test("接线：正文流式带 ~、TTFT 用秒；思考不抬高速度", () => {
+test("接线：思考也计入速度，TTFT 用秒", () => {
 	let now = 1_000_000;
 	const origNow = Date.now;
 	Date.now = () => now;
@@ -62,8 +62,8 @@ test("接线：正文流式带 ~、TTFT 用秒；思考不抬高速度", () => {
 		now += 100;
 		fire("message_end", { message: { role: "assistant" } }, ctx);
 		const ended = statuses.filter(Boolean).pop()!;
-		// 2 字 ÷ 100ms = 20 tok/s，不被前面 10s 思考拉低
-		expect(ended).toContain("~20 tok/s");
+		// 思考 2 字 + 正文 2 字共 4 token，跨 10s → 约 0.4（四舍五入 0），不再出现几千
+		expect(ended).toContain("~0 tok/s");
 		expect(ended).toContain("TTFT 0.5s");
 	} finally {
 		Date.now = origNow;

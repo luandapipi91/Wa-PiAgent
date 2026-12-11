@@ -1,15 +1,15 @@
 // pi-speed.extension.ts —— wa-pi 内置「生成速度」扩展。
 //
-// 用途：在状态栏显示当前**正文**生成速度与首字延迟（如 `🚶 ~48 tok/s · TTFT 0.9s`）。
+// 用途：在状态栏显示生成速度与首字延迟（如 `🚶 ~48 tok/s · TTFT 0.9s`）。
 //
-// 口径（2026-12-11 两次现场反馈后定稿）：
-// - 只统计用户可见的正文（text_delta）。思考（thinking）与工具参数（toolcall）期间
-//   一律暂停计时、不计 token——否则「长思考 + 短正文」会显示个位数（65s 思考配 242 token），
-//   与用户「文字往外冒得多快」的直觉不符。
-// - TTFT 仍从用户消息计到首个任意 delta（含思考），衡量「多久开始有反应」。
-// - TPS = 最近 1s 窗口内的正文估算 token ÷ 实际跨度（下限 500ms，避免突发整段推送爆表）。
-// - 纯估算（中文 1 字≈1 token，其余 1/3.2），不再用 usage 反推系数——usage 含未流式化的
-//   思考 token，用它除正文时间必然失真（3764 tok/s 与 6 tok/s 两个极端都来自这条）。
+// 口径（2026-12-12 修正：思考必须计入，上一版把 thinking 排除了，错）：
+// - **思考 / 正文 / 工具参数全部计入**（都是模型的 output token），只有工具**执行**时间排除。
+// - 结束值 = 段内平均（首个 delta → 最后 delta，扣除工具执行）：长思考轮次如实显示
+//   思考速度（可能是个位数，那就是真实的思考吞吐）；不会再用 usage 反推制造 3764。
+// - 流式值 = 最近 1s 窗口（反映当下速度）+ >999 封顶。
+// - TTFT 从用户消息计到首个任意 delta（含思考）。
+// - 纯估算（中文 1 字≈1 token，其余 1/3.2）；不再用 usage 反推系数（usage 含未流式化的
+//   思考 token，除正文时间必然失真）。
 //
 // 显示链路：ctx.ui.setStatus("waSpeed", text) → kernel rpc-client 桥为 extension_status
 // → 前端 ExtStatusBar（AnsiText 渲染 truecolor，圆点取首个色码）。
@@ -112,8 +112,8 @@ export class SpeedTracker {
 	private readonly _now: () => number;
 	private userAt = 0;
 	private ttftMs: number | null = null;
-	private firstTextAt = 0;
-	private lastTextAt = 0;
+	private firstDeltaAt = 0;
+	private lastDeltaAt = 0;
 	private pausedAt = 0;
 	private pausedMs = 0;
 	private started = false;
@@ -129,8 +129,8 @@ export class SpeedTracker {
 	onUserMessage(): void {
 		this.userAt = this._now();
 		this.ttftMs = null;
-		this.firstTextAt = 0;
-		this.lastTextAt = 0;
+		this.firstDeltaAt = 0;
+		this.lastDeltaAt = 0;
 		this.pausedAt = 0;
 		this.pausedMs = 0;
 		this.started = false;
@@ -142,8 +142,8 @@ export class SpeedTracker {
 	/** 新的 assistant 消息开始（工具循环后是新的一段）：重置段内计时，保留整轮 TTFT。 */
 	onAssistantStart(): void {
 		if (this.interrupted) return;
-		this.firstTextAt = 0;
-		this.lastTextAt = 0;
+		this.firstDeltaAt = 0;
+		this.lastDeltaAt = 0;
 		this.pausedAt = 0;
 		// 注意：不清 pausedMs——思考/工具属于整轮，供结束窗口判断
 		this.started = false;
@@ -151,7 +151,10 @@ export class SpeedTracker {
 		this.events = [];
 	}
 
-	/** 收到一个流式增量。只有正文参与速度统计；思考/工具参数只触发暂停。 */
+	/**
+	 * 收到一个流式增量。**思考、正文、工具参数全部计入**速度统计
+	 * （它们都是模型的 output token）；只有工具**执行**时间被排除（onToolEnd 暂停）。
+	 */
 	onDelta(kind: DeltaKind, text: string): void {
 		if (this.interrupted) return;
 		const now = this._now();
@@ -161,22 +164,17 @@ export class SpeedTracker {
 			this.ttftMs = Math.max(now - this.userAt, 0);
 		}
 
-		if (kind !== "text") {
-			// 思考 / 工具参数：用户看不到，暂停正文计时
-			if (this.pausedAt === 0) this.pausedAt = now;
-			return;
-		}
-
-		// 正文：恢复计时
+		// 从工具执行中恢复：把暂停时长累计进排除项
 		if (this.pausedAt > 0) {
 			this.pausedMs += now - this.pausedAt;
 			this.pausedAt = 0;
 		}
 		if (!this.started) {
 			this.started = true;
-			this.firstTextAt = now;
+			this.firstDeltaAt = now;
 		}
-		this.lastTextAt = now;
+		this.lastDeltaAt = now;
+		void kind; // 三类 delta 同口径：思考/正文/工具参数都算 output token
 		const n = estimateTokens(text);
 		if (n > 0) {
 			this.events.push({ t: now, n });
@@ -217,14 +215,22 @@ export class SpeedTracker {
 		// 有 TTFT（思考/工具已开始）但还没有正文时也返回快照，供 UI 显示「思考中」
 		if (!this.started && !this.ended && this.ttftMs === null) return null;
 
-		// 结束值用最后正文时刻做窗口终点，流式值用当前时刻
-		const endAt = this.ended ? this.lastTextAt : this._now();
-		const windowStart = Math.max(this.firstTextAt, endAt - WINDOW_MS);
+		// 结束值：段内平均（首个 delta → 最后 delta，排除工具执行）——
+		// 思考 token 计入，长思考轮次会如实显示思考速度；
+		// 流式值：最近 1s 窗口，反映当下速度。
+		const isEnd = this.ended;
+		const endAt = isEnd ? this.lastDeltaAt : this._now();
+		const startAt = isEnd
+			? this.firstDeltaAt
+			: Math.max(this.firstDeltaAt, endAt - WINDOW_MS);
 		let n = 0;
 		for (const e of this.events) {
-			if (e.t >= windowStart) n += e.n;
+			if (e.t >= startAt) n += e.n;
 		}
-		const span = Math.max(endAt - windowStart, MIN_SPAN_MS);
+		const span = Math.max(
+			endAt - startAt - (isEnd ? this.pausedMs : 0),
+			MIN_SPAN_MS,
+		);
 		return {
 			tps: (n * 1000) / span,
 			estimated: true,

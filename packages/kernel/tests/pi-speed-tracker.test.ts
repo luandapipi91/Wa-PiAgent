@@ -1,9 +1,9 @@
-// pi-speed 扩展核心逻辑单测（2026-12-11 二次改口径后重写）。
+// pi-speed 扩展核心逻辑单测（2026-12-12 口径修正：思考必须计入）。
 //
 // 口径：
-// - 只统计正文（text）：思考/工具参数/工具执行一律暂停，不计 token 与时间。
-// - TPS = 最近 1s 窗口正文估算 token ÷ 窗口跨度（下限 100ms，仅防除零）。
-// - 纯估算（中文 1 字=1 token，其余 1/3.2），文案恒带 ~。
+// - 思考 / 正文 / 工具参数全部计入（都是 output token）；只排除工具**执行**时间。
+// - 流式值 = 最近 1s 窗口；结束值 = 段内平均（首个 delta → 最后 delta，扣除工具执行）。
+// - 纯估算（中文 1 字=1 token，其余 1/3.2），文案恒带 ~；>999 封顶。
 // - 7 档：红(<15) 橙(15-30) 黄(30-50) 蓝(50-80) 绿(80-120) 青(120-200) 深绿(≥200)。
 import { test, expect } from "bun:test";
 import {
@@ -46,7 +46,7 @@ test("TTFT = 用户消息到首个任意 delta（含思考），整轮只记一�
 	t.onUserMessage();
 	c.advance(500);
 	t.onAssistantStart();
-	t.onDelta("thinking", "先想一下"); // 思考先到
+	t.onDelta("thinking", "先想一下");
 	expect(t.snapshot()?.ttftMs).toBe(500);
 
 	c.advance(3000);
@@ -54,14 +54,13 @@ test("TTFT = 用户消息到首个任意 delta（含思考），整轮只记一�
 	expect(t.snapshot()?.ttftMs).toBe(500);
 });
 
-// ── 正文 TPS ───────────────────────────────────────────
+// ── 速度 ───────────────────────────────────────────────
 
-test("流式中给正文估算 TPS 且恒 estimated", () => {
+test("流式中给估算 TPS 且恒 estimated", () => {
 	const c = clock();
 	const t = new SpeedTracker({ now: c.now });
 	t.onUserMessage();
 	t.onAssistantStart();
-	// 1 秒内产生 20 个中文字符
 	for (let i = 0; i < 20; i++) {
 		t.onDelta("text", "字");
 		c.advance(50);
@@ -72,22 +71,24 @@ test("流式中给正文估算 TPS 且恒 estimated", () => {
 	expect(s.tps).toBeLessThan(25);
 });
 
-test("思考不计入速度：65s 思考 + 10 字正文 0.5s → 约 20 tok/s", () => {
+test("思考 token 计入：65s 思考 200 字 + 10 字正文 → 按整段约 3 tok/s", () => {
 	const c = clock();
 	const t = new SpeedTracker({ now: c.now });
 	t.onUserMessage();
 	t.onAssistantStart();
-	t.onDelta("thinking", "长时间思考");
-	c.advance(65_000); // 思考 65 秒（用户反馈的「结束变个位数」场景）
-	for (let i = 0; i < 10; i++) {
-		t.onDelta("text", "字");
-		c.advance(50); // 正文 0.5s
+	// 思考 65 秒、产出 200 字（真实长思考轮次）
+	for (let i = 0; i < 200; i++) {
+		t.onDelta("thinking", "想");
+		c.advance(325);
 	}
+	// 正文 10 字
+	for (let i = 0; i < 10; i++) t.onDelta("text", "字");
 	t.onMessageEnd();
 	const s = t.snapshot()!;
-	// 10 字 ÷ 0.5s = 20，而不是 242 ÷ 65s ≈ 4
-	expect(s.tps).toBeGreaterThan(15);
-	expect(s.tps).toBeLessThan(25);
+	// 210 token ÷ ≈65s ≈ 3.2：如实反映「思考本身很慢」，不再除出个位数以下的假值
+	// 也不再因为 usage 含未观测 token 而跳到几千
+	expect(s.tps).toBeGreaterThan(2);
+	expect(s.tps).toBeLessThan(5);
 });
 
 test("短命令不被时间下限压低：10 字 0.1s 约 100 tok/s", () => {
@@ -103,22 +104,24 @@ test("短命令不被时间下限压低：10 字 0.1s 约 100 tok/s", () => {
 	expect(s.tps).toBeLessThan(120);
 });
 
-test("工具执行时间不计入正文速度", () => {
+test("工具执行时间不计入速度（思考/正文时间保留）", () => {
 	const c = clock();
 	const t = new SpeedTracker({ now: c.now });
 	t.onUserMessage();
 	t.onAssistantStart();
-	t.onDelta("text", "你好世界");
+	for (let i = 0; i < 10; i++) t.onDelta("thinking", "想");
+	c.advance(1000);
+	for (let i = 0; i < 4; i++) t.onDelta("text", "字");
 	c.advance(900);
 	t.onToolEnd(); // 工具开始
 	c.advance(10_000); // 工具执行 10s
-	t.onDelta("text", "好的"); // 恢复
+	t.onDelta("text", "好坏"); // 恢复
 	c.advance(100);
 	t.onMessageEnd();
 	const s = t.snapshot()!;
-	// 窗口只取最近 1s（含工具暂停前最后 1s 的 4 字 + 恢复后 2 字），不与 10s 工具时间平均
-	expect(s.tps).toBeGreaterThan(0);
-	expect(s.tps).toBeLessThan(30);
+	// 16 token ÷ (1s + 0.9s + 0.1s) = 8，而不是 16 ÷ 12s ≈ 1.3
+	expect(s.tps).toBeGreaterThan(6);
+	expect(s.tps).toBeLessThan(10);
 });
 
 test("结束值定格：message_end 后不再随 now 变化", () => {
