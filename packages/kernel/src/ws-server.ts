@@ -131,7 +131,7 @@ import { KernelError } from "./kernel-error";
 import { findConflictsFor, probeCommandPackages } from "./extension-probe";
 import { LoginManager } from "./provider-login";
 import { FileCredentialStore } from "./provider-auth-store";
-import { loadAuthStatuses } from "./provider-status";
+import { loadAuthStatuses, readOAuthAccess } from "./provider-status";
 
 /**
  * 统一错误兑底：KernelError 转结构化载荷（code/params/detail），前端按
@@ -2902,9 +2902,16 @@ export class WSServer {
 						// 目录查询失败：回退用户配置的 baseUrl，不阻断测试
 					}
 				}
+				// oauth 接入方式的供应商在 providers.json 里 apiKey 是空串，直接用会得到
+				// `401 Missing gateway API key`（与卡片上「已登录」自相矛盾）。
+				// 空 key 时回退到 auth.json 里该 slug 的 OAuth access。
+				let testApiKey = event.apiKey;
+				if (!testApiKey && event.slug) {
+					testApiKey = (await readOAuthAccess(event.slug)) ?? "";
+				}
 				const result = await testProviderConnection({
 					baseUrl: testBaseUrl,
-					apiKey: event.apiKey,
+					apiKey: testApiKey,
 					api: event.api,
 					models: event.models,
 					slug: event.slug,
