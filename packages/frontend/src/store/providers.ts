@@ -52,6 +52,8 @@ interface ProvidersState {
   ) => void;
   setLoginEvent: (event: ProviderLoginEvent) => void;
   login: (slug: string, prefer?: "browser" | "device-code") => Promise<void>;
+  /** 切换登录方式：结束当前会话，带 prefer 重新发起（浏览器 ↔ 配对码双向闭环） */
+  switchMethod: (slug: string, prefer: "browser" | "device-code") => Promise<void>;
   answer: (
     slug: string,
     loginId: string,
@@ -101,12 +103,20 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
     })),
   setLoginEvent: (event) => {
     const prev = get().loginStates[event.slug] ?? { pending: true };
+    // 旧会话（切换登录方式时被 abort 的那次）的迟到事件不能写到新会话上：
+    // 否则新会话刚起来就被旧会话的「登录已取消」染红。
+    if (prev.loginId && event.loginId && prev.loginId !== event.loginId) return;
     const next: ProviderLoginState = { ...prev };
 
     if (event.phase === "ok") {
       next.pending = false;
       next.prompt = undefined;
       next.error = undefined;
+      // 成功即清掉授权过程态：device/url 残留会让 done 判定为 false，
+      // 弹窗继续显示「等待授权 + 配对码」而不自动关闭（用户反馈的问题）。
+      next.device = undefined;
+      next.url = undefined;
+      next.message = undefined;
       set((s) => ({
         loginStates: { ...s.loginStates, [event.slug]: next },
         authStatuses: event.authStatus
@@ -124,18 +134,23 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
     }
 
     next.pending = true;
+    // 会话还活着（有正常相位事件）→ 清掉上一次失败的残留错误
+    next.error = undefined;
     if (event.prompt) next.prompt = event.prompt;
     if (event.url) next.url = event.url;
     if (event.device) next.device = event.device;
     if (event.message) next.message = event.message;
-    if (event.phase === "device_code") next.prompt = undefined;
+    // 已经给出授权链接 / 配对码 = 「选登录方式」那一步答完了：
+    // 留着旧选项会让用户再点一次（内核已消费该 prompt，只会得到 400）
+    if (event.phase === "device_code" || event.phase === "auth_url") next.prompt = undefined;
     set((s) => ({ loginStates: { ...s.loginStates, [event.slug]: next } }));
   },
   login: async (slug, prefer) => {
     set((s) => ({
       loginStates: {
         ...s.loginStates,
-        [slug]: { pending: true, error: undefined },
+        // loginId 显式清空：旧会话的迟到事件靠它过滤，不能被上一次的残留值命中
+        [slug]: { pending: true, error: undefined, loginId: undefined },
       },
     }));
     try {
@@ -146,7 +161,13 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
       set((s) => ({
         loginStates: {
           ...s.loginStates,
-          [slug]: { ...(s.loginStates[slug] ?? { pending: true }), loginId: res?.loginId },
+          // error 清掉：切换登录方式时旧会话的「已取消」可能刚好报到，
+          // 不能让它挂在新会话上
+          [slug]: {
+            ...(s.loginStates[slug] ?? { pending: true }),
+            error: undefined,
+            loginId: res?.loginId,
+          },
         },
       }));
     } catch (e) {
@@ -162,10 +183,41 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
     }
   },
   answer: async (slug, loginId, promptId, value) => {
-    await api.post(
-      `/api/providers/${encode(slug)}/login/${encode(loginId)}/answer`,
-      { promptId, value },
-    );
+    try {
+      await api.post(
+        `/api/providers/${encode(slug)}/login/${encode(loginId)}/answer`,
+        { promptId, value },
+      );
+    } catch (e) {
+      // 会话已结束 / prompt 已消费：把原因留在弹窗上，而不是静默无反应
+      set((s) => {
+        const cur = s.loginStates[slug];
+        if (!cur) return s;
+        return {
+          loginStates: {
+            ...s.loginStates,
+            [slug]: { ...cur, error: e instanceof Error ? e.message : String(e) },
+          },
+        };
+      });
+      return;
+    }
+    // 作答成功即摘掉本地 prompt：旧选项不再可点
+    set((s) => {
+      const cur = s.loginStates[slug];
+      if (!cur?.prompt || cur.prompt.promptId !== promptId) return s;
+      return { loginStates: { ...s.loginStates, [slug]: { ...cur, prompt: undefined } } };
+    });
+  },
+  switchMethod: async (slug, prefer) => {
+    const loginId = get().loginStates[slug]?.loginId;
+    if (loginId) {
+      // 取消失败（会话已结束/已超时）不影响重新发起
+      await api
+        .post(`/api/providers/${encode(slug)}/login/${encode(loginId)}/cancel`)
+        .catch(() => {});
+    }
+    await get().login(slug, prefer);
   },
   cancel: async (slug, loginId) => {
     await api.post(`/api/providers/${encode(slug)}/login/${encode(loginId)}/cancel`);
@@ -174,10 +226,11 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
     const res = (await api.post(`/api/providers/${encode(slug)}/logout`)) as {
       authStatuses?: Record<string, ProviderAuthStatus>;
     };
-    // 登出只回包不改广播：把最新状态合回本地，否则卡片会一直显示已登录
-    if (res?.authStatuses) {
-      set((s) => ({ authStatuses: { ...s.authStatuses, ...res.authStatuses } }));
-    }
+    // 登出只回包不改广播：把最新状态写回本地，否则卡片会一直显示已登录。
+    // 必须整表替换而不是合并——登出会把该 provider 从 auth.json 里删掉，
+    // 回包里已经没有这个 key，合并会把「已登录」的旧值留在界面上，
+    // 用户既看不到登录按钮、也没法再次授权。
+    if (res?.authStatuses) set({ authStatuses: res.authStatuses });
   },
   test: async (input) => {
     const res = (await api.post("/api/providers/test", input)) as {

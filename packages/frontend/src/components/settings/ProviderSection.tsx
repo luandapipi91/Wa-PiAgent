@@ -24,7 +24,7 @@ function buildSlugMap(providers: ModelProvider[]): Map<string, string> {
 }
 
 export function ProviderSection() {
-  const { providers, remove, test, authStatuses, loginStates, login, answer, cancel, logout } =
+  const { providers, remove, test, authStatuses, loginStates, login, answer, cancel, logout, switchMethod } =
     useProvidersStore();
   const { t } = useTranslation();
   const [editing, setEditing] = useState<ModelProvider | null>(null);
@@ -145,12 +145,12 @@ export function ProviderSection() {
             setLoginSlug(null);
           }}
           onSwitchToBrowser={() => {
-            // 设备码走不通：结束当前会话，带 prefer=browser 重新发起
-            const slug = loginSlug;
-            const loginId = loginStates[slug]?.loginId;
-            if (loginId) void cancel(slug, loginId);
-            setLoginSlug(null);
-            void login(slug, "browser").then(() => setLoginSlug(slug));
+            // 设备码走不通：结束当前会话，带 prefer=browser 重新发起（弹窗保持打开）
+            void switchMethod(loginSlug, "browser");
+          }}
+          onSwitchToDeviceCode={() => {
+            // 浏览器授权走不通：反向切到配对码，同一套重启会话逻辑
+            void switchMethod(loginSlug, "device-code");
           }}
         />
       )}

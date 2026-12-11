@@ -2,10 +2,12 @@ import { test, expect, mock, beforeEach } from "bun:test";
 import type { ModelProvider } from "@wa-pi/shared";
 
 const calls: { method: string; path: string; body?: any }[] = [];
+/** POST 回包：用例按需替换（logout 需要拿到 authStatuses，login 需要 loginId） */
+let postResult: any = {};
 mock.module("../src/api-client", () => ({
   api: {
     get: (path: string) => { calls.push({ method: "get", path }); return Promise.resolve({}); },
-    post: (path: string, body?: any) => { calls.push({ method: "post", path, body }); return Promise.resolve({}); },
+    post: (path: string, body?: any) => { calls.push({ method: "post", path, body }); return Promise.resolve(postResult); },
     put: () => Promise.resolve({}),
     del: (path: string) => { calls.push({ method: "del", path }); return Promise.resolve({}); },
   },
@@ -25,6 +27,7 @@ function sampleProvider(): ModelProvider {
 beforeEach(() => {
   useProvidersStore.setState(useProvidersStore.getInitialState(), true);
   calls.length = 0;
+  postResult = {};
 });
 
 test("load 发 GET /api/providers", () => {
@@ -75,14 +78,24 @@ test("setLoginEvent：device_code 写入 loginStates", () => {
   expect(useProvidersStore.getState().loginStates.radius?.device?.userCode).toBe("U5TL-2BEA");
 });
 
-test("setLoginEvent：ok 清 pending 并写 authStatus", () => {
+test("setLoginEvent：ok 清 pending/device/url 并写 authStatus（成功后弹窗能自动关闭）", () => {
   useProvidersStore.getState().login("radius");
+  // 先进入配对码态（device 有值）
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login", slug: "radius", loginId: "l1", phase: "device_code",
+    device: { userCode: "U5TL-2BEA", verificationUri: "https://radius.earendil.com/pair" },
+  } as any);
+  expect(useProvidersStore.getState().loginStates.radius?.device).toBeTruthy();
+
   useProvidersStore.getState().setLoginEvent({
     type: "provider:login", slug: "radius", loginId: "l1", phase: "ok",
     authStatus: { provider: "radius", kind: "oauth", configured: true },
   } as any);
   const s = useProvidersStore.getState();
   expect(s.loginStates.radius?.pending).toBeFalsy();
+  // 关键：残留的 device 会让 done=false，弹窗不自动关闭
+  expect(s.loginStates.radius?.device).toBeUndefined();
+  expect(s.loginStates.radius?.url).toBeUndefined();
   expect(s.authStatuses.radius?.kind).toBe("oauth");
 });
 
@@ -97,4 +110,67 @@ test("setLoginEvent：error 写错误文案", () => {
 test("setProviders 合并 authStatuses", () => {
   useProvidersStore.getState().setProviders([], { radius: { provider: "radius", kind: "oauth", configured: true } });
   expect(useProvidersStore.getState().authStatuses.radius?.configured).toBe(true);
+});
+
+// ===== 登出 / 切换登录方式 / 过期 prompt =====
+
+test("logout：用内核回包整表替换 authStatuses（被删掉的 provider 不能残留在界面上）", async () => {
+  useProvidersStore.setState({
+    authStatuses: {
+      radius: { provider: "radius", kind: "oauth", configured: true },
+      deepseek: { provider: "deepseek", kind: "api-key", configured: true },
+    },
+  });
+  // 内核删掉 radius 的凭证后返回全表：radius 已不在其中
+  postResult = {
+    authStatuses: { deepseek: { provider: "deepseek", kind: "api-key", configured: true } },
+  };
+  await useProvidersStore.getState().logout("radius");
+  const s = useProvidersStore.getState();
+  expect(s.authStatuses.radius).toBeUndefined();
+  expect(s.authStatuses.deepseek?.configured).toBe(true);
+});
+
+test("answer：成功后立刻摘掉已作答的 prompt（旧选项不能再被点成 400）", async () => {
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login", slug: "radius", loginId: "l1", phase: "prompt",
+    prompt: {
+      promptId: "p-1", kind: "select", message: "Sign in to Radius:",
+      options: [{ id: "browser", label: "b" }, { id: "device-code", label: "d" }],
+    },
+  } as any);
+  await useProvidersStore.getState().answer("radius", "l1", "p-1", "browser");
+  expect(useProvidersStore.getState().loginStates.radius?.prompt).toBeUndefined();
+});
+
+test("setLoginEvent：拿到授权链接后清掉已作答的选择题", () => {
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login", slug: "radius", loginId: "l1", phase: "prompt",
+    prompt: { promptId: "p-1", kind: "select", message: "Sign in to Radius:" },
+  } as any);
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login", slug: "radius", loginId: "l1", phase: "auth_url",
+    url: "https://radius.earendil.com/oauth/authorize?x=1",
+  } as any);
+  const state = useProvidersStore.getState().loginStates.radius;
+  expect(state?.prompt).toBeUndefined();
+  expect(state?.url).toContain("oauth/authorize");
+});
+
+test("switchMethod：先取消旧会话，再带 prefer 重新发起", async () => {
+  useProvidersStore.setState({ loginStates: { radius: { pending: true, loginId: "old" } } });
+  postResult = { loginId: "new" };
+  await useProvidersStore.getState().switchMethod("radius", "device-code");
+  expect(calls).toEqual([
+    { method: "post", path: "/api/providers/radius/login/old/cancel", body: undefined },
+    { method: "post", path: "/api/providers/radius/login", body: { prefer: "device-code" } },
+  ]);
+});
+
+test("setLoginEvent：旧 loginId 的迟到事件不污染新会话", () => {
+  useProvidersStore.setState({ loginStates: { radius: { pending: true, loginId: "new" } } });
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login", slug: "radius", loginId: "old", phase: "error", message: "登录已取消",
+  } as any);
+  expect(useProvidersStore.getState().loginStates.radius?.error).toBeUndefined();
 });

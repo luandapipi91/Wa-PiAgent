@@ -15,6 +15,7 @@ const login = mock(async () => {});
 const answer = mock(async () => {});
 const cancel = mock(async () => {});
 const logout = mock(async () => {});
+const switchMethod = mock(async () => {});
 const setLoginEvent = mock(() => {});
 
 const provider = {
@@ -39,6 +40,7 @@ const state: any = {
 	answer,
 	cancel,
 	logout,
+	switchMethod,
 	setLoginEvent,
 };
 
@@ -126,4 +128,43 @@ test("同预设加两次：第二张卡片用派生 slug（radius-2）读状态�
   expect(screen.getByTestId("provider-logout-r1")).toBeTruthy();
   expect(screen.getByTestId("provider-login-r2")).toBeTruthy();
   state.providers = [provider];
+});
+
+// ===== 登录方式双向切换（闭环）=====
+
+test("设备码态点「改用浏览器登录」：走 switchMethod(browser)", async () => {
+  state.providers = [oauthProvider];
+  state.authStatuses = { radius: { provider: "radius", kind: "oauth", configured: false } };
+  state.loginStates = {
+    radius: {
+      pending: true,
+      loginId: "l1",
+      device: { userCode: "WCBB-DUTF", verificationUri: "https://radius.earendil.com/pair" },
+    },
+  };
+  render(<ProviderSection />);
+  fireEvent.click(screen.getByTestId("provider-login-r1"));
+  await act(async () => {});
+  fireEvent.click(screen.getByTestId("provider-login-switch-browser"));
+  await act(async () => {});
+  expect(switchMethod).toHaveBeenCalledWith("radius", "browser");
+  state.providers = [provider];
+  state.loginStates = {};
+});
+
+test("浏览器授权态点「改用配对码登录」：走 switchMethod(device-code)", async () => {
+  switchMethod.mockClear();
+  state.providers = [oauthProvider];
+  state.authStatuses = { radius: { provider: "radius", kind: "oauth", configured: false } };
+  state.loginStates = {
+    radius: { pending: true, loginId: "l2", url: "https://radius.earendil.com/oauth/authorize?x=1" },
+  };
+  render(<ProviderSection />);
+  fireEvent.click(screen.getByTestId("provider-login-r1"));
+  await act(async () => {});
+  fireEvent.click(screen.getByTestId("provider-login-switch-device-code"));
+  await act(async () => {});
+  expect(switchMethod).toHaveBeenCalledWith("radius", "device-code");
+  state.providers = [provider];
+  state.loginStates = {};
 });

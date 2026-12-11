@@ -13,6 +13,8 @@ interface Props {
   onDone: () => void;
   /** 设备码走不通时改走浏览器授权（内核会重启会话并自动选 browser） */
   onSwitchToBrowser?: () => void;
+  /** 浏览器授权走不通时改走配对码（内核会重启会话并自动选 device-code） */
+  onSwitchToDeviceCode?: () => void;
   /** 成功态自动关闭延时（测试可缩短） */
   autoCloseMs?: number;
 }
@@ -21,6 +23,9 @@ interface Props {
  * 登录弹窗：把内核推来的四种交互形态（select/text/secret/manual_code）
  * 与三种通知（auth_url/device_code/progress）渲染成界面。
  * 这里不关心是哪家 provider——文案与选项全部来自内核。
+ *
+ * 内核的 prompt/notify 文案是 pi 上游的原文（英文），不做界面语言映射：
+ * 这类文案随 provider 与其版本变化，前端逐条对译既跟不上也没意义。
  */
 export function ProviderLoginModal({
   slug,
@@ -29,6 +34,7 @@ export function ProviderLoginModal({
   onCancel,
   onDone,
   onSwitchToBrowser,
+  onSwitchToDeviceCode,
   autoCloseMs = 1200,
 }: Props) {
   const { t } = useTranslation();
@@ -73,12 +79,22 @@ export function ProviderLoginModal({
         {state.device && (
           <div className="flex flex-col gap-2">
             <span className="text-xs text-secondary">{t("settings.provider.loginWaiting")}</span>
-            <div
-              className="text-center font-bold tracking-widest border border-hairline rounded-sm py-2"
-              style={{ fontFamily: "monospace", fontSize: 22 }}
-              data-testid="provider-login-device-code"
-            >
-              {state.device.userCode}
+            {/* 配对码 + 复制按钮同一行：码占满剩余宽度，复制按钮贴右侧 */}
+            <div className="flex items-center gap-2">
+              <div
+                className="flex-1 text-center font-bold tracking-widest border border-hairline rounded-sm py-2"
+                style={{ fontFamily: "monospace", fontSize: 22 }}
+                data-testid="provider-login-device-code"
+              >
+                {state.device.userCode}
+              </div>
+              <button
+                onClick={() => void navigator.clipboard?.writeText(state.device!.userCode)}
+                className="shrink-0 px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"
+                data-testid="provider-login-copy-code"
+              >
+                {t("settings.provider.loginCopyCode")}
+              </button>
             </div>
             <a
               href={state.device.verificationUri}
@@ -88,13 +104,6 @@ export function ProviderLoginModal({
             >
               {state.device.verificationUri}
             </a>
-            <button
-              onClick={() => void navigator.clipboard?.writeText(state.device!.userCode)}
-              className="self-start px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"
-              data-testid="provider-login-copy-code"
-            >
-              {t("settings.provider.loginCopyCode")}
-            </button>
           </div>
         )}
 
@@ -121,6 +130,7 @@ export function ProviderLoginModal({
               <button
                 key={o.id}
                 onClick={() => onAnswer(state.prompt!.promptId, o.id)}
+                data-testid={`provider-login-option-${o.id}`}
                 className="text-left px-2 py-1.5 rounded-sm text-sm border border-hairline text-primary hover:bg-surface-hover"
               >
                 {o.label}
@@ -179,6 +189,16 @@ export function ProviderLoginModal({
               className="px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"
             >
               {t("settings.provider.loginSwitchBrowser")}
+            </button>
+          )}
+          {/* 已经进了浏览器授权（有链接、没有配对码）→ 提供反向切换，两个方向都要闭环 */}
+          {!state.device && state.url && onSwitchToDeviceCode && (
+            <button
+              onClick={onSwitchToDeviceCode}
+              data-testid="provider-login-switch-device-code"
+              className="px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"
+            >
+              {t("settings.provider.loginSwitchDeviceCode")}
             </button>
           )}
           <button

@@ -13,6 +13,7 @@ mock.module("../src/i18n/useTranslation", () => ({
 				"settings.provider.loginOpenLink": "打开链接",
 				"settings.provider.loginClose": "关闭",
 				"settings.provider.loginSwitchBrowser": "改用浏览器登录",
+				"settings.provider.loginSwitchDeviceCode": "改用配对码登录",
 				"settings.provider.loginPasteHint": "粘贴回调地址",
 				"settings.provider.loginContinue": "继续",
 				"common.cancel": "取消",
@@ -53,7 +54,7 @@ test("prompt select：渲染选项，点击回调 onAnswer", () => {
 	);
 	const modal = screen.getByTestId("provider-login-modal");
 	expect(modal.textContent).toContain("浏览器登录");
-	fireEvent.click(screen.getByText("设备码"));
+	fireEvent.click(screen.getByTestId("provider-login-option-device-code"));
 	expect(onAnswer).toHaveBeenCalledWith("p-1", "device-code");
 });
 
@@ -145,4 +146,75 @@ test("设备码态提供「改用浏览器登录」并回调", () => {
 	);
 	fireEvent.click(screen.getByTestId("provider-login-switch-browser"));
 	expect(onSwitch).toHaveBeenCalledTimes(1);
+});
+
+// ===== 复制按钮位置 / 反向切换 / 内核英文文案本地化 =====
+
+test("复制配对码按钮与码在同一行、且在码的右侧", () => {
+	render(
+		<ProviderLoginModal
+			slug="radius"
+			state={{
+				...base,
+				device: { userCode: "WCBB-DUTF", verificationUri: "https://radius.earendil.com/pair" },
+			}}
+			onAnswer={() => {}}
+			onCancel={() => {}}
+			onDone={() => {}}
+		/>,
+	);
+	const code = screen.getByTestId("provider-login-device-code");
+	const copy = screen.getByTestId("provider-login-copy-code");
+	const row = code.parentElement!;
+	expect(copy.parentElement === row).toBe(true);
+	// 同一行的子节点顺序：码在前，按钮在后（视觉上按钮在码右侧）
+	const kids = Array.from(row.children);
+	expect(kids.indexOf(code)).toBeLessThan(kids.indexOf(copy));
+});
+
+test("浏览器授权态提供「改用配对码登录」并回调", () => {
+	const onSwitch = mock(() => {});
+	render(
+		<ProviderLoginModal
+			slug="radius"
+			state={{ ...base, url: "https://radius.earendil.com/oauth/authorize?x=1" }}
+			onAnswer={() => {}}
+			onCancel={() => {}}
+			onDone={() => {}}
+			onSwitchToDeviceCode={onSwitch}
+		/>,
+	);
+	fireEvent.click(screen.getByTestId("provider-login-switch-device-code"));
+	expect(onSwitch).toHaveBeenCalledTimes(1);
+});
+
+test("内核给出的选择文案（英文）原样透传，前端不硬译", () => {
+	render(
+		<ProviderLoginModal
+			slug="radius"
+			state={{
+				...base,
+				prompt: {
+					promptId: "p-1",
+					kind: "select",
+					message: "Sign in to Radius:",
+					options: [
+						{ id: "browser", label: "Sign in with browser (recommended)" },
+						{
+							id: "device-code",
+							label: "Sign in with device code (when signing in from another device)",
+						},
+					],
+				},
+			}}
+			onAnswer={() => {}}
+			onCancel={() => {}}
+			onDone={() => {}}
+		/>,
+	);
+	const modal = screen.getByTestId("provider-login-modal");
+	expect(modal.textContent).toContain("Sign in to Radius:");
+	expect(screen.getByTestId("provider-login-option-browser").textContent).toBe(
+		"Sign in with browser (recommended)",
+	);
 });
