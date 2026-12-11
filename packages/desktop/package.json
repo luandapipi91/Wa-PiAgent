@@ -1,6 +1,6 @@
 {
 	"name": "@wa-pi/desktop",
-	"version": "0.12.9",
+	"version": "0.12.10",
 	"license": "MIT",
 	"private": true,
 	"type": "module",
