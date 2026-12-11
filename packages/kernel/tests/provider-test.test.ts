@@ -288,3 +288,53 @@ test("超时显示用户可读文案，不附带代理信息", async () => {
 		setTestTimeoutMs(10_000);
 	}
 });
+
+// ===== pi-messages（Radius 等 Pi 网关）=====
+
+test("pi-messages POST /messages 2xx 成功", async () => {
+	mockFetch(200, {});
+	const result = await testProviderConnection({
+		baseUrl: "https://radius.pi.dev/v1",
+		apiKey: "pidk-test",
+		api: "pi-messages",
+		models,
+	});
+	expect(result.ok).toBe(true);
+});
+
+test("pi-messages 请求打 {baseUrl}/messages，Bearer 鉴权，body 带 timestamp", async () => {
+	const fetchMock = mock(
+		async (_input: string, _init?: any) => new Response("{}", { status: 200 }),
+	);
+	globalThis.fetch = fetchMock as any;
+	await testProviderConnection({
+		baseUrl: "https://radius.pi.dev/v1",
+		apiKey: "pidk-test",
+		api: "pi-messages",
+		models,
+	});
+	const [url, init] = fetchMock.mock.calls[0];
+	expect(String(url)).toBe("https://radius.pi.dev/v1/messages");
+	expect(init.method).toBe("POST");
+	expect(init.headers["authorization"]).toBe("Bearer pidk-test");
+	// 不能带 Anthropic 的 header
+	expect(init.headers["x-api-key"]).toBeUndefined();
+	const body = JSON.parse(init.body);
+	expect(body.model).toBe("test-model");
+	expect(typeof body.context.messages[0].timestamp).toBe("number");
+	expect(body.options.maxTokens).toBeGreaterThan(0);
+});
+
+test("pi-messages 402 余额不足时返回失败并透出原始信息", async () => {
+	mockFetch(402, {
+		error: { message: "insufficient_balance", code: "insufficient_balance" },
+	});
+	const result = await testProviderConnection({
+		baseUrl: "https://radius.pi.dev/v1",
+		apiKey: "pidk-test",
+		api: "pi-messages",
+		models,
+	});
+	expect(result.ok).toBe(false);
+	expect(result.error).toContain("402");
+});
