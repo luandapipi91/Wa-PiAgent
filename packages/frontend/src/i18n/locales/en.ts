@@ -1359,6 +1359,11 @@ const en = {
 			disabled: "Disabled",
 		},
 		extension: {
+			officialTitle: "Built-in extensions",
+			officialSpeedName: "Generation speed display",
+			officialSpeedDesc:
+				"Shows live tokens/s and time to first token below the composer (e.g. ~48 tok/s · TTFT 0.9s). Can be uninstalled anytime.",
+			installedBadge: "Installed",
 			installTitle: "Install new plugin",
 			repairBtn: "Repair dependencies",
 			confirmRepairTitle: "Repair dependencies",

@@ -8,7 +8,7 @@ import { useExtensionsStore } from "../../../store/extensions";
 import { useToastStore } from "../../../store/toast";
 
 // mock api-client：修复走 fire-and-forget POST，结果经 SSE 事件回流 store
-const postMock = mock(async () => ({}));
+const postMock = mock(async (_url: string, _body?: any) => ({}));
 
 mock.module("../../../api-client", () => ({
 	api: {
@@ -85,3 +85,74 @@ describe("ExtensionSection 修复依赖", () => {
 		expect((screen.getByTestId("ext-repair-btn") as HTMLButtonElement).disabled).toBe(false);
 	});
 });
+
+describe("内置扩展（生成速度）", () => {
+	beforeEach(() => {
+		cleanup();
+		useExtensionsStore.setState({
+			packages: [],
+			installs: {},
+			upgrading: {},
+			uninstalling: {},
+			error: null,
+			repairing: null,
+		});
+	});
+
+	test("未安装：显示内置扩展区块与安装按钮", () => {
+		openSettings();
+		expect(screen.getByTestId("ext-official-card")).toBeTruthy();
+		expect(screen.getByTestId("ext-install-official")).toBeTruthy();
+	});
+
+	test("已安装：并入普通列表，不显示内置区块，也不显示 local 来源标签", () => {
+		useExtensionsStore.setState({
+			packages: [
+				{
+					name: "@wa-pi/pi-speed",
+					source: "local",
+					version: "1.0.0",
+					description: "wa-pi 内置 · 显示生成速度与首字延迟",
+					enabled: true,
+				},
+			],
+		});
+		openSettings();
+		expect(screen.queryByTestId("ext-official-card")).toBeNull();
+		// 标题与内置区块一致（不再显示包名），来源标签隐藏
+		expect(screen.getByTestId("ext-card-@wa-pi/pi-speed")).toBeTruthy();
+		expect(screen.queryByText("@wa-pi/pi-speed")).toBeNull();
+		expect(screen.queryByText("local")).toBeNull();
+	});
+
+	test("未安装时点安装：调用重装接口", async () => {
+		openSettings();
+		await act(async () => {
+			fireEvent.click(screen.getByTestId("ext-install-official"));
+		});
+		expect(
+			postMock.mock.calls.some(
+				(c) => c[0] === "/api/extensions/pispeed/reinstall",
+			),
+		).toBe(true);
+	});
+});
+
+	test("安装中：按钮禁用并显示进度文案，完成后恢复", async () => {
+		let resolvePost!: (v: {}) => void;
+		postMock.mockImplementationOnce(
+			() =>
+				new Promise<{}>((resolve) => {
+					resolvePost = resolve;
+				}),
+		);
+		openSettings();
+		fireEvent.click(screen.getByTestId("ext-install-official"));
+		expect(useExtensionsStore.getState().installingPiSpeed).toBe(true);
+		const btn = screen.getByTestId("ext-install-official") as HTMLButtonElement;
+		expect(btn.disabled).toBe(true);
+		await act(async () => {
+			resolvePost({});
+		});
+		expect(useExtensionsStore.getState().installingPiSpeed).toBe(false);
+	});

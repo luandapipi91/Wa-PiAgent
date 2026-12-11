@@ -39,6 +39,8 @@ export const KERNEL_ASSET_FILES = [
 	join(REPO_ROOT, "packages", "shared", "src", "tool-schemas.ts"),
 	join(KERNEL_SRC, "assets", "preview-inspect.js"),
 	join(KERNEL_SRC, "wa-pi-tui-host.extension.ts"),
+	// pi-speed：打包版从产物 assets/ 读取后部署到 <agentDir>/pi-extensions/pi-speed/
+	join(KERNEL_SRC, "pi-speed.extension.ts"),
 	join(KERNEL_SRC, "tui-host", "terminal.ts"),
 	join(KERNEL_SRC, "tui-host", "frame.ts"),
 	join(KERNEL_SRC, "tui-host", "click.ts"),

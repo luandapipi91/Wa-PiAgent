@@ -32,10 +32,12 @@ interface ExtensionsState {
     installs: Record<string, InstallEntry>;
     upgrading: UpgradingMap;
     uninstalling: Record<string, boolean>;
+    /** 内置扩展重装中（按钮 loading 态） */
+    installingPiSpeed: boolean;
     repairing: string | null; // 修复中：最新进度行（null = 未在修复）
     changelogs: Record<string, string>; // 最近一次升级的更新内容（按包名键控；不持久化）
     error: string | null;
-    load: () => void;
+    load: () => Promise<void>;
     setAll: (data: ExtensionListResult | ExtensionChangedEvent) => void;
     setError: (data: ExtensionErrorEvent) => void;
     applyUpgradeDone: (data: ExtensionUpgradeDoneEvent) => void;
@@ -48,26 +50,36 @@ interface ExtensionsState {
     uninstallPackage: (name: string) => void;
     upgradePackage: (name: string) => void;
     togglePackage: (name: string, enabled: boolean) => void;
+    /** 官方「生成速度」扩展：卸载后一键装回（写回 settings.packages，无需联网） */
+    reinstallPiSpeed: () => void;
     retryInstall: (name: string) => void;
     removeInstall: (name: string) => void;
 }
 
-export const useExtensionsStore = create<ExtensionsState>((set) => ({
+export const useExtensionsStore = create<ExtensionsState>((set, get) => ({
     packages: [],
     installs: {},
     upgrading: {},
     uninstalling: {},
+    installingPiSpeed: false,
     repairing: null,
     changelogs: {},
     error: null,
 
-    load: () => {
+    reinstallPiSpeed: () => {
+        set({ installingPiSpeed: true });
+        api.post("/api/extensions/pispeed/reinstall")
+            .then(() => get().load())
+            .catch(() => {})
+            .finally(() => set({ installingPiSpeed: false }));
+    },
+
+    load: () =>
         api.get("/api/extensions")
             .then((data: any) => {
                 if (data) set({ packages: data.packages ?? [], error: null });
             })
-            .catch(() => {});
-    },
+            .catch(() => {}),
 
     // extension:changed / extension:list 回复：更新真实列表，保留占位 installs；
     // changed 由 kernel 在操作（含升级/卸载）成功后推送 → 清除 upgrading/uninstalling 标记

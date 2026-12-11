@@ -22,6 +22,8 @@ export function ExtensionSection() {
     removeInstall,
     repairExtensions,
     changelogs,
+    reinstallPiSpeed,
+    installingPiSpeed,
   } = useExtensionsStore();
   const { t } = useTranslation();
 
@@ -42,6 +44,9 @@ export function ExtensionSection() {
   };
 
   const installEntries = Object.values(installs);
+  // 内置「生成速度」扩展：已安装时与普通插件同列（无特殊标识、可卸载）；
+  // 未安装时在安装区下方提供「安装」入口（目录保留，无需联网）。
+  const officialPkg = packages.find((p) => p.name === "@wa-pi/pi-speed");
 
   return (
     <div className="flex flex-col gap-4 p-4 overflow-auto">
@@ -72,6 +77,39 @@ export function ExtensionSection() {
         </div>
       </div>
 
+      {/* 内置扩展：仅未安装时出现（已安装后并入下方普通列表），卸载后此处一键装回 */}
+      {!officialPkg && (
+        <div>
+          <span className="text-xs font-bold text-tertiary uppercase tracking-wide">
+            {t("settings.extension.officialTitle")}
+          </span>
+          <div
+            className="mt-2 flex items-center justify-between gap-3 px-3 py-2.5 rounded-sm border border-hairline bg-surface"
+            data-testid="ext-official-card"
+          >
+            <div className="min-w-0">
+              <div className="text-sm text-primary font-semibold">
+                {t("settings.extension.officialSpeedName")}
+              </div>
+              <div className="text-xs text-tertiary mt-0.5">
+                {t("settings.extension.officialSpeedDesc")}
+              </div>
+            </div>
+            <button
+              className="px-3 py-1.5 text-xs font-semibold rounded-sm text-white shrink-0 disabled:opacity-60"
+              style={{ background: "var(--accent)" }}
+              onClick={reinstallPiSpeed}
+              disabled={installingPiSpeed}
+              data-testid="ext-install-official"
+            >
+              {installingPiSpeed
+                ? t("settings.extension.installStatusInstalling")
+                : t("settings.extension.install")}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div style={{ height: "1px", background: "var(--hairline)" }} />
 
       {/* 修复确认弹窗（按钮在底部提示条右侧） */}
@@ -101,7 +139,9 @@ export function ExtensionSection() {
       {/* 插件列表 */}
       <div>
         <span className="text-xs font-bold text-tertiary uppercase tracking-wide">
-          {t("settings.extension.installedTitle", { count: packages.length })}
+          {t("settings.extension.installedTitle", {
+            count: packages.length,
+          })}
         </span>
 
         {packages.length === 0 && installEntries.length === 0 && (
@@ -132,9 +172,11 @@ export function ExtensionSection() {
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-primary">
-                    {pkg.name}
+                    {pkg.name === "@wa-pi/pi-speed"
+                      ? t("settings.extension.officialSpeedName")
+                      : pkg.name}
                   </span>
-                  {pkg.version && (
+                  {pkg.name !== "@wa-pi/pi-speed" && pkg.version && (
                     <span
                       className="text-xs px-1.5 py-0.5 rounded text-secondary"
                       style={{ background: "var(--surface-elevated)" }}
@@ -155,7 +197,7 @@ export function ExtensionSection() {
                       })}
                     </span>
                   )}
-                  {pkg.source !== "npm" && (
+                  {pkg.source !== "npm" && pkg.name !== "@wa-pi/pi-speed" && (
                     <span
                       className="text-xs px-1.5 py-0.5 rounded text-secondary"
                       style={{ background: "var(--surface-elevated)" }}
@@ -164,10 +206,16 @@ export function ExtensionSection() {
                     </span>
                   )}
                 </div>
-                {pkg.description && (
+                {pkg.name === "@wa-pi/pi-speed" ? (
                   <p className="text-xs text-secondary mt-1 line-clamp-1">
-                    {pkg.description}
+                    {t("settings.extension.officialSpeedDesc")}
                   </p>
+                ) : (
+                  pkg.description && (
+                    <p className="text-xs text-secondary mt-1 line-clamp-1">
+                      {pkg.description}
+                    </p>
+                  )
                 )}
 
                 {/* 升级中：流式显示包管理器进度行 */}

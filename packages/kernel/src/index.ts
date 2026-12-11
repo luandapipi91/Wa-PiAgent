@@ -26,6 +26,7 @@ import { getBuiltinProviderIds } from "./pi-catalog";
 import { refreshCatalogAndRegenerate } from "./model-catalog-refresh";
 import { ensureBridgeExtension } from "./bridge-extension";
 import { ensureWebAccessExtension } from "./web-access-deploy";
+import { ensurePiSpeedReady } from "./pi-speed-deploy";
 import { deployTuiHostExtension } from "./tui-host-deploy";
 import { ensureSystemProject } from "./ensure-system-project";
 import { cleanupExpiredWorkdirs } from "./workdir-cleaner";
@@ -297,6 +298,13 @@ export async function startKernel(opts?: {
 
 	// 启动时部署宿主扩展（幂等）：RPC 模式下 pi 子进程经它接管 ctx.ui.custom，渲染图形面板
 	await deployTuiHostExtension();
+
+	// 官方「生成速度」扩展：部署目录 + 首装把绝对路径写进 settings.packages（仅一次）。
+	// 用户可像普通插件一样卸载；卸载后标记保证不再自动装回。失败不阻塞启动。
+	const piSpeed = await ensurePiSpeedReady();
+	if (piSpeed.error) {
+		console.error("[pi-speed] 部署失败（不影响启动）:", piSpeed.error);
+	}
 
 	// 迁移旧版 agent 数据（含 name 字段、文件名用内部 name）到 displayName 作 id（幂等）
 	const nameMapping = await configStore.migrateNameToDisplayName();

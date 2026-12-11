@@ -796,6 +796,16 @@ const DRAG_THRESHOLD = 4;
  * - 拖动：整条队列可鼠标/触控拖动（相对默认位置的 translate），夹紧在聊天列内且不遮输入框，
  *   位置持久化到 localStorage（见 lib/widget-dock-position）。
  */
+/**
+ * 从状态文本的首个 truecolor 前景色解析圆点颜色（pi 扩展 ctx.ui.theme.fg / 24bit ANSI）。
+ * 无颜色码时回落主题 accent——保持第三方扩展现有的固定圆点行为。
+ */
+export function statusDotColor(text: string): string {
+	const m = /\x1b\[38;2;(\d{1,3});(\d{1,3});(\d{1,3})m/.exec(text);
+	if (m) return `rgb(${m[1]}, ${m[2]}, ${m[3]})`;
+	return "var(--accent)";
+}
+
 // 扩展 setStatus 状态条（trace 卡顿修复④）：自订阅 + memo，extension_status 每条
 // 事件只重渲染本条，不再击穿 SessionView 整树。selector 直接返回 store 内对象引用
 // （仅 extension_status set 时新建，Object.is 稳定）。
@@ -818,7 +828,8 @@ export const ExtStatusBar = memo(function ExtStatusBar({ sessionId }: { sessionI
 				<span key={key} className="flex items-center gap-1.5 min-w-0">
 					<span
 						className="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
-						style={{ background: "var(--accent)" }}
+						style={{ background: statusDotColor(text) }}
+						data-testid="ext-status-dot"
 					/>
 					<span className="truncate">
 						<AnsiText text={text} />

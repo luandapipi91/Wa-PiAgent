@@ -7,6 +7,12 @@
  */
 import type { RouteRegistrar, RouteContext } from "./types";
 import { readJsonBody, paramErrorResponse } from "./types";
+import {
+  PI_SPEED_PKG_NAME,
+  isPiSpeedInstalled,
+  markPiSpeedUninstalled,
+  reinstallPiSpeedPackage,
+} from "../pi-speed-deploy";
 
 export const registerExtensionRoutes: RouteRegistrar = (
   r,
@@ -33,6 +39,10 @@ export const registerExtensionRoutes: RouteRegistrar = (
 
   r.add("POST", "/api/extensions/uninstall", async (req) => {
     const b = await readJsonBody(req);
+    // 内置扩展被用户主动卸载：先写卸载标记，后续启动不再自动加回（目录保留供重装）
+    if (b.name === PI_SPEED_PKG_NAME) {
+      await markPiSpeedUninstalled();
+    }
     return callApi({ type: "extension:uninstall", name: b.name });
   });
 
@@ -44,6 +54,21 @@ export const registerExtensionRoutes: RouteRegistrar = (
   r.add("POST", "/api/extensions/repair", async () =>
     callApi({ type: "extension:repair" }),
   );
+
+  // 官方「生成速度」扩展：查询安装状态 / 用户主动重装（卸载后从扩展列表一键装回）。
+  // 直接在路由里调用部署模块（不走 RPC 方法表），重装只写回 settings.packages，无需联网。
+  r.add("GET", "/api/extensions/pispeed", async () =>
+    Response.json({ installed: await isPiSpeedInstalled() }),
+  );
+
+  r.add("POST", "/api/extensions/pispeed/reinstall", async () => {
+    const result = await reinstallPiSpeedPackage();
+    return Response.json({
+      ok: !result.error,
+      error: result.error,
+      installed: await isPiSpeedInstalled(),
+    });
+  });
 
   r.add("GET", "/api/extensions/commands", async () =>
     callApi({ type: "extension:commands:list" }),

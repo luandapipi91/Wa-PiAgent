@@ -62,3 +62,32 @@ test("ExtStatusBar：无关字段 set 不重渲染，extStatus 更新才渲染�
 	});
 	expect(renders).toBe(before);
 });
+
+test("ExtStatusBar：圆点颜色跟随状态文本的首个 truecolor 色码", () => {
+	const C = (SV as any).ExtStatusBar;
+	act(() => {
+		useSessionStore.setState({
+			extStatusBySession: {
+				"s-dot": {
+					speed: "\u001b[38;2;239;68;68m~10 tok/s\u001b[0m · TTFT 900ms",
+				},
+			},
+		});
+	});
+	render(<C sessionId="s-dot" />);
+	const dot = screen.getByTestId("ext-status-dot");
+	expect(dot.style.background).toBe("rgb(239, 68, 68)");
+});
+
+test("ExtStatusBar：无颜色码时圆点回落 accent", () => {
+	const C = (SV as any).ExtStatusBar;
+	act(() => {
+		useSessionStore.setState({
+			extStatusBySession: { "s-plain": { task: "进行中" } },
+		});
+	});
+	render(<C sessionId="s-plain" />);
+	const dots = screen.getAllByTestId("ext-status-dot");
+	const last = dots[dots.length - 1]!;
+	expect(last.style.background).toBe("var(--accent)");
+});
