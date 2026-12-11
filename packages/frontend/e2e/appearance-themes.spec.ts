@@ -414,3 +414,40 @@ test.describe("自绘标题栏", () => {
 		expect(await page.getByTestId("titlebar").count()).toBe(0);
 	});
 });
+
+// 浅色主题的文本指针（第四层，真实浏览器 computed style）：
+// Windows 深色系统下 UA 的 I-beam 是白色，暖白底上鼠标移进输入框就「丢指针」。
+// 浅色主题（鎏金/报纸/light）统一用深色 I-beam（cursor 值为 data:image/svg+xml 的 url），
+// 深色主题不覆盖、保持系统光标。
+test("浅色主题：输入框鼠标指针是深色 I-beam；深色主题保持系统默认", async ({
+	page,
+}) => {
+	await setUiPrefs(page, "zh", { themeMode: "gilded" });
+	await page.goto("/");
+	const box = page.locator('[data-testid="composer-input"] [role="textbox"]');
+	await expect(box).toBeVisible();
+	const cursor = await box.evaluate((el) => getComputedStyle(el).cursor);
+	expect(cursor).toContain("url(");
+	expect(cursor).toContain("data:image/svg+xml");
+	expect(cursor.endsWith("text")).toBe(true); // 不支持自定义图时光标回退文本指针
+
+	// 报纸主题同属浅色：同样命中
+	await setUiPrefs(page, "zh", { themeMode: "newspaper" });
+	await page.reload();
+	const newspaperBox = page.locator(
+		'[data-testid="composer-input"] [role="textbox"]',
+	);
+	await expect(newspaperBox).toBeVisible();
+	expect(await newspaperBox.evaluate((el) => getComputedStyle(el).cursor)).toContain(
+		"url(",
+	);
+
+	// 深色主题不覆盖：仍是 UA 默认指针（白色在暗底可见，不注入自定义图）
+	await setUiPrefs(page, "zh", { themeMode: "dark" });
+	await page.reload();
+	const darkBox = page.locator('[data-testid="composer-input"] [role="textbox"]');
+	await expect(darkBox).toBeVisible();
+	expect(await darkBox.evaluate((el) => getComputedStyle(el).cursor)).not.toContain(
+		"url(",
+	);
+});

@@ -1815,6 +1815,31 @@ input[type="range"]::-moz-range-thumb {
 /* A7 会话行底部 1px 极淡分隔线（设计稿 .row border-bottom）。
    :not(session-scope-*) —— 侧栏「项目/最近」切换按钮的 testid 同样是 session- 开头，
    不加排除会把分隔线画到那两个胶囊按钮上。session 行不是虚拟滚动行，加 1px 不影响布局。 */
+/* ===== 浅色主题的文本指针（I-beam） ===== */
+/* Windows 深色系统下 UA 的 I-beam 是白色，鎏金/报纸/浅色这类暖白底上几乎看不见，
+   鼠标移进输入框就「丢指针」。浅色主题统一换成深色 I-beam（16px、热点在竖线中心）；
+   深色主题保持系统光标（白色本来就可见，不覆盖）。 */
+:root:is([data-theme="light"], [data-theme="newspaper"], [data-theme="gilded"])
+	:is(
+		textarea,
+		[contenteditable]:not([contenteditable="false"]),
+		input:not(
+			[type="range"],
+			[type="checkbox"],
+			[type="radio"],
+			[type="color"],
+			[type="file"],
+			[type="button"],
+			[type="submit"],
+			[type="reset"],
+			[type="image"]
+		)
+	) {
+	cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M5.5 2.5h5M8 2.5v11M5.5 13.5h5' fill='none' stroke='%231a1a1a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")
+		8 8,
+		text;
+}
+
 :root[data-theme="tactical"] [data-testid="sidebar"] button[data-testid^="session-"]:not([data-testid^="session-scope"]) {
 	border-bottom: 1px solid rgba(255, 255, 255, 0.05);
 }

@@ -399,3 +399,16 @@ test("标题栏装饰规则都在主题作用域内，不污染其它主题", ()
 		}
 	}
 });
+
+test("浅色主题的文本输入区用深色 I-beam 指针（深色主题不覆盖）", () => {
+	const anchor = css.indexOf("浅色主题的文本指针");
+	expect(anchor).toBeGreaterThan(-1);
+	const rule = css.slice(anchor, css.indexOf("}", css.indexOf("cursor:", anchor)) + 1);
+	// 命中三套浅色主题，且用 SVG 光标（Windows 深色系统下 UA 的白色 I-beam 在暖白底上不可见）
+	expect(rule).toContain('[data-theme="light"]');
+	expect(rule).toContain('[data-theme="newspaper"]');
+	expect(rule).toContain('[data-theme="gilded"]');
+	expect(rule).toContain('cursor: url("data:image/svg+xml');
+	expect(rule).toContain("text;");
+	expect(rule).not.toContain('[data-theme="dark"]');
+});
