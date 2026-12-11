@@ -1,4 +1,5 @@
 ## 2026-12-11
+- chore(release): 0.12.9 发版（只改尾号）——随包收入 kernel 单二进制 bytecode 编译提速（dbfe1c1b）与前端三项细节修复（d1568a4b、c99224d5）；发布说明按实际改动写（改进 1 / 修复 3）
 - perf(kernel): kernel 单二进制编译加 --bytecode（显式 --format esm）——热启动 1.45s→0.95s（-35%）、启动后 RSS 134MB→108MB（-20%），产物 116MB→141MB（+21%）、构建 +7s；bytecode 默认 CJS 会让产物运行时报 import.meta 错误，必须 format=esm；交叉编译（darwin-arm64/win/linux）与 --asset 资产均验证通过，mac 打包链（x64 zip/dmg）与打包内 kernel 启动冒烟通过
 - fix(frontend): 侧栏「智能体」行去掉鼠标悬停时的整行浅灰高亮（搜索入口保留）；移除会话页/新建页「项目文件」标题栏的搜索放大镜入口（⌘K 与侧栏入口保持）
 - fix(frontend): 浅色主题（light / newspaper / gilded）的文本输入区改用深色 I-beam 鼠标指针——Windows 深色系统下 UA 的文本指针是白色，暖白底上鼠标移进输入框就看不见指针位置；深色主题保持系统光标；主题契约测试 + appearance-themes E2E 各加一例
