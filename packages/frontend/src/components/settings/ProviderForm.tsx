@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "../../i18n/useTranslation";
 import { TagInput } from "../ui/TagInput";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { useProvidersStore } from "../../store/providers";
 import { useToastStore } from "../../store/toast";
 import { formatKernelError } from "../../util/kernel-error";
@@ -218,6 +219,15 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
   const authStatuses = useProvidersStore((s) => s.authStatuses);
   const authStatus = slug ? authStatuses?.[slug] : undefined;
 
+  // 切换接入方式会覆盖 auth.json 里的凭证（一个 provider 只有一份），先二次确认
+  const [pendingAuthKind, setPendingAuthKind] = useState<ProviderAuthKind | null>(null);
+  const requestAuthKind = (next: ProviderAuthKind) => {
+    const current = authStatus?.kind;
+    const willOverwrite = Boolean(authStatus?.configured) && current !== "none" && current !== next;
+    if (willOverwrite) setPendingAuthKind(next);
+    else setAuthKind(next);
+  };
+
   const handleTest = async () => {
     setTestStatus({ state: "testing" });
     const result = await test({
@@ -346,7 +356,7 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
                 type="radio"
                 data-testid="field-authKind-apikey"
                 checked={authKind === "api-key"}
-                onChange={() => setAuthKind("api-key")}
+                onChange={() => requestAuthKind("api-key")}
               />
               {t("settings.provider.authApiKey")}
             </label>
@@ -359,7 +369,7 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
                 data-testid="field-authKind-oauth"
                 disabled={!canUseOAuth}
                 checked={authKind === "oauth"}
-                onChange={() => setAuthKind("oauth")}
+                onChange={() => requestAuthKind("oauth")}
               />
               {t("settings.provider.authOauth")}
             </label>
@@ -607,7 +617,7 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
       <div className="flex justify-between items-center p-3 border-t border-hairline">
         <button
           onClick={handleTest}
-          disabled={!baseUrl || !apiKey}
+          disabled={!baseUrl || (authKind === "api-key" && !apiKey)}
           className="px-3 py-1.5 rounded-sm text-sm border border-hairline text-secondary hover:text-primary disabled:opacity-50"
         >
           {t("settings.provider.testConnection")}
@@ -632,6 +642,24 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
           </button>
         </div>
       </div>
+      {pendingAuthKind && (
+        <ConfirmDialog
+          title={t("settings.provider.authSwitchConfirmTitle")}
+          message={t("settings.provider.authSwitchConfirm", {
+            target:
+              pendingAuthKind === "oauth"
+                ? t("settings.provider.authOauth")
+                : t("settings.provider.authApiKey"),
+          })}
+          danger
+          confirmText={t("common.confirm")}
+          onConfirm={() => {
+            setAuthKind(pendingAuthKind);
+            setPendingAuthKind(null);
+          }}
+          onCancel={() => setPendingAuthKind(null)}
+        />
+      )}
     </>
   );
 }

@@ -1274,6 +1274,8 @@ const zh = {
 			authExpiresInDays: "{{days}} 天后到期",
 			authKeyShadowHint: "API Key 优先生效",
 			authOauthUnsupported: "该供应商不支持账号登录",
+			authSwitchConfirmTitle: "切换接入方式？",
+			authSwitchConfirm: "当前供应商已有登录凭证，切换到「{{target}}」会清除它（含在 pi 命令行建立的登录）。继续？",
 			logoutConfirm: "将断开「{{name}}」的登录，其中包含你在 pi 命令行建立的登录。继续？",
 			loginTitle: "登录",
 			loginWaiting: "等待授权…",

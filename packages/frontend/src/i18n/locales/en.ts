@@ -1315,6 +1315,8 @@ const en = {
 			authExpiresInDays: "expires in {{days}}d",
 			authKeyShadowHint: "API key is in effect",
 			authOauthUnsupported: "This provider does not support account login",
+			authSwitchConfirmTitle: "Switch authentication method?",
+			authSwitchConfirm: "This provider already has a credential; switching to {{target}} clears it (including the login created in the pi CLI). Continue?",
 			logoutConfirm: "This disconnects {{name}}, including the login you created in the pi CLI. Continue?",
 			loginTitle: "Sign in to",
 			loginWaiting: "Waiting for authorization…",
