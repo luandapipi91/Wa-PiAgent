@@ -112,3 +112,18 @@ test("oauth 已登录：点登出→二次确认文案包含 pi 命令行，确�
 	expect(logout).toHaveBeenCalledWith("radius");
 	state.providers = [provider];
 });
+
+test("同预设加两次：第二张卡片用派生 slug（radius-2）读状态，不串到第一张", () => {
+  const first = { ...oauthProvider, id: "r1" };
+  const second = { ...oauthProvider, id: "r2" };
+  state.providers = [first, second];
+  state.authStatuses = {
+    radius: { provider: "radius", kind: "oauth", configured: true, expiresAt: Date.now() + 86_400_000 },
+    "radius-2": { provider: "radius-2", kind: "oauth", configured: false },
+  };
+  render(<ProviderSection />);
+  // 第一张：已登录 → 有登出按钮；第二张：未登录 → 有登录按钮
+  expect(screen.getByTestId("provider-logout-r1")).toBeTruthy();
+  expect(screen.getByTestId("provider-login-r2")).toBeTruthy();
+  state.providers = [provider];
+});

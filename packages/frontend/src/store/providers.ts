@@ -170,7 +170,13 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
     await api.post(`/api/providers/${encode(slug)}/login/${encode(loginId)}/cancel`);
   },
   logout: async (slug) => {
-    await api.post(`/api/providers/${encode(slug)}/logout`);
+    const res = (await api.post(`/api/providers/${encode(slug)}/logout`)) as {
+      authStatuses?: Record<string, ProviderAuthStatus>;
+    };
+    // 登出只回包不改广播：把最新状态合回本地，否则卡片会一直显示已登录
+    if (res?.authStatuses) {
+      set((s) => ({ authStatuses: { ...s.authStatuses, ...res.authStatuses } }));
+    }
   },
   test: async (input) => {
     const res = (await api.post("/api/providers/test", input)) as {

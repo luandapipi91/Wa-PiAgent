@@ -5,11 +5,22 @@ import { ProviderCard } from "./ProviderCard";
 import { ProviderFormModal } from "./ProviderFormModal";
 import { ProviderLoginModal } from "./ProviderLoginModal";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
-import type { ModelProvider } from "@wa-pi/shared";
+import { resolveProviderSlug, type ModelProvider } from "@wa-pi/shared";
 
-/** provider 在 auth.json / 内核事件里使用的 slug（与 extension 注册一致） */
-function slugOf(p: ModelProvider): string {
-  return p.slug?.trim() || p.name.toLowerCase().trim().replace(/[^a-z0-9\s-]/g, "").replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || p.name;
+/**
+ * provider.id → slug。必须用与 kernel 相同的整表推导（含冲突后缀与哈希兜底）：
+ * 自造一套会把「同一预设加两次」的第二条算成同一个 slug，导致状态读错、
+ * 登出删掉另一个供应商的凭证。
+ */
+function buildSlugMap(providers: ModelProvider[]): Map<string, string> {
+  const used: string[] = [];
+  const map = new Map<string, string>();
+  for (const p of providers) {
+    const slug = resolveProviderSlug(p, used);
+    used.push(slug);
+    map.set(p.id, slug);
+  }
+  return map;
 }
 
 export function ProviderSection() {
@@ -29,6 +40,7 @@ export function ProviderSection() {
       { state: "idle" | "testing" | "ok" | "fail"; error?: string }
     >
   >({});
+  const slugById = buildSlugMap(providers);
 
   const handleTest = async (p: ModelProvider) => {
     setTestStatuses((prev) => ({ ...prev, [p.id]: { state: "testing" } }));
@@ -58,7 +70,7 @@ export function ProviderSection() {
         {t("settings.provider.add")}
       </button>
       {providers.map((p) => {
-        const slug = slugOf(p);
+        const slug = slugById.get(p.id) ?? p.name;
         return (
           <ProviderCard
             key={p.id}
@@ -104,7 +116,8 @@ export function ProviderSection() {
           danger
           confirmText={t("settings.provider.logout")}
           onConfirm={() => {
-            void logout(slugOf(confirmLogout));
+            const slug = confirmLogout ? slugById.get(confirmLogout.id) : undefined;
+            if (slug) void logout(slug);
             setConfirmLogout(null);
           }}
           onCancel={() => setConfirmLogout(null)}

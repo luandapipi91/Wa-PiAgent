@@ -1313,7 +1313,7 @@ const en = {
 			login: "Sign in",
 			logout: "Sign out",
 			authExpiresInDays: "expires in {{days}}d",
-			logoutConfirm: "This disconnects {{name}}, **including the login you created in the pi CLI**. Continue?",
+			logoutConfirm: "This disconnects {{name}}, including the login you created in the pi CLI. Continue?",
 			loginTitle: "Sign in to",
 			loginWaiting: "Waiting for authorization…",
 			loginCancel: "Cancel",

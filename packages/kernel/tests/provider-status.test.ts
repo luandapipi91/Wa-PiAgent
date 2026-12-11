@@ -33,10 +33,20 @@ describe("computeAuthStatus", () => {
 		expect(status).toMatchObject({ kind: "oauth", configured: true });
 	});
 
-	test("oauth 缺 refresh → 不可用", () => {
+	test("oauth 缺 refresh 但有 access → 仍算已登录（openrouter 永久 key）", () => {
+		const status = computeAuthStatus("openrouter", {
+			type: "oauth",
+			access: "sk-or-permanent",
+			refresh: "",
+			expires: Number.MAX_SAFE_INTEGER,
+		});
+		expect(status.configured).toBe(true);
+	});
+
+	test("oauth access 与 refresh 都为空 → 不可用", () => {
 		const status = computeAuthStatus("radius", {
 			type: "oauth",
-			access: "a",
+			access: "",
 			refresh: "",
 			expires: Date.now() + 1_000,
 		});

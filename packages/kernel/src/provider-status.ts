@@ -24,10 +24,12 @@ export function computeAuthStatus(
 
 	if (cred.type === "oauth") {
 		const oauth = cred as { access?: string; refresh?: string; expires?: number };
+		// 有些 provider（如 openrouter）登录换回的是永久 key：refresh 为空但 access 有值，
+		// 仍算已登录；refresh 仅用于判断能否自动续期。
 		return {
 			provider,
 			kind: "oauth",
-			configured: Boolean(oauth.refresh),
+			configured: Boolean(oauth.refresh || oauth.access),
 			expiresAt: typeof oauth.expires === "number" ? oauth.expires : undefined,
 		};
 	}

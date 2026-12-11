@@ -59,9 +59,14 @@ export class FileCredentialStore implements CredentialStoreLike {
 	): Promise<CredentialLike | undefined> {
 		return this.withLock(async () => {
 			const data = this.readAll();
-			const next = await fn(data[providerId]);
-			if (next === undefined) delete data[providerId];
-			else data[providerId] = next;
+			const current = data[providerId];
+			const next = await fn(current);
+			// pi 的 CredentialStore 契约：回调返回 undefined = **不改动**（不是删除）。
+			// 刷新路径最常见的分支（「另一个进程已经刷过了」）就返回 undefined，
+			// 当成删除会把整条 oauth 凭证（含 refresh token）静默抹掉。
+			// 删除语义只走 delete()。
+			if (next === undefined) return current;
+			data[providerId] = next;
 			this.writeAll(data);
 			return next;
 		});

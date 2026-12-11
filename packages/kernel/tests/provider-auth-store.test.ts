@@ -45,13 +45,46 @@ describe("FileCredentialStore", () => {
 		expect(data.p1.key).toBe("k1");
 	});
 
-	test("modify 返回 undefined 时删除该 provider", async () => {
+	test("modify 返回 undefined = 不改动（pi 契约，非删除）", async () => {
 		const path = tmpAuth();
 		const store = new FileCredentialStore(path);
 		await store.modify("p1", async () => ({ type: "api_key", key: "k1" }));
+		const ret = await store.modify("p1", async () => undefined);
+		// 凭证仍在，且返回值是当前值（pi 的 InMemoryCredentialStore 同款语义）
+		expect(ret).toEqual({ type: "api_key", key: "k1" });
+		expect(await store.read("p1")).toEqual({ type: "api_key", key: "k1" });
+	});
+
+	test("modify 返回 undefined 时不写盘（文件内容零变化）", async () => {
+		const path = tmpAuth();
+		const store = new FileCredentialStore(path);
+		await store.modify("p1", async () => ({ type: "api_key", key: "k1" }));
+		const before = readFileSync(path, "utf8");
 		await store.modify("p1", async () => undefined);
-		expect(readJson(path).p1).toBeUndefined();
-		expect(await store.read("p1")).toBeUndefined();
+		expect(readFileSync(path, "utf8")).toBe(before);
+	});
+
+	test("跨实例并发刷新（一个刷、一个不改）不丢凭证", async () => {
+		const path = tmpAuth();
+		const a = new FileCredentialStore(path);
+		const b = new FileCredentialStore(path);
+		await a.modify("radius", async () => ({
+			type: "oauth",
+			access: "old",
+			refresh: "r",
+			expires: 1,
+		}));
+		await Promise.all([
+			a.modify("radius", async () => ({ type: "oauth", access: "new", refresh: "r2", expires: 2 })),
+			b.modify("radius", async (cur) => {
+				// 模拟 pi 的「另一个进程已经刷过了」分支
+				const c = cur as any;
+				return c?.access === "new" ? undefined : c;
+			}),
+		]);
+		const after = await a.read("radius");
+		expect((after as any).access).toBe("new");
+		expect((after as any).refresh).toBe("r2");
 	});
 
 	test("跨实例并发 modify 不丢条目", async () => {

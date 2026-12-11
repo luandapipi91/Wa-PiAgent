@@ -1272,7 +1272,7 @@ const zh = {
 			login: "登录",
 			logout: "登出",
 			authExpiresInDays: "{{days}} 天后到期",
-			logoutConfirm: "将断开「{{name}}」的登录，**包含你在 pi 命令行建立的登录**。继续？",
+			logoutConfirm: "将断开「{{name}}」的登录，其中包含你在 pi 命令行建立的登录。继续？",
 			loginTitle: "登录",
 			loginWaiting: "等待授权…",
 			loginCancel: "取消",
