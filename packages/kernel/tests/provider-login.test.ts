@@ -212,3 +212,26 @@ test("会话 TTL 到期自动 abort 并清理", async () => {
 	await waitFor(() => events.some((e) => e.phase === "error"), 2000);
 	expect(events.find((e) => e.phase === "error")?.message).toContain("超时");
 });
+
+// ===== 改用浏览器登录（prefer 短路首个 select）=====
+
+test("start(prefer=browser)：首个 select 由内核自动选 browser，不推给前端", async () => {
+	const { manager, events, fake } = makeManager({
+		prompts: [
+			{
+				type: "select",
+				message: "Sign in to Radius:",
+				options: [
+					{ id: "browser", label: "browser" },
+					{ id: "device-code", label: "device code" },
+				],
+			},
+		],
+	});
+	await manager.start("radius", { prefer: "browser" });
+	await waitFor(() => events.some((e) => e.phase === "ok"));
+	// 没有 prompt 事件推给前端
+	expect(events.some((e) => e.phase === "prompt")).toBe(false);
+	// pi 侧收到的是 browser
+	expect(fake.calls.login.length).toBe(1);
+});

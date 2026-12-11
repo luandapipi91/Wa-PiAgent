@@ -51,7 +51,7 @@ interface ProvidersState {
     authStatuses?: Record<string, ProviderAuthStatus>,
   ) => void;
   setLoginEvent: (event: ProviderLoginEvent) => void;
-  login: (slug: string) => Promise<void>;
+  login: (slug: string, prefer?: "browser" | "device-code") => Promise<void>;
   answer: (
     slug: string,
     loginId: string,
@@ -131,7 +131,7 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
     if (event.phase === "device_code") next.prompt = undefined;
     set((s) => ({ loginStates: { ...s.loginStates, [event.slug]: next } }));
   },
-  login: async (slug) => {
+  login: async (slug, prefer) => {
     set((s) => ({
       loginStates: {
         ...s.loginStates,
@@ -139,9 +139,10 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
       },
     }));
     try {
-      const res = (await api.post(`/api/providers/${encode(slug)}/login`)) as {
-        loginId?: string;
-      };
+      const res = (await api.post(
+        `/api/providers/${encode(slug)}/login`,
+        prefer ? { prefer } : undefined,
+      )) as { loginId?: string };
       set((s) => ({
         loginStates: {
           ...s.loginStates,

@@ -126,3 +126,23 @@ test("取消按钮回调 onCancel", () => {
 	fireEvent.click(screen.getByTestId("provider-login-cancel"));
 	expect(onCancel).toHaveBeenCalledTimes(1);
 });
+
+
+test("设备码态提供「改用浏览器登录」并回调", () => {
+	const onSwitch = mock(() => {});
+	render(
+		<ProviderLoginModal
+			slug="radius"
+			state={{
+				...base,
+				device: { userCode: "U5TL-2BEA", verificationUri: "https://radius.earendil.com/pair" },
+			}}
+			onAnswer={() => {}}
+			onCancel={() => {}}
+			onDone={() => {}}
+			onSwitchToBrowser={onSwitch}
+		/>
+	);
+	fireEvent.click(screen.getByTestId("provider-login-switch-browser"));
+	expect(onSwitch).toHaveBeenCalledTimes(1);
+});

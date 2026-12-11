@@ -36,12 +36,19 @@ export const registerProviderRoutes: RouteRegistrar = (
 
   // 登录是长任务（等用户在浏览器/配对页操作），HTTP 只负责受理与回传输入：
   // 受理后立即回 loginId，进度与结果走 SSE provider:login 事件。
-  r.add("POST", "/api/providers/:name/login", async (_req, p) =>
-    callApi(
-      { type: "provider:login-start", slug: p.name },
+  r.add("POST", "/api/providers/:name/login", async (req, p) => {
+    const b = await readJsonBody(req);
+    return callApi(
+      {
+        type: "provider:login-start",
+        slug: p.name,
+        ...(b.prefer === "browser" || b.prefer === "device-code"
+          ? { prefer: b.prefer }
+          : {}),
+      },
       { responseTypes: ["provider:login-start"] },
-    ),
-  );
+    );
+  });
   r.add("POST", "/api/providers/:name/login/:loginId/answer", async (req, p) => {
     const b = await readJsonBody(req);
     if (typeof b.promptId !== "string" || !b.promptId) {

@@ -51,6 +51,10 @@ interface LoginSession {
 	timer?: ReturnType<typeof setTimeout>;
 	/** 超时导致的 abort（用于区分用户取消） */
 	timedOut?: boolean;
+	/** 首选登录方式：命中首个 select 时由内核直接回答（用户点「改用浏览器」用） */
+	prefer?: "browser" | "device-code";
+	/** 是否已用掉 prefer（只作用于首个 select） */
+	preferUsed?: boolean;
 }
 
 export interface LoginManagerOptions {
@@ -76,7 +80,10 @@ export class LoginManager {
 	constructor(private readonly opts: LoginManagerOptions) {}
 
 	/** 发起一次登录，立即返回 loginId（流程在后台跑，事件经 emit 推送） */
-	async start(slug: string): Promise<{ loginId: string }> {
+	async start(
+		slug: string,
+		options?: { prefer?: "browser" | "device-code" },
+	): Promise<{ loginId: string }> {
 		// 同 slug 的旧会话先结束：固定端口的 provider（openai 1455 / radius 1456）
 		// 第二个会话会直接报端口占用，界面上看不到真正原因。
 		for (const existing of this.sessions.values()) {
@@ -88,6 +95,7 @@ export class LoginManager {
 			loginId,
 			controller: new AbortController(),
 			pending: new Map(),
+			...(options?.prefer ? { prefer: options.prefer } : {}),
 		};
 		this.sessions.set(loginId, session);
 		const ttl = this.opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
@@ -185,6 +193,19 @@ export class LoginManager {
 
 	/** pi 的 prompt() → SSE prompt 事件；用户回答经 answer() 回传 */
 	private ask(session: LoginSession, prompt: any): Promise<string> {
+		// 首个 select 若已带 prefer（用户点「改用浏览器」），直接作答，不打扰前端
+		if (
+			!session.preferUsed &&
+			session.prefer &&
+			prompt?.type === "select" &&
+			Array.isArray(prompt.options)
+		) {
+			const hit = prompt.options.find((o: any) => o.id === session.prefer);
+			if (hit) {
+				session.preferUsed = true;
+				return Promise.resolve(hit.id);
+			}
+		}
 		const promptId = randomUUID();
 		return new Promise<string>((resolve, reject) => {
 			if (session.controller.signal.aborted) {

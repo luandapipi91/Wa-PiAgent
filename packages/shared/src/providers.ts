@@ -131,6 +131,8 @@ export interface ProviderChangedEvent {
 export interface ProviderLoginStartEvent {
  type: "provider:login-start";
  slug: string;
+ /** 首选登录方式（用户点「改用浏览器登录」时带 browser） */
+ prefer?: "browser" | "device-code";
 }
 export interface ProviderLoginAnswerEvent {
  type: "provider:login-answer";

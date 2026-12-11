@@ -144,6 +144,14 @@ export function ProviderSection() {
             if (loginId && stillRunning) void cancel(loginSlug, loginId);
             setLoginSlug(null);
           }}
+          onSwitchToBrowser={() => {
+            // 设备码走不通：结束当前会话，带 prefer=browser 重新发起
+            const slug = loginSlug;
+            const loginId = loginStates[slug]?.loginId;
+            if (loginId) void cancel(slug, loginId);
+            setLoginSlug(null);
+            void login(slug, "browser").then(() => setLoginSlug(slug));
+          }}
         />
       )}
     </div>

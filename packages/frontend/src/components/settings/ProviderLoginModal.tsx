@@ -11,6 +11,8 @@ interface Props {
   onAnswer: (promptId: string, value: string) => void;
   onCancel: () => void;
   onDone: () => void;
+  /** 设备码走不通时改走浏览器授权（内核会重启会话并自动选 browser） */
+  onSwitchToBrowser?: () => void;
   /** 成功态自动关闭延时（测试可缩短） */
   autoCloseMs?: number;
 }
@@ -26,6 +28,7 @@ export function ProviderLoginModal({
   onAnswer,
   onCancel,
   onDone,
+  onSwitchToBrowser,
   autoCloseMs = 1200,
 }: Props) {
   const { t } = useTranslation();
@@ -169,6 +172,15 @@ export function ProviderLoginModal({
         )}
 
         <div className="flex justify-end gap-2 pt-1">
+          {state.device && onSwitchToBrowser && (
+            <button
+              onClick={onSwitchToBrowser}
+              data-testid="provider-login-switch-browser"
+              className="px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"
+            >
+              {t("settings.provider.loginSwitchBrowser")}
+            </button>
+          )}
           <button
             onClick={onCancel}
             className="px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"

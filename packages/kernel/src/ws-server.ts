@@ -2851,7 +2851,9 @@ export class WSServer {
 			case "provider:login-start": {
 				// 登录是长任务（等用户在浏览器/配对页操作），HTTP 只能先受理：
 				// 回 loginId，后续进度走 SSE provider:login 事件。
-				const { loginId } = await this.loginManager.start(event.slug);
+				const { loginId } = await this.loginManager.start(event.slug, {
+					...(event.prefer ? { prefer: event.prefer } : {}),
+				});
 				reply({ type: "provider:login-start", slug: event.slug, loginId });
 				break;
 			}
