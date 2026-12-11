@@ -149,3 +149,28 @@ test("abort 保留内存队列与 pending WAL（丢队列归 clearQueue 管）",
 	await am.clearQueue(session.id);
 	expect(await listAll(session.id)).toHaveLength(0);
 });
+
+
+// /compact 是 kernel 拦截的内置命令：_sendPromptNow 把它转 compact RPC 后提前 return，
+// 早期版本漏了 ack → WAL 条目永远残留；进程重建时 _createSession 末尾 drain 会把
+// 残留命令当新消息重投（表现：点击已停止的会话会「自己启动」并再压缩一遍）。
+test("/compact 命令执行后 ack pending WAL（不得残留）", async () => {
+	const { session, am, fake } = await setup();
+	expect(fake).toBeTruthy();
+	await am.prompt(session.id, "/compact", { model: MODEL });
+	// 命令已转 compact RPC 执行
+	await until(() => fake!.compacted.length > 0);
+	// WAL 条目必须被 ack：残留会在 _createSession 末尾的 drain 被当新消息重投
+	await until(async () => (await listAll(session.id)).length === 0);
+});
+
+test("/compact 压缩失败也 ack（命令已消费，重投只会再次失败）", async () => {
+	const { session, am, fake } = await setup();
+	expect(fake).toBeTruthy();
+	fake!.nextCompactError = new Error("session too small");
+	await am.prompt(session.id, "/compact", { model: MODEL });
+	// 错误被注入且用后清除 = 确实走了 compact RPC 分支（失败时不记录 compacted）
+	await until(() => fake!.nextCompactError === null);
+	// 失败也不得残留：重投只会再次失败，且会在每次会话重建时重演
+	await until(async () => (await listAll(session.id)).length === 0);
+});

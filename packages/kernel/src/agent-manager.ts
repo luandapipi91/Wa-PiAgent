@@ -2327,6 +2327,20 @@ export class AgentManager {
 		// 覆盖 busy 排队 drain / steer 空闲直发等所有经过 _sendPromptNow 的路径。
 		if (matchKernelCommand(text) === "compact") {
 			await this._runCompactCommand(sessionId, handle, text);
+			// 命令已消费（压缩 RPC 已执行，无论成败 pi 都已处理该指令）：ack WAL。
+			// 漏掉会残留条目——进程重建时 _createSession 末尾 drain 把它当新消息重投，
+			// 现场表现：点击已停止的会话会「自己启动」并再压缩一遍（且重投路径同样
+			// 被拦截、同样不 ack，残留永不消失）。重投一次压缩没有语义收益，直接确认。
+			if (pendingId) {
+				try {
+					await ackPending(sessionId, pendingId);
+				} catch (err) {
+					console.error(
+						`[kernel] session ${sessionId} compact 命令 ack 失败（重建后会重投一次）:`,
+						err,
+					);
+				}
+			}
 			return;
 		}
 		// 发送前自动压缩防护：上下文将超限时先 compact 再继续，避免 400
