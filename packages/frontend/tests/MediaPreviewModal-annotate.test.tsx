@@ -8,7 +8,8 @@
 import { test, expect, beforeAll, afterAll, beforeEach, afterEach, mock } from "bun:test";
 
 mock.module("../src/components/blocks/useDirGallery", () => ({
-	useDirGallery: () => {},
+	// 返回值与 hook 契约一致（组件按 { canBrowseDir, browseDir } 解构）
+	useDirGallery: () => ({ canBrowseDir: false, browseDir: () => {} }),
 }));
 mock.module("../src/components/blocks/ThumbStrip", () => ({
 	ThumbStrip: () => null,

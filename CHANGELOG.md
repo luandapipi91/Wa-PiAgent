@@ -1,3 +1,6 @@
+## 2026-12-11
+- fix(frontend,test): MediaPreviewModal 标注测试的 useDirGallery 打桩补上 `{ canBrowseDir, browseDir }` 契约（此前返回 undefined，组件解构直接抛错导致 18 例红）；前端全量 4071 pass / 2 skip / 0 fail
+
 ## 2026-12-10
 - chore(release): 0.12.8 发版（只改尾号；win exe + mac 双架构四包）——随包收入聊天内图片预览「消息内集合」优先修复（2c5a95af）；发布说明按实际改动写（修复 1）
 - chore(release): 0.12.7 发版（只改尾号；mac x64 dmg 208899655 / zip 209735072、arm64 dmg 200381761 / zip 200958215、win exe 188241536）——随包收入 54 个提交：⌘K 统一搜索（标题/正文/文件 + 侧栏入口）、⌘K 技能插入输入框、mac 双架构打包与官网按芯片选包、pi 1.9.0 升级（预设过滤/致命错误表/MCP 进程组清理）、内置 MCP 版本复核重装、主窗口白屏自愈、委派卡片缺字段崩溃等；发布说明按实际改动完整重写（新增 3 / 改进 3 / 修复 3）
