@@ -67,3 +67,53 @@ test("模型快捷下拉：预设里混入缺 maxTokens 的 classifier 条目时
 	// 正常条目照旧格式化
 	expect(dropdown.textContent).toContain("128,000");
 });
+
+// ===== 接入方式（API Key / 账号登录）与 pi-messages =====
+
+// 记录 save 入参（上面的 mock 是模块级，这里换一份带记录的实现较麻烦——
+// 直接断言 UI 行为：切换接入方式后的字段可见性与保存按钮可用性）
+
+test("切到账号登录：API Key 输入消失，登录区块出现", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	expect(screen.getByTestId("field-apiKey")).toBeTruthy();
+	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
+	expect(screen.queryByTestId("field-apiKey")).toBeNull();
+	expect(screen.getByTestId("provider-auth-block")).toBeTruthy();
+	fireEvent.click(screen.getByTestId("field-authKind-apikey"));
+	expect(screen.getByTestId("field-apiKey")).toBeTruthy();
+});
+
+test("账号登录模式下 key 为空但模型非空 → 可以保存", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	fireEvent.change(screen.getByTestId("field-name"), { target: { value: "Radius" } });
+	fireEvent.change(screen.getByTestId("field-baseUrl"), {
+		target: { value: "https://radius.pi.dev/v1" },
+	});
+	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
+	// 添加一个模型
+	fireEvent.change(screen.getByTestId("tag-input-field"), {
+		target: { value: "deepseek-v4.1-flash" },
+	});
+	fireEvent.keyDown(screen.getByTestId("tag-input-field"), { key: "Enter" });
+	const save = screen.getByTestId("provider-save-btn") as HTMLButtonElement;
+	expect(save.disabled).toBe(false);
+});
+
+test("API Key 模式下 key 为空 → 保存禁用", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	fireEvent.change(screen.getByTestId("field-name"), { target: { value: "X" } });
+	fireEvent.change(screen.getByTestId("field-baseUrl"), { target: { value: "https://x" } });
+	fireEvent.change(screen.getByTestId("tag-input-field"), { target: { value: "m1" } });
+	fireEvent.keyDown(screen.getByTestId("tag-input-field"), { key: "Enter" });
+	const save = screen.getByTestId("provider-save-btn") as HTMLButtonElement;
+	expect(save.disabled).toBe(true);
+});
+
+test("API 格式可选 pi-messages", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	expect(screen.getByTestId("field-api-pi-messages")).toBeTruthy();
+});

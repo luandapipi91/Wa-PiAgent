@@ -101,7 +101,7 @@ function lookupSdkModel(
  * 5 = 为每个模型注入 inputLimits 图片输入限制（pi 0.87）：兜底 kernel 入口压缩未覆盖
  *     的图片链路（pi read 读图/工具结果截图直接进历史），用户 providers.json 显式
  *     配置（ProviderModel.inputLimits）优先。 */
-export const EXTENSION_GENERATOR_VERSION = 5;
+export const EXTENSION_GENERATOR_VERSION = 6;
 
 /** 全局默认图片输入限制（透传 pi Model.inputLimits）：缩放发生在图片进入会话历史
  *  之前（pi 0.87 cache-safe 语义——历史里存的就是缩过的，后续轮次缓存前缀稳定），
@@ -308,11 +308,17 @@ export function generateProviderExtension(
       }`;
 				})
 				.join(",\n");
+			// oauth provider 的凭证在 auth.json（由登录流程写入），不注入 apiKey：
+			// 注入空串虽然不会覆盖 stored 凭证（pi 的 resolveProviderAuth 优先读存储），
+			// 但会让生成物里残留一个无意义的空 key，排查时误导人。
+			const apiKeyField =
+				(provider.auth ?? "api-key") === "oauth"
+					? ""
+					: `    apiKey: ${JSON.stringify(provider.apiKey)},\n`;
 			return `  pi.registerProvider(${JSON.stringify(slug)}, {
     name: ${JSON.stringify(provider.name)},
     baseUrl: ${JSON.stringify(baseUrl)},
-    apiKey: ${JSON.stringify(provider.apiKey)},
-    api: ${JSON.stringify(provider.api)},
+${apiKeyField}    api: ${JSON.stringify(provider.api)},
     models: [
 ${modelsCode}
     ],

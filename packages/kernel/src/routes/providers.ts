@@ -2,7 +2,7 @@
  * Provider / 模型域路由（阶段二·去 WS 化）
  */
 import type { RouteContext, RouteRegistrar } from "./types";
-import { readJsonBody } from "./types";
+import { readJsonBody, paramErrorResponse } from "./types";
 
 export const registerProviderRoutes: RouteRegistrar = (
   r,
@@ -32,5 +32,37 @@ export const registerProviderRoutes: RouteRegistrar = (
   });
   r.add("GET", "/api/models/presets", async () =>
     callApi({ type: "model:presets" }),
+  );
+
+  // 登录是长任务（等用户在浏览器/配对页操作），HTTP 只负责受理与回传输入：
+  // 受理后立即回 loginId，进度与结果走 SSE provider:login 事件。
+  r.add("POST", "/api/providers/:name/login", async (_req, p) =>
+    callApi(
+      { type: "provider:login-start", slug: p.name },
+      { responseTypes: ["provider:login-start"] },
+    ),
+  );
+  r.add("POST", "/api/providers/:name/login/:loginId/answer", async (req, p) => {
+    const b = await readJsonBody(req);
+    if (typeof b.promptId !== "string" || !b.promptId) {
+      return paramErrorResponse("缺少 promptId", "promptId");
+    }
+    return callApi({
+      type: "provider:login-answer",
+      slug: p.name,
+      loginId: p.loginId,
+      promptId: b.promptId,
+      value: typeof b.value === "string" ? b.value : "",
+    });
+  });
+  r.add("POST", "/api/providers/:name/login/:loginId/cancel", async (_req, p) =>
+    callApi({
+      type: "provider:cancel-login",
+      slug: p.name,
+      loginId: p.loginId,
+    }),
+  );
+  r.add("POST", "/api/providers/:name/logout", async (_req, p) =>
+    callApi({ type: "provider:logout", slug: p.name }),
   );
 };

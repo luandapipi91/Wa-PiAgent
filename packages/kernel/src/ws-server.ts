@@ -129,6 +129,9 @@ import { readSessionHistory, computeSessionUsage } from "./session-history";
 import { listPresets, getPreset, createAgentFromPreset } from "./preset-store";
 import { KernelError } from "./kernel-error";
 import { findConflictsFor, probeCommandPackages } from "./extension-probe";
+import { LoginManager } from "./provider-login";
+import { FileCredentialStore } from "./provider-auth-store";
+import { loadAuthStatuses } from "./provider-status";
 
 /**
  * 统一错误兑底：KernelError 转结构化载荷（code/params/detail），前端按
@@ -613,6 +616,8 @@ export class WSServer {
 	private sseHeartbeat: ReturnType<typeof setInterval> | null = null;
 	/** 定时任务调度器（后续任务注入实例；null 时路由 CRUD 仍可用，仅跳过 cron 同步） */
 	private scheduler: TaskScheduler | null = null;
+	/** provider 登录会话（OAuth）；事件走 SSE 广播 */
+	private loginManager!: LoginManager;
 	private _promptLocks = new Map<string, Promise<void>>();
 	private _abortVersions = new Map<string, number>();
 	private _pendingAbortOnStart = new Set<string>(); // abort 时 agent 未启动则标记，agent_start 时执行 // abort 时递增，旧链 handler 版本不匹配则跳过
@@ -730,6 +735,17 @@ export class WSServer {
 		setTuiHostBroadcast((sessionId, event) =>
 			this.broadcastTuiHostEvent(sessionId, event),
 		);
+		// 登录会话：凭证写 auth.json（与 ProviderStore 同目录），事件直接走 SSE 广播。
+		// 登录实现惰加载（见 provider-login.ts）：不进 kernel 启动关键路径。
+		this.loginManager = new LoginManager({
+			emit: (e) => this.broadcast(e),
+			store: new FileCredentialStore(join(WA_PI_DIR, "auth.json")),
+			authStatus: async (slug) => (await loadAuthStatuses())[slug] ?? {
+				provider: slug,
+				kind: "oauth" as const,
+				configured: true,
+			},
+		});
 		this.registerRoutes();
 	}
 
@@ -2793,7 +2809,8 @@ export class WSServer {
 			}
 			case "provider:list": {
 				const providers = await this.opts.providerStore.load();
-				reply({ type: "provider:list", providers });
+				const authStatuses = await loadAuthStatuses();
+				reply({ type: "provider:list", providers, authStatuses });
 				break;
 			}
 			case "provider:save": {
@@ -2809,7 +2826,11 @@ export class WSServer {
 				// 让激活会话下次使用时重新 spawn 并加载最新 extension。
 				this.opts.agentManager.markProvidersDirty();
 				const providers = await this.opts.providerStore.load();
-				this.broadcast({ type: "provider:changed", providers });
+				this.broadcast({
+					type: "provider:changed",
+					providers,
+					authStatuses: await loadAuthStatuses(),
+				});
 				break;
 			}
 			case "provider:delete": {
@@ -2820,7 +2841,46 @@ export class WSServer {
 				);
 				this.opts.agentManager.markProvidersDirty();
 				const providers = await this.opts.providerStore.load();
-				this.broadcast({ type: "provider:changed", providers });
+				this.broadcast({
+					type: "provider:changed",
+					providers,
+					authStatuses: await loadAuthStatuses(),
+				});
+				break;
+			}
+			case "provider:login-start": {
+				// 登录是长任务（等用户在浏览器/配对页操作），HTTP 只能先受理：
+				// 回 loginId，后续进度走 SSE provider:login 事件。
+				const { loginId } = await this.loginManager.start(event.slug);
+				reply({ type: "provider:login-start", slug: event.slug, loginId });
+				break;
+			}
+			case "provider:login-answer": {
+				const ok = await this.loginManager.answer(
+					event.loginId,
+					event.promptId,
+					event.value,
+				);
+				if (!ok) {
+					reply({
+						type: "error",
+						message: "登录会话不存在或已结束",
+						status: 400,
+					} as any);
+				}
+				break;
+			}
+			case "provider:cancel-login": {
+				await this.loginManager.cancel(event.loginId);
+				break;
+			}
+			case "provider:logout": {
+				await this.loginManager.logout(event.slug);
+				reply({
+					type: "provider:logout",
+					slug: event.slug,
+					authStatuses: await loadAuthStatuses(),
+				});
 				break;
 			}
 			case "provider:test": {

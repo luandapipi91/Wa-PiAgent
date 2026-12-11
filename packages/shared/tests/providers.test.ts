@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { isModelAvailable, resolveProviderSlug, slugifyProviderName, splitModelIds } from "../src/providers";
-import type { ModelProvider } from "../src/providers";
+import type { ModelProvider, ProviderAuthStatus, ProviderLoginEvent } from "../src/providers";
 
 function makeProvider(name: string, modelIds: string[]): ModelProvider {
   return {
@@ -157,4 +157,62 @@ test("resolveProviderSlug: slug 与已用 slug 冲突时加后缀（与 slugifyP
 test("resolveProviderSlug: slug 无冲突时不加后缀", () => {
   const p = makeProviderWithSlug("Another", "anthropic", ["claude"]);
   expect(resolveProviderSlug(p, ["deepseek"])).toBe("anthropic");
+});
+
+// ===== pi-messages 与 OAuth 鉴权（任务：模型配置接入账号登录）=====
+
+const piMessagesProvider: ModelProvider = {
+  id: "radius-id",
+  name: "Radius",
+  baseUrl: "https://radius.pi.dev/v1",
+  apiKey: "",
+  api: "pi-messages",
+  auth: "oauth",
+  models: [{ id: "deepseek-v4.1-flash", contextWindow: 1000000, maxTokens: 131072 }],
+  slug: "radius",
+};
+
+test("ProviderApi 接受 pi-messages", () => {
+  expect(piMessagesProvider.api).toBe("pi-messages");
+});
+
+test("auth 字段缺省不影响模型可用性判断（兼容存量数据）", () => {
+  const legacy: ModelProvider = {
+    id: "deepseek-id",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com",
+    apiKey: "sk-x",
+    api: "openai-completions",
+    models: [{ id: "deepseek-flash", contextWindow: 128000, maxTokens: 8192 }],
+    slug: "deepseek",
+  };
+  expect(isModelAvailable("deepseek/deepseek-flash", [legacy])).toBe(true);
+  expect(isModelAvailable("radius/deepseek-v4.1-flash", [piMessagesProvider])).toBe(true);
+});
+
+test("oauth provider 的 slug 解析与既有规则一致", () => {
+  expect(resolveProviderSlug(piMessagesProvider, [])).toBe("radius");
+});
+
+test("登录事件与鉴权状态的形状可用", () => {
+  const event: ProviderLoginEvent = {
+    type: "provider:login",
+    slug: "radius",
+    loginId: "login-1",
+    phase: "device_code",
+    device: {
+      userCode: "U5TL-2BEA",
+      verificationUri: "https://radius.earendil.com/pair",
+      intervalSeconds: 5,
+      expiresInSeconds: 300,
+    },
+  };
+  const status: ProviderAuthStatus = {
+    provider: "radius",
+    kind: "oauth",
+    configured: true,
+    expiresAt: Date.now() + 86_400_000,
+  };
+  expect(event.device?.userCode).toBe("U5TL-2BEA");
+  expect(status.kind).toBe("oauth");
 });

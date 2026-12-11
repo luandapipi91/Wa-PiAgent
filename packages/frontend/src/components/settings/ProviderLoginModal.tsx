@@ -1,0 +1,158 @@
+import { useState } from "react";
+import { Modal } from "../ui/Modal";
+import { ProgressBar } from "../ui/ProgressBar";
+import { useTranslation } from "../../i18n/useTranslation";
+import type { ProviderLoginState } from "../../store/providers";
+
+interface Props {
+  slug: string;
+  /** 内核推来的登录会话视图状态 */
+  state: ProviderLoginState;
+  onAnswer: (promptId: string, value: string) => void;
+  onCancel: () => void;
+  onDone: () => void;
+}
+
+/**
+ * 登录弹窗：把内核推来的四种交互形态（select/text/secret/manual_code）
+ * 与三种通知（auth_url/device_code/progress）渲染成界面。
+ * 这里不关心是哪家 provider——文案与选项全部来自内核。
+ */
+export function ProviderLoginModal({ slug, state, onAnswer, onCancel, onDone }: Props) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState("");
+
+  const done = !state.pending && !state.error;
+
+  return (
+    <Modal onClose={onDone} width={520} closeOnOverlayClick={false}>
+      <div className="flex flex-col gap-3 p-4" data-testid="provider-login-modal">
+        <div className="flex items-center justify-between">
+          <span className="text-sm font-bold text-primary">
+            {t("settings.provider.loginTitle")} {slug}
+          </span>
+          <button
+            onClick={onDone}
+            className="text-xs text-tertiary hover:text-primary"
+            data-testid="provider-login-close"
+          >
+            ✕
+          </button>
+        </div>
+
+        {state.pending && <ProgressBar indeterminate testId="provider-login-progress" />}
+
+        {/* 配对码 */}
+        {state.device && (
+          <div className="flex flex-col gap-2">
+            <span className="text-xs text-secondary">{t("settings.provider.loginWaiting")}</span>
+            <div
+              className="text-center font-bold tracking-widest border border-hairline rounded-sm py-2"
+              style={{ fontFamily: "monospace", fontSize: 22 }}
+              data-testid="provider-login-device-code"
+            >
+              {state.device.userCode}
+            </div>
+            <a
+              href={state.device.verificationUri}
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs underline text-secondary"
+            >
+              {state.device.verificationUri}
+            </a>
+            <button
+              onClick={() => void navigator.clipboard?.writeText(state.device!.userCode)}
+              className="self-start px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"
+              data-testid="provider-login-copy-code"
+            >
+              {t("settings.provider.loginCopyCode")}
+            </button>
+          </div>
+        )}
+
+        {/* 授权链接 */}
+        {state.url && (
+          <div className="flex flex-col gap-2">
+            <a
+              href={state.url}
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs underline break-all text-secondary"
+              data-testid="provider-login-auth-url"
+            >
+              {state.url}
+            </a>
+          </div>
+        )}
+
+        {/* 内核追问 */}
+        {state.prompt?.kind === "select" && state.prompt.options && (
+          <div className="flex flex-col gap-2">
+            <span className="text-xs text-secondary">{state.prompt.message}</span>
+            {state.prompt.options.map((o) => (
+              <button
+                key={o.id}
+                onClick={() => onAnswer(state.prompt!.promptId, o.id)}
+                className="text-left px-2 py-1.5 rounded-sm text-sm border border-hairline text-primary hover:bg-surface-hover"
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {state.prompt &&
+          (state.prompt.kind === "text" ||
+            state.prompt.kind === "secret" ||
+            state.prompt.kind === "manual_code") && (
+            <div className="flex flex-col gap-2">
+              <span className="text-xs text-secondary">
+                {state.prompt.message || t("settings.provider.loginPasteHint")}
+              </span>
+              <input
+                data-testid="provider-login-manual-code"
+                type={state.prompt.kind === "secret" ? "password" : "text"}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                className="px-2 py-1.5 rounded-sm border border-hairline bg-surface text-sm text-primary outline-none"
+              />
+              <button
+                data-testid="provider-login-manual-submit"
+                onClick={() => onAnswer(state.prompt!.promptId, draft)}
+                className="self-start px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"
+              >
+                {t("settings.provider.loginContinue")}
+              </button>
+            </div>
+          )}
+
+        {state.error && (
+          <div
+            className="text-xs"
+            style={{ color: "var(--danger)" }}
+            data-testid="provider-login-error"
+          >
+            {state.error}
+          </div>
+        )}
+
+        {done && !state.error && (
+          <div className="text-xs" style={{ color: "var(--success)" }}>
+            ✓ {t("settings.provider.authLoggedIn")}
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            onClick={onCancel}
+            className="px-2 py-1 rounded-sm text-xs border border-hairline text-secondary"
+            data-testid="provider-login-cancel"
+          >
+            {t("settings.provider.loginCancel")}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

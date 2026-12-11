@@ -11,6 +11,11 @@ import {
 // 必须把 provider.slug 传给后端，否则 kernel 按 model id 匹配会污染 baseUrl（同名模型跨 provider）。
 const testProvider = mock(async () => ({ ok: true }));
 const remove = mock(() => {});
+const login = mock(async () => {});
+const answer = mock(async () => {});
+const cancel = mock(async () => {});
+const logout = mock(async () => {});
+const setLoginEvent = mock(() => {});
 
 const provider = {
 	id: "p1",
@@ -24,10 +29,17 @@ const provider = {
 	],
 };
 
-const state = {
+const state: any = {
 	providers: [provider],
+	authStatuses: {},
+	loginStates: {},
 	remove,
 	test: testProvider,
+	login,
+	answer,
+	cancel,
+	logout,
+	setLoginEvent,
 };
 
 const useProvidersStore = (selector?: (s: typeof state) => unknown) =>
@@ -40,6 +52,9 @@ const { ProviderSection } = await import("./ProviderSection");
 beforeEach(() => {
 	testProvider.mockClear();
 	remove.mockClear();
+	login.mockClear();
+	state.authStatuses = {};
+	state.loginStates = {};
 });
 afterEach(() => cleanup());
 
@@ -56,4 +71,59 @@ test("列表测试连接：把 provider.slug 传给后端（对齐内置目录 b
 		],
 		slug: "opencode-go",
 	});
+});
+
+// ===== OAuth 登录编排 =====
+
+const oauthProvider = {
+	id: "r1",
+	name: "Radius",
+	slug: "radius",
+	baseUrl: "https://radius.pi.dev/v1",
+	apiKey: "",
+	api: "pi-messages",
+	auth: "oauth",
+	models: [{ id: "deepseek-v4.1-flash", contextWindow: 1000000, maxTokens: 131072 }],
+};
+
+test("oauth 未登录：点登录→ 调 store.login 并打开弹窗", async () => {
+	state.providers = [oauthProvider];
+	state.authStatuses = { radius: { provider: "radius", kind: "oauth", configured: false } };
+	render(<ProviderSection />);
+	fireEvent.click(screen.getByTestId("provider-login-r1"));
+	await act(async () => {});
+	expect(login).toHaveBeenCalledWith("radius");
+	expect(screen.getByTestId("provider-login-modal")).toBeTruthy();
+	state.providers = [provider];
+});
+
+test("oauth 已登录：点登出→二次确认文案包含 pi 命令行，确认后调 store.logout", async () => {
+	state.providers = [oauthProvider];
+	state.authStatuses = { radius: { provider: "radius", kind: "oauth", configured: true, expiresAt: Date.now() + 86_400_000 } };
+	render(<ProviderSection />);
+	fireEvent.click(screen.getByTestId("provider-logout-r1"));
+	await act(async () => {});
+	expect(screen.getByTestId("confirm-dialog").textContent).toContain("pi 命令行");
+	const confirmBtn = Array.from(
+		screen.getByTestId("confirm-dialog").querySelectorAll("button"),
+	).find((b) => b.textContent === "登出");
+	fireEvent.click(confirmBtn!);
+	await act(async () => {});
+	expect(logout).toHaveBeenCalledWith("radius");
+	state.providers = [provider];
+});
+
+test("同预设加两次：第二张卡片用派生 slug（radius-2）读状态，不串到第一张", () => {
+  const first = { ...oauthProvider, id: "r1" };
+  const second = { ...oauthProvider, id: "r2" };
+  state.providers = [first, second];
+  state.authStatuses = {
+    radius: { provider: "radius", kind: "oauth", configured: true, expiresAt: Date.now() + 86_400_000 },
+    "radius-2": { provider: "radius-2", kind: "oauth", configured: false },
+  };
+  render(<ProviderSection />);
+  // 第一张：已登录 → 有登出按钮；第二张：未登录 → 有登录按钮
+  expect(screen.getByTestId("provider-logout-r1")).toBeTruthy();
+  expect(screen.getByTestId("provider-login-r2")).toBeTruthy();
+  state.providers = [provider];
 });

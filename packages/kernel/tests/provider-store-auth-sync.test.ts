@@ -140,3 +140,41 @@ test("delete 不存在的 id → 不动 auth.json", async () => {
 	await store().delete("nonexistent");
 	expect(readAuth()["deepseek"]).toEqual({ type: "api_key", key: "sk-x" });
 });
+
+// ===== auth: "oauth" 分支（模型配置接入账号登录）=====
+
+test('save auth:"oauth" 不写 api_key 条目', async () => {
+	await store().save(makeProvider({ apiKey: "", auth: "oauth", slug: "radius" }));
+	const auth = readAuth();
+	expect(auth["radius"]).toBeUndefined();
+});
+
+test('save auth:"oauth" 删除同 slug 已有的 api_key 条目（切换即覆盖）', async () => {
+	writeFileSync(
+		join(dir, "auth.json"),
+		JSON.stringify({ radius: { type: "api_key", key: "pidk-old" } }),
+	);
+	await store().save(makeProvider({ apiKey: "", auth: "oauth", slug: "radius" }));
+	expect(readAuth()["radius"]).toBeUndefined();
+});
+
+test('save auth:"oauth" 不动同 slug 已有的 oauth 条目', async () => {
+	const oauth = { type: "oauth", access: "acc", refresh: "ref", expires: 9999999999999 };
+	writeFileSync(join(dir, "auth.json"), JSON.stringify({ radius: oauth }));
+	await store().save(makeProvider({ apiKey: "", auth: "oauth", slug: "radius" }));
+	expect(readAuth()["radius"]).toEqual(oauth);
+});
+
+test("save auth 缺省且 apiKey 为空串 → 不写空 key 条目（防止空 key 劫持鉴权）", async () => {
+	await store().save(makeProvider({ apiKey: "" }));
+	expect(readAuth()["deepseek"]).toBeUndefined();
+});
+
+test("delete 不删 oauth 条目（用户 pi CLI 的登录凭证）", async () => {
+	const oauth = { type: "oauth", access: "acc", refresh: "ref", expires: 9999999999999 };
+	const s = store();
+	await s.save(makeProvider({ apiKey: "sk-new-key" }));
+	writeFileSync(join(dir, "auth.json"), JSON.stringify({ deepseek: oauth }));
+	await s.delete("p1");
+	expect(readAuth()["deepseek"]).toEqual(oauth);
+});

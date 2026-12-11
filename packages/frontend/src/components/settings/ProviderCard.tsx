@@ -1,26 +1,61 @@
 import { useTranslation } from "../../i18n/useTranslation";
-import type { ModelProvider } from "@wa-pi/shared";
+import type { ModelProvider, ProviderAuthStatus } from "@wa-pi/shared";
 
 interface Props {
   provider: ModelProvider;
   onEdit: () => void;
   onTest: () => void;
   onDelete: () => void;
+  /** 内核下发的鉴权状态（缺省视为未配置）；oauth 供应商据此显示登录/登出 */
+  authStatus?: ProviderAuthStatus;
+  onLogin?: () => void;
+  onLogout?: () => void;
   testStatus?: { state: "idle" | "testing" | "ok" | "fail"; error?: string };
 }
 
-export function ProviderCard({ provider, onEdit, onTest, onDelete, testStatus }: Props) {
+/** 剩余天数（向上取整，最小 0） */
+function daysLeft(expiresAt: number | undefined): number | undefined {
+  if (typeof expiresAt !== "number") return undefined;
+  return Math.max(0, Math.ceil((expiresAt - Date.now()) / 86_400_000));
+}
+
+export function ProviderCard({
+  provider,
+  onEdit,
+  onTest,
+  onDelete,
+  authStatus,
+  onLogin,
+  onLogout,
+  testStatus,
+}: Props) {
   const { t } = useTranslation();
+  const isOauth = (provider.auth ?? "api-key") === "oauth";
+  const configured = authStatus?.configured ?? false;
+  const remaining = daysLeft(authStatus?.expiresAt);
+
   return (
     <div
       className="rounded-sm border border-hairline p-3 flex flex-col gap-2"
       data-testid={`provider-card-${provider.id}`}
     >
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex flex-col">
           <span className="text-sm font-bold text-primary">{provider.name}</span>
           <span className="text-xs text-tertiary">{provider.api}</span>
         </div>
+        <span
+          className="text-xs px-1.5 py-0.5 rounded-sm border border-hairline text-secondary"
+          data-testid={`provider-auth-badge-${provider.id}`}
+        >
+          {isOauth ? t("settings.provider.authOauth") : t("settings.provider.authApiKey")}
+          {isOauth
+            ? ` · ${configured ? t("settings.provider.authLoggedIn") : t("settings.provider.authNotLoggedIn")}`
+            : ""}
+          {isOauth && configured && remaining !== undefined
+            ? ` · ${t("settings.provider.authExpiresInDays", { days: remaining })}`
+            : ""}
+        </span>
       </div>
       <div className="flex flex-wrap gap-1">
         {provider.models.map(m => (
@@ -35,6 +70,21 @@ export function ProviderCard({ provider, onEdit, onTest, onDelete, testStatus }:
       {testStatus?.state === "ok" && <span className="text-xs" style={{ color: "var(--success)" }}>{t("settings.provider.ok")}</span>}
       {testStatus?.state === "fail" && <span className="text-xs" style={{ color: "var(--danger)" }}>✗ {testStatus.error}</span>}
       <div className="flex gap-2">
+        {isOauth && !configured && onLogin && (
+          <button
+            onClick={onLogin}
+            data-testid={`provider-login-${provider.id}`}
+            className="px-2 py-1 rounded-sm text-xs border border-hairline"
+            style={{ background: "var(--brand)", color: "var(--on-brand)", borderColor: "var(--brand)" }}
+          >{t("settings.provider.login")}</button>
+        )}
+        {isOauth && configured && onLogout && (
+          <button
+            onClick={onLogout}
+            data-testid={`provider-logout-${provider.id}`}
+            className="px-2 py-1 rounded-sm text-xs text-secondary border border-hairline hover:text-primary"
+          >{t("settings.provider.logout")}</button>
+        )}
         <button onClick={onEdit} className="px-2 py-1 rounded-sm text-xs text-secondary border border-hairline hover:text-primary">{t("settings.provider.edit")}</button>
         <button onClick={onTest} className="px-2 py-1 rounded-sm text-xs text-secondary border border-hairline hover:text-primary">{t("settings.provider.testConnection")}</button>
         <button

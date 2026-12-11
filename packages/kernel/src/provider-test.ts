@@ -92,6 +92,43 @@ export async function testProviderConnection(
 					detail: body.slice(0, 200),
 				},
 			};
+		} else if (input.api === "pi-messages") {
+			// pi-messages（Radius 等 Pi 网关）：POST {baseUrl}/messages，Bearer 鉴权。
+			// body 形状与 pi 的 api/pi-messages 一致；timestamp 是网关的必填字段（缺失返回 400）。
+			const modelId = input.models[0]?.id ?? "test";
+			const res = await fetch(`${base}/messages`, {
+				method: "POST",
+				headers: {
+					"content-type": "application/json",
+					accept: "text/event-stream",
+					authorization: `Bearer ${input.apiKey}`,
+				},
+				body: JSON.stringify({
+					model: modelId,
+					context: {
+						messages: [
+							{
+								role: "user",
+								content: [{ type: "text", text: "ping" }],
+								timestamp: Date.now(),
+							},
+						],
+					},
+					options: { maxTokens: 1 },
+				}),
+				signal: controller.signal,
+			});
+			if (res.ok) return { ok: true };
+			const body = await res.text().catch(() => "");
+			return {
+				ok: false,
+				error: `HTTP ${res.status} ${body.slice(0, 200)}`.trim(),
+				failure: {
+					code: "provider.httpStatus",
+					params: { status: res.status },
+					detail: body.slice(0, 200),
+				},
+			};
 		} else {
 			// anthropic-messages：发最小请求（路径与 Anthropic SDK 一致，用 /v1/messages）
 			const modelId = input.models[0]?.id ?? "test";

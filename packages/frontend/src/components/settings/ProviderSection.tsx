@@ -3,23 +3,44 @@ import { useProvidersStore } from "../../store/providers";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ProviderCard } from "./ProviderCard";
 import { ProviderFormModal } from "./ProviderFormModal";
+import { ProviderLoginModal } from "./ProviderLoginModal";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
-import type { ModelProvider } from "@wa-pi/shared";
+import { resolveProviderSlug, type ModelProvider } from "@wa-pi/shared";
+
+/**
+ * provider.id → slug。必须用与 kernel 相同的整表推导（含冲突后缀与哈希兜底）：
+ * 自造一套会把「同一预设加两次」的第二条算成同一个 slug，导致状态读错、
+ * 登出删掉另一个供应商的凭证。
+ */
+function buildSlugMap(providers: ModelProvider[]): Map<string, string> {
+  const used: string[] = [];
+  const map = new Map<string, string>();
+  for (const p of providers) {
+    const slug = resolveProviderSlug(p, used);
+    used.push(slug);
+    map.set(p.id, slug);
+  }
+  return map;
+}
 
 export function ProviderSection() {
-  const { providers, remove, test } = useProvidersStore();
+  const { providers, remove, test, authStatuses, loginStates, login, answer, cancel, logout } =
+    useProvidersStore();
   const { t } = useTranslation();
   const [editing, setEditing] = useState<ModelProvider | null>(null);
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<ModelProvider | null>(
     null,
   );
+  const [confirmLogout, setConfirmLogout] = useState<ModelProvider | null>(null);
+  const [loginSlug, setLoginSlug] = useState<string | null>(null);
   const [testStatuses, setTestStatuses] = useState<
     Record<
       string,
       { state: "idle" | "testing" | "ok" | "fail"; error?: string }
     >
   >({});
+  const slugById = buildSlugMap(providers);
 
   const handleTest = async (p: ModelProvider) => {
     setTestStatuses((prev) => ({ ...prev, [p.id]: { state: "testing" } }));
@@ -48,18 +69,27 @@ export function ProviderSection() {
       >
         {t("settings.provider.add")}
       </button>
-      {providers.map((p) => (
-        <ProviderCard
-          key={p.id}
-          provider={p}
-          onEdit={() => setEditing(p)}
-          onTest={() => {
-            void handleTest(p);
-          }}
-          onDelete={() => setConfirmDelete(p)}
-          testStatus={testStatuses[p.id]}
-        />
-      ))}
+      {providers.map((p) => {
+        const slug = slugById.get(p.id) ?? p.name;
+        return (
+          <ProviderCard
+            key={p.id}
+            provider={p}
+            authStatus={authStatuses[slug]}
+            onEdit={() => setEditing(p)}
+            onTest={() => {
+              void handleTest(p);
+            }}
+            onDelete={() => setConfirmDelete(p)}
+            onLogin={() => {
+              setLoginSlug(slug);
+              void login(slug);
+            }}
+            onLogout={() => setConfirmLogout(p)}
+            testStatus={testStatuses[p.id]}
+          />
+        );
+      })}
       {adding && <ProviderFormModal onClose={() => setAdding(false)} />}
       {editing && (
         <ProviderFormModal initial={editing} onClose={() => setEditing(null)} />
@@ -77,6 +107,36 @@ export function ProviderSection() {
             setConfirmDelete(null);
           }}
           onCancel={() => setConfirmDelete(null)}
+        />
+      )}
+      {confirmLogout && (
+        <ConfirmDialog
+          title={t("settings.provider.logout")}
+          message={t("settings.provider.logoutConfirm", { name: confirmLogout.name })}
+          danger
+          confirmText={t("settings.provider.logout")}
+          onConfirm={() => {
+            const slug = confirmLogout ? slugById.get(confirmLogout.id) : undefined;
+            if (slug) void logout(slug);
+            setConfirmLogout(null);
+          }}
+          onCancel={() => setConfirmLogout(null)}
+        />
+      )}
+      {loginSlug && (
+        <ProviderLoginModal
+          slug={loginSlug}
+          state={loginStates[loginSlug] ?? { pending: true }}
+          onAnswer={(promptId, value) => {
+            const loginId = loginStates[loginSlug]?.loginId;
+            if (loginId) void answer(loginSlug, loginId, promptId, value);
+          }}
+          onCancel={() => {
+            const loginId = loginStates[loginSlug]?.loginId;
+            if (loginId) void cancel(loginSlug, loginId);
+            setLoginSlug(null);
+          }}
+          onDone={() => setLoginSlug(null)}
         />
       )}
     </div>
