@@ -103,7 +103,8 @@ test("渲染表单字段", async () => {
   await renderWithFlush(<ProviderFormModal onClose={() => {}} />);
   expect(screen.getByText("供应商名称")).toBeTruthy();
   expect(screen.getByText("Base URL")).toBeTruthy();
-  expect(screen.getByText("API Key")).toBeTruthy();
+  // 「API Key」在接入方式单选与输入框标签各出现一次
+  expect(screen.getAllByText("API Key").length).toBeGreaterThan(0);
   expect(screen.getByText("API 格式")).toBeTruthy();
   expect(screen.getByText(/模型 ID/)).toBeTruthy();
 });
