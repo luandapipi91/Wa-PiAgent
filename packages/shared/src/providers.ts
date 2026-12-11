@@ -111,6 +111,8 @@ export interface ProviderTestEvent {
 export interface ProviderListResult {
  type: "provider:list";
  providers: ModelProvider[];
+ /** provider slug → 鉴权状态（实时从 auth.json 计算） */
+ authStatuses?: Record<string, ProviderAuthStatus>;
 }
 export interface ProviderTestResult {
  type: "provider:test";
@@ -122,6 +124,41 @@ export interface ProviderTestResult {
 export interface ProviderChangedEvent {
  type: "provider:changed";
  providers: ModelProvider[];
+ authStatuses?: Record<string, ProviderAuthStatus>;
+}
+
+// ===== 登录/登出命令（REST 经 callApi 转发）=====
+export interface ProviderLoginStartEvent {
+ type: "provider:login-start";
+ slug: string;
+}
+export interface ProviderLoginAnswerEvent {
+ type: "provider:login-answer";
+ slug: string;
+ loginId: string;
+ promptId: string;
+ value: string;
+}
+export interface ProviderCancelLoginEvent {
+ type: "provider:cancel-login";
+ slug: string;
+ loginId: string;
+}
+export interface ProviderLogoutEvent {
+ type: "provider:logout";
+ slug: string;
+}
+
+export interface ProviderLoginStartResult {
+ type: "provider:login-start";
+ slug: string;
+ loginId: string;
+}
+
+export interface ProviderLogoutResult {
+ type: "provider:logout";
+ slug: string;
+ authStatuses: Record<string, ProviderAuthStatus>;
 }
 
 // 前端 → kernel：获取 SDK 内置供应商列表（用于快捷选择下拉）

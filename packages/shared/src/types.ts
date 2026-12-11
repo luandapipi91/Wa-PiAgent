@@ -6,9 +6,16 @@ import type {
 	ProviderSaveEvent,
 	ProviderDeleteEvent,
 	ProviderTestEvent,
+	ProviderLoginStartEvent,
+	ProviderLoginAnswerEvent,
+	ProviderCancelLoginEvent,
+	ProviderLogoutEvent,
 	ProviderListResult,
 	ProviderTestResult,
 	ProviderChangedEvent,
+	ProviderLoginEvent,
+	ProviderLoginStartResult,
+	ProviderLogoutResult,
 	ModelPresetsRequest,
 	ModelPresetsResult,
 } from "./providers";
@@ -1322,6 +1329,10 @@ export type WSClientEvent =
 	| ProviderSaveEvent
 	| ProviderDeleteEvent
 	| ProviderTestEvent
+	| ProviderLoginStartEvent
+	| ProviderLoginAnswerEvent
+	| ProviderCancelLoginEvent
+	| ProviderLogoutEvent
 	| ModelPresetsRequest
 	| SkillListEvent
 	| SkillToggleEvent
@@ -2080,6 +2091,9 @@ export type WSServerEvent =
 	| ProviderListResult
 	| ProviderTestResult
 	| ProviderChangedEvent
+	| ProviderLoginEvent
+	| ProviderLoginStartResult
+	| ProviderLogoutResult
 	| ModelPresetsResult
 	| SkillListResult
 	| SkillChangedEvent
