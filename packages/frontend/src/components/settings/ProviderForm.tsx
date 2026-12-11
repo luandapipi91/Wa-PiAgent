@@ -9,6 +9,7 @@ import { api } from "../../api-client";
 import type {
   ModelProvider,
   ProviderApi,
+  ProviderAuthKind,
   ProviderModel,
   ModelPreset,
 } from "@wa-pi/shared";
@@ -41,6 +42,10 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
   const [apiKey, setApiKey] = useState(initial?.apiKey ?? "");
   const [providerApi, setProviderApi] = useState<ProviderApi>(
     initial?.api ?? "openai-completions",
+  );
+  // 接入方式：缺省 api-key（兼容存量）；oauth 时凭证在 auth.json，不填 key
+  const [authKind, setAuthKind] = useState<ProviderAuthKind>(
+    initial?.auth ?? "api-key",
   );
   const [modelIds, setModelIds] = useState<string[]>(
     initial?.models.map((m) => m.id) ?? [],
@@ -180,7 +185,7 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
   };
 
   const valid =
-    name.trim() && baseUrl.trim() && apiKey.trim() && modelIds.length > 0;
+    name.trim() && baseUrl.trim() && (authKind === "oauth" || apiKey.trim()) && modelIds.length > 0;
 
   const handleSave = () => {
     if (!valid) return;
@@ -188,8 +193,9 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
       id: initial?.id ?? crypto.randomUUID(),
       name: name.trim(),
       baseUrl: baseUrl.trim(),
-      apiKey: apiKey.trim(),
+      apiKey: authKind === "oauth" ? "" : apiKey.trim(),
       api: providerApi,
+      auth: authKind,
       models: modelIds.map((id) => modelConfigs[id]),
       // slug：预设来源 = 内置 provider id（对齐 extension 注册）；自定义时 undefined
       ...(slug ? { slug } : {}),
@@ -197,6 +203,9 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
     save(provider);
     onSaved();
   };
+
+  const authStatuses = useProvidersStore((s) => s.authStatuses);
+  const authStatus = slug ? authStatuses?.[slug] : undefined;
 
   const handleTest = async () => {
     setTestStatus({ state: "testing" });
@@ -319,15 +328,54 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-xs text-secondary">API Key</span>
-          <input
-            data-testid="field-apiKey"
-            type="password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            className="px-2 py-1.5 rounded-sm border border-hairline bg-surface text-sm text-primary outline-none"
-          />
+          <span className="text-xs text-secondary">{t("settings.provider.authKindLabel")}</span>
+          <div className="flex gap-4">
+            <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
+              <input
+                type="radio"
+                data-testid="field-authKind-apikey"
+                checked={authKind === "api-key"}
+                onChange={() => setAuthKind("api-key")}
+              />
+              {t("settings.provider.authApiKey")}
+            </label>
+            <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
+              <input
+                type="radio"
+                data-testid="field-authKind-oauth"
+                checked={authKind === "oauth"}
+                onChange={() => setAuthKind("oauth")}
+              />
+              {t("settings.provider.authOauth")}
+            </label>
+          </div>
         </label>
+        {authKind === "api-key" ? (
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-secondary">API Key</span>
+            <input
+              data-testid="field-apiKey"
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              className="px-2 py-1.5 rounded-sm border border-hairline bg-surface text-sm text-primary outline-none"
+            />
+          </label>
+        ) : (
+          <div
+            data-testid="provider-auth-block"
+            className="flex flex-col gap-1 rounded-sm border border-dashed border-hairline p-2"
+          >
+            <span className="text-xs text-secondary">
+              {authStatus?.configured
+                ? t("settings.provider.authLoggedIn")
+                : t("settings.provider.authNotLoggedIn")}
+            </span>
+            <span className="text-xs text-tertiary">
+              {t("settings.provider.authOauthHint")}
+            </span>
+          </div>
+        )}
         <div className="flex flex-col gap-1">
           <span className="text-xs text-secondary">
             {t("settings.provider.apiFormatLabel")}
@@ -348,6 +396,15 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
                 onChange={() => setProviderApi("anthropic-messages")}
               />
               Anthropic
+            </label>
+            <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
+              <input
+                type="radio"
+                data-testid="field-api-pi-messages"
+                checked={providerApi === "pi-messages"}
+                onChange={() => setProviderApi("pi-messages")}
+              />
+              {t("settings.provider.piMessages")}
             </label>
           </div>
         </div>
