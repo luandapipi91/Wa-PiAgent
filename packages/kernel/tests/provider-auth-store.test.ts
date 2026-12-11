@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { FileCredentialStore } from "../src/provider-auth-store";
@@ -149,4 +149,44 @@ describe("FileCredentialStore", () => {
 		const list = await store.list();
 		expect(list.map((c) => (c as any).providerId ?? (c as any).provider).sort()).toEqual(["p1", "p2"]);
 	});
+});
+
+// ===== 健壮性（审查遗留）：signal / realpath 锁 / rename 重试 / BOM =====
+
+test("modify 在 signal 已 abort 时不写盘", async () => {
+	const path = tmpAuth();
+	const store = new FileCredentialStore(path);
+	await store.modify("p1", async () => ({ type: "api_key", key: "k1" }));
+	const before = readFileSync(path, "utf8");
+	const ac = new AbortController();
+	ac.abort();
+	await expect(
+		store.modify("p1", async () => ({ type: "api_key", key: "k2" }), { signal: ac.signal }),
+	).rejects.toThrow();
+	expect(readFileSync(path, "utf8")).toBe(before);
+});
+
+test("auth.json 带 BOM 时仍能读（pi 用 stripBom）", async () => {
+	const path = tmpAuth();
+	writeFileSync(path, "\uFEFF" + JSON.stringify({ radius: { type: "api_key", key: "k" } }));
+	const store = new FileCredentialStore(path);
+	expect(await store.read("radius")).toMatchObject({ key: "k" });
+});
+
+test("auth.json 是符号链接时按真实路径上锁，且写回后软链仍在", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "wapi-auth-link-"));
+	const real = join(dir, "real-auth.json");
+	const link = join(dir, "auth.json");
+	writeFileSync(real, "{}");
+	try {
+		symlinkSync(real, link);
+	} catch {
+		// Windows 无权限建符号链接时跳过（CI 上通常可建）
+		return;
+	}
+	const store = new FileCredentialStore(link);
+	await store.modify("p1", async () => ({ type: "api_key", key: "k1" }));
+	// 软链仍在，且真实文件里是写入的内容
+	expect(lstatSync(link).isSymbolicLink()).toBe(true);
+	expect(JSON.parse(readFileSync(real, "utf8")).p1.key).toBe("k1");
 });

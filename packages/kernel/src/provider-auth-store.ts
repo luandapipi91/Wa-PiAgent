@@ -16,7 +16,9 @@ import {
 	existsSync,
 	mkdirSync,
 	readFileSync,
+	realpathSync,
 	renameSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -56,8 +58,11 @@ export class FileCredentialStore implements CredentialStoreLike {
 	async modify(
 		providerId: string,
 		fn: (current: CredentialLike | undefined) => Promise<CredentialLike | undefined>,
+		options?: { signal?: AbortSignal },
 	): Promise<CredentialLike | undefined> {
+		options?.signal?.throwIfAborted();
 		return this.withLock(async () => {
+			options?.signal?.throwIfAborted();
 			const data = this.readAll();
 			const current = data[providerId];
 			const next = await fn(current);
@@ -66,14 +71,18 @@ export class FileCredentialStore implements CredentialStoreLike {
 			// 当成删除会把整条 oauth 凭证（含 refresh token）静默抹掉。
 			// 删除语义只走 delete()。
 			if (next === undefined) return current;
+			// 取消落在写盘窗口时不落凭证（与 pi 的 FileAuthStorageBackend 一致）
+			options?.signal?.throwIfAborted();
 			data[providerId] = next;
 			this.writeAll(data);
 			return next;
 		});
 	}
 
-	async delete(providerId: string): Promise<void> {
+	async delete(providerId: string, options?: { signal?: AbortSignal }): Promise<void> {
+		options?.signal?.throwIfAborted();
 		await this.withLock(async () => {
+			options?.signal?.throwIfAborted();
 			const data = this.readAll();
 			if (!(providerId in data)) return;
 			delete data[providerId];
@@ -87,8 +96,7 @@ export class FileCredentialStore implements CredentialStoreLike {
 		if (!existsSync(this.authPath)) {
 			writeFileSync(this.authPath, "{}", { encoding: "utf8", mode: 0o600 });
 		}
-		const release = await lockfile.lock(this.authPath, {
-			realpath: false,
+		const release = await lockfile.lock(this.resolvedTarget(), {
 			stale: LOCK_STALE_MS,
 			retries: LOCK_RETRIES,
 		});
@@ -114,6 +122,8 @@ export class FileCredentialStore implements CredentialStoreLike {
 			throw e;
 		}
 		if (!raw.trim()) return {};
+		// pi 用 stripBom；带 BOM 时 JSON.parse 会抛，界面会把所有供应商当成未登录
+		raw = raw.replace(/^\uFEFF/, "");
 		try {
 			const parsed = JSON.parse(raw);
 			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -129,13 +139,55 @@ export class FileCredentialStore implements CredentialStoreLike {
 
 	/** 原子写：同目录临时文件 → rename 覆盖。避免半写文件被并发读到 */
 	private writeAll(data: Record<string, CredentialLike>): void {
-		const tmp = `${this.authPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+		const target = this.resolvedTarget();
+		const tmp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
 		writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });
 		try {
 			chmodSync(tmp, 0o600);
 		} catch {
 			/* Windows 上 chmod 可能不生效，不影响正确性 */
 		}
-		renameSync(tmp, this.authPath);
+		this.renameWithRetry(tmp, target);
+	}
+
+	/** 解析软链后的真实路径（文件不存在时用原路径） */
+	private resolvedTarget(): string {
+		try {
+			return realpathSync(this.authPath);
+		} catch {
+			return this.authPath;
+		}
+	}
+
+	/**
+	 * rename 原子替换。Windows 上杀软/索引器会短暂占用目标文件（EPERM/EBUSY），
+	 * pi 自己也是重试 5 次；最后失败时清掉 tmp 再抛，不残留垃圾文件。
+	 */
+	private renameWithRetry(from: string, to: string): void {
+		let lastErr: unknown;
+		for (let attempt = 0; attempt < 5; attempt++) {
+			try {
+				renameSync(from, to);
+				return;
+			} catch (e) {
+				const code = (e as NodeJS.ErrnoException)?.code;
+				if (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") {
+					try {
+						unlinkSync(from);
+					} catch {
+						/* 已不在 */
+					}
+					throw e;
+				}
+				lastErr = e;
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+			}
+		}
+		try {
+			unlinkSync(from);
+		} catch {
+			/* 已不在 */
+		}
+		throw lastErr;
 	}
 }
