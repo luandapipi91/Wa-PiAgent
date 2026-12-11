@@ -1,21 +1,30 @@
 import { test, expect, mock, beforeEach, afterEach } from "bun:test";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { useState } from "react";
-import { Sidebar, type SidebarTab } from "../src/components/Sidebar";
+import { Sidebar, type SidebarTab, type SessionScope } from "../src/components/Sidebar";
 import { useProjectsStore } from "../src/store/projects";
 import { useChannelsStore } from "../src/store/channels";
 
 const noop = () => {};
 
 /**
- * 有状态包装器：Sidebar 的 tab 现为受控组件（App.tsx 管理），
- * 测试中用 useState 模拟 App 级行为，点击页签可真实切换。
+ * 有状态包装器：Sidebar 的 tab 与 sessionScope 均为受控组件（App.tsx 管理），
+ * 测试中用 useState 模拟 App 级行为，点击页签/维度可真实切换。
  */
 function StatefulSidebar(
-	props: Omit<Parameters<typeof Sidebar>[0], "tab" | "onTabChange">,
+	props: Omit<Parameters<typeof Sidebar>[0], "tab" | "onTabChange" | "sessionScope" | "onSessionScopeChange">,
 ) {
 	const [tab, setTab] = useState<SidebarTab>("tasks");
-	return <Sidebar {...props} tab={tab} onTabChange={setTab} />;
+	const [sessionScope, setSessionScope] = useState<SessionScope>("project");
+	return (
+		<Sidebar
+			{...props}
+			tab={tab}
+			onTabChange={setTab}
+			sessionScope={sessionScope}
+			onSessionScopeChange={setSessionScope}
+		/>
+	);
 }
 
 const renderSidebar = (

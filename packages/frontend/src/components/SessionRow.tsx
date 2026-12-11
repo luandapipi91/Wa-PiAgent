@@ -56,6 +56,8 @@ export const SessionRow = memo(function SessionRow({ session, selected, onSelect
         fontWeight: selected ? 600 : 400,
       }}
       data-testid={`session-${session.id}`}
+      // 侧栏定位钩点：打开会话时 ProjectList 按 data-session-id 查找目标行并 scrollIntoView
+      data-session-id={session.id}
     >
       {/* 固定图标槽：emoji（基线排版）与彩色 svg（行内块）同槽居中，保证各行竖向对齐 */}
       <span className="w-5 h-5 flex-none flex items-center justify-center">

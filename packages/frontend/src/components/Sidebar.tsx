@@ -17,6 +17,9 @@ import { useTranslation } from "../i18n/useTranslation";
 /** 侧边栏分段标签 */
 export type SidebarTab = "tasks" | "im" | "automation";
 
+/** 任务视图内会话查看维度 */
+export type SessionScope = "project" | "recent";
+
 interface Props {
 	onNewSession: () => void;
 	onMore: () => void;
@@ -28,6 +31,9 @@ interface Props {
 	/** 当前激活的分段标签（受控，由 App.tsx 管理以驱动主内容区路由） */
 	tab: SidebarTab;
 	onTabChange: (tab: SidebarTab) => void;
+	/** 任务视图内次级维度：项目 | 最近（受控，由 App.tsx 管理，打开会话时需强制切回「项目」） */
+	sessionScope: SessionScope;
+	onSessionScopeChange: (scope: SessionScope) => void;
 }
 
 export function Sidebar(props: Props) {
@@ -35,10 +41,8 @@ export function Sidebar(props: Props) {
 	const { t } = useTranslation();
 	// tab 由 App.tsx 控制（主内容区需据此切换自动化视图）
 	const { tab, onTabChange: setTab } = props;
-	// 任务视图内次级维度：项目（按项目分组，默认）| 最近（时间线）
-	const [sessionScope, setSessionScope] = useState<"project" | "recent">(
-		"project",
-	);
+	// 任务视图内次级维度（项目 | 最近）同样受控：打开会话时 App 需强制切回「项目」定位会话行
+	const { sessionScope, onSessionScopeChange: setSessionScope } = props;
 	const [showTrash, setShowTrash] = useState(false);
 	const trashCount = useTrashStore((s) => s.badgeCount);
 	const refreshBadge = useTrashStore((s) => s.refreshBadge);

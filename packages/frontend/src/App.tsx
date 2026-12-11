@@ -6,7 +6,7 @@ import {
 } from "@wa-pi/shared";
 import i18n from "i18next";
 import { useTranslation } from "./i18n/useTranslation";
-import { Sidebar, type SidebarTab } from "./components/Sidebar";
+import { Sidebar, type SidebarTab, type SessionScope } from "./components/Sidebar";
 import { TitleBar, shouldRenderTitleBar } from "./components/layout/TitleBar";
 import { SidebarResizer } from "./components/SidebarResizer";
 import { useSidebarStore } from "./store/sidebar";
@@ -29,6 +29,8 @@ import { useProjectsStore } from "./store/projects";
 import { useExplorerStore } from "./store/explorer";
 import { useNewSessionExplorerStore } from "./store/new-session-explorer";
 import { useExplorerRevealStore } from "./store/explorer-reveal";
+import { useSidebarRevealStore } from "./store/sidebar-reveal";
+import { useProjectUiStore } from "./store/project-ui";
 import { openFileOrPreview } from "./open-file-preview";
 import { useSessionStore } from "./store/session";
 import { useAgentsStore } from "./store/agents";
@@ -108,6 +110,9 @@ export function App() {
 	const [view, setView] = useState<View>("empty");
 	// 侧边栏分段标签：tasks | im | automation。提升到 App 级以驱动主内容区路由。
 	const [sidebarTab, setSidebarTab] = useState<SidebarTab>("tasks");
+	// 任务视图内次级维度：项目 | 最近。提升到 App 级（与 sidebarTab 同因）：
+	// 打开会话时需强制切回「项目」并定位会话行。
+	const [sessionScope, setSessionScope] = useState<SessionScope>("project");
 	const [configAgent, setConfigAgent] = useState<AgentName | null>(null);
 	const [galleryOpen, setGalleryOpen] = useState(false);
 	// 命令面板：mode=all 搜全部，mode=files 只搜当前页面文件树的根目录
@@ -558,18 +563,42 @@ export function App() {
 		setView("new-session");
 	};
 
-	// 打开会话（侧栏点会话 / 命令面板选中会话共用）：切到会话视图并恢复该会话的预览
-	const openSession = (id: string, entryId?: string) => {
+	// 把侧栏同步定位到该会话所在项目行：切回任务页签 + 项目视图，展开目标项目，
+	// 并派发定位请求（ProjectList 订阅后负责滚动到会话行）。会话不在本地列表时不动作，
+	// 由 openSession 的兜底路径在 load 完成后重试。
+	const revealSessionInSidebar = (sessionId: string) => {
+		const session = useProjectsStore
+			.getState()
+			.sessions.find((x) => x.id === sessionId);
+		if (!session) return;
+		setSidebarTab("tasks");
+		setSessionScope("project");
+		if (session.projectId) {
+			useProjectUiStore.getState().setExpanded(session.projectId, true);
+		}
+		useSidebarRevealStore.getState().revealSession(sessionId);
+	};
+
+	// 打开会话（侧栏点会话 / 命令面板选中会话共用）：切到会话视图并恢复该会话的预览。
+	// revealInSidebar：命令面板打开时把侧栏同步定位到该会话（切回任务/项目视图、展开
+	// 目标项目、滚动到会话行）。侧栏（含「最近」/IM 列表）自己点会话时行本来就可见，
+	// 不做定位——否则会把「最近」视图强行切走，还会留下滞留的滚动请求。
+	const openSession = (id: string, entryId?: string, revealInSidebar = false) => {
 		// 面板正文命中：先登记跳转目标，MessageList 在消息就绪后定位并高亮
 		if (entryId) useSessionStore.getState().requestJump(id, entryId);
 		useBrowserStore.getState().activateSession(id);
 		const st = useProjectsStore.getState();
 		if (st.sessions.some((x) => x.id === id)) {
 			st.selectSession(id);
+			if (revealInSidebar) revealSessionInSidebar(id);
 		} else {
 			// 兜底：会话不在本地列表（如 kernel 侧建的 IM 接入会话尚未同步）时先重拉再选中，
-			// 否则 SessionView 找不到 session 渲染空白
-			void st.load().then(() => useProjectsStore.getState().selectSession(id));
+			// 否则 SessionView 找不到 session 渲染空白；定位放在 load 完成、select 之后，
+			// 此时会话已在列表，侧栏才能找到目标行展开/滚动
+			void st.load().then(() => {
+				useProjectsStore.getState().selectSession(id);
+				if (revealInSidebar) revealSessionInSidebar(id);
+			});
 		}
 		setView("session");
 	};
@@ -603,7 +632,8 @@ export function App() {
 				const entryId = (e as CustomEvent).detail?.entryId as
 					| string
 					| undefined;
-				if (sessionId) openSession(sessionId, entryId);
+				// 第三个参数 true：面板打开会话时把侧栏同步定位到该会话
+				if (sessionId) openSession(sessionId, entryId, true);
 			},
 			// 面板选中文件：与文件树双击同一入口（openFileOrPreview）；
 			// 目录不当文件打开（预览窗会报「二进制文件不支持预览」），只让文件树定位；
@@ -778,6 +808,8 @@ export function App() {
 					currentView={view}
 					tab={sidebarTab}
 					onTabChange={setSidebarTab}
+					sessionScope={sessionScope}
+					onSessionScopeChange={setSessionScope}
 				/>
 				<SidebarResizer
 					side="left"

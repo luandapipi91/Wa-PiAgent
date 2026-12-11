@@ -1,4 +1,6 @@
 ## 2026-12-11
+- fix(frontend): 长首条消息会话在底部向上滚动时突然翻到顶部/被反复拽回底部——虚拟列表对未测量行按前一个已测量行估算行高，首条长消息让其后所有行都按它的高度估算，滚动条虚高几十倍（实测 125 万 px vs 3 万 px），上滚时行逐个被真实高度替换导致列表高度骤减、视口被连锁钳回底部；改为 defaultItemHeight 统一默认行高（跳过首项探针估算），滚动条回到真实量级；同时修掉两处粘性误判：无输入标记的几 px scrollTop 回正（测量收敛）不再当用户上翻、发送后 1.5s 内流式占位切换造成的内容变短不再当「折叠伪造贴底」（此前会关闭贴底跟随、浮钮不消失）；新增 E2E 2 例（滚轮连滚不跳顶、触控板甩动不被拽回，真实浏览器通过），send-scroll 5 例回归全过
+- fix(frontend): ⌘K 等入口打开会话后侧栏自动定位——强制切回「任务→项目」视图、展开目标项目并滚动到会话行高亮（侧栏自己点会话不触发，避免「最近」视图被强行切走）；侧栏 sessionScope 提升为受控；新增 sidebar-reveal store（仿 explorer-reveal，两段式 scrollIntoView 覆盖 250ms 展开动画）；组件测试 9 例 + E2E 1 例（真实浏览器断言切回/展开/选中）
 - chore(release): 0.12.10 发版（只改尾号；win exe + mac 双架构四包）——合并 fix/trash-days-inline-input，随包收入设置归档区天数输入框嵌进句子（fadf3bbd）；发布说明按实际改动写（改进 1）
 - chore(release): 0.12.9 发版（只改尾号；win exe 196747024、mac x64 dmg 220689485/zip 221572959、arm64 dmg 212214977/zip 212795717——bytecode 使产物增大 ~4%）——随包收入 kernel 单二进制 bytecode 编译提速（dbfe1c1b）与前端三项细节修复（d1568a4b、c99224d5）；发布说明按实际改动写（改进 1 / 修复 3）
 - perf(kernel): kernel 单二进制编译加 --bytecode（显式 --format esm）——热启动 1.45s→0.95s（-35%）、启动后 RSS 134MB→108MB（-20%），产物 116MB→141MB（+21%）、构建 +7s；bytecode 默认 CJS 会让产物运行时报 import.meta 错误，必须 format=esm；交叉编译（darwin-arm64/win/linux）与 --asset 资产均验证通过，mac 打包链（x64 zip/dmg）与打包内 kernel 启动冒烟通过

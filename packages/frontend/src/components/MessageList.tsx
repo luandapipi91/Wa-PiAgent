@@ -188,6 +188,35 @@ export function findRowIndex(rows: VirtuosoRow[], entryId: string): number {
 	);
 }
 
+/**
+ * 未测量行的默认高度（px），经 Virtuoso 的 defaultItemHeight 传入。
+ *
+ * 背景：Virtuoso 对「没渲染测量过的行」默认按前一个已测量行的高度估算。首条消息一旦很长
+ * （粘贴的需求文档、大段上下文），其后所有未测量的行都被按它的高度估算，滚动条被撑到
+ * 真实高度的几十倍（实测 125 万 px vs 3 万 px）。停在底部向上滚动时，这些行逐个被真实
+ * 高度替换 → 列表高度骤减 → 视口被钳回底部 → 补偿后可视范围又触碰下一个被高估的行 →
+ * 连锁塌缩：视口冲到最顶部，或被「被动离底 → 拉回底部」反复拽回。
+ *
+ * defaultItemHeight 让所有未测量行统一按该值估算（同时跳过「首个渲染行当探针」的估算），
+ * 不再继承离群长行；行真正渲染后由库重新测量为真实高度。取值略高于实测短消息行高
+ * （77~107px）：行高修正让内容总高略微变短时，Virtuoso 的补偿方向与用户上翻同向，
+ * 视口不会往回跳；低于真实行高则补偿反向，上翻时视口被拽回。
+ */
+export const DEFAULT_ROW_HEIGHT = 120;
+
+/**
+ * 无滚动输入标记时的最小判定幅度（px）：scrollTop 回退小于该值不当用户上翻，
+ * 内容/滚动位置的微小变化小于该值不当「折叠伪造贴底」。
+ * 虚拟列表行高测量收敛会产生几 px 的 scrollTop 回正（实测 2px，maxScrollTop 不变），
+ * 误判会关闭贴底跟随（浮钮出现且不再消失）。真实上翻/折叠幅度远大于该值。
+ */
+export const NO_INPUT_SCROLL_MIN_DELTA = 12;
+
+/**
+ * 发送后的贴底意图窗口（ms）：窗口内内容高度短暂变短（流式占位切换）不算折叠。
+ */
+export const SEND_INTENT_WINDOW_MS = 1500;
+
 export function MessageList({ sessionId, readOnly = false }: Props) {
 	const { t } = useTranslation();
 	const messages = useSessionStore(
@@ -499,6 +528,9 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	// 用于区分「用户主动滚动」与「内容高度被动变化」（折叠/展开/流式定稿/图片加载）——
 	// 后者不应置 stickBottom=false（贴底时折叠/展开反复出现浮钮的根因）。
 	const lastUserScrollInputRef = useRef(0);
+	// 最近一次「用户发送」时刻。发送是明确的回底意图：紧随其后的流式占位切换会让内容
+	// 高度短暂变短并 clamp 到底部，不能按「折叠伪造贴底」处理（否则贴底跟随被关闭）。
+	const lastSendAtRef = useRef(0);
 	const markUserScrollInput = useCallback(() => {
 		lastUserScrollInputRef.current = Date.now();
 		fakeAtBottomRef.current = false;
@@ -708,6 +740,7 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 			lastUserTs !== prevUserTsRef.current
 		) {
 			prevUserTsRef.current = lastUserTs;
+			lastSendAtRef.current = Date.now();
 			setStickBottom(true);
 		}
 	}, [lastUserTs, sessionId]);
@@ -882,6 +915,10 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	// 无 clamp 理由时 scrollTop 减小只能是用户滚动（含触摸惯性——惯性阶段无输入事件）。
 	// -1 = 未测量：attachScroller 后首个 scroll 事件只记录基线（内容可能尚未就绪）。
 	const lastMaxScrollTopRef = useRef(-1);
+	// 最近一次 scroll 时的内容总高。maxScrollTop 减小可能来自两种变化：内容变短
+	// （折叠，scrollHeight 减小）或视口变高（输入框展开，clientHeight 增大）。
+	// 「折叠伪造贴底」判定只应对前者成立，用该 ref 区分（见 handleScrollerScroll）。
+	const lastScrollHeightRef = useRef(-1);
 	// 最近一次 scroll 事件是否判定为「用户上翻」（同步标记，供 handleAtBottomChange
 	// 在 Virtuoso 先于本组件执行 scroll 监听时区分「用户滚动离底」与「内容被动离底」）。
 	const userScrolledAwayRef = useRef(false);
@@ -917,9 +954,12 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 		const el = scrollerElRef.current;
 		if (!el) return;
 		const st = el.scrollTop;
-		const maxScrollTop = el.scrollHeight - el.clientHeight;
+		const sh = el.scrollHeight;
+		const maxScrollTop = sh - el.clientHeight;
 		const prevMax = lastMaxScrollTopRef.current;
+		const prevSh = lastScrollHeightRef.current;
 		lastMaxScrollTopRef.current = maxScrollTop;
+		lastScrollHeightRef.current = sh;
 		if (prevMax < 0) {
 			// 首帧只记录基线（attachScroller 时内容可能尚未就绪/测试 mock 初始 0）
 			lastScrollTopRef.current = st;
@@ -935,6 +975,15 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 		if (
 			st < lastScrollTopRef.current &&
 			maxScrollTop < prevMax &&
+			// 幅度阈值：真实折叠是几十~几百 px 的骤减；几 px 的高度微调（贴底后测量收
+			// 敛/流式占位切换）也会满足下面的「clamp 前不在底部 + clamp 后贴底」形态，
+			// 不加阈值会被误判成折叠，fakeAtBottom 粘性标记会让贴底跟随再也不恢复。
+			prevMax - maxScrollTop >= NO_INPUT_SCROLL_MIN_DELTA &&
+			lastScrollTopRef.current - st >= NO_INPUT_SCROLL_MIN_DELTA &&
+			// 必须是真的内容变短（折叠），不是输入框变高把 maxScrollTop 压小
+			prevSh - sh >= NO_INPUT_SCROLL_MIN_DELTA &&
+			// 发送后 1.5s 内：内容短暂变短是流式占位切换，用户意图仍是跟随最新
+			Date.now() - lastSendAtRef.current > SEND_INTENT_WINDOW_MS &&
 			lastScrollTopRef.current < prevMax - 40 &&
 			maxScrollTop - st < 40
 		) {
@@ -947,8 +996,13 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 		// 用户滚动（wheel/触摸惯性/键盘/滚动条）——触摸惯性阶段无输入事件，靠此识别。
 		// 内容折叠导致被动 clamp：scrollTop 减小且 maxScrollTop 同步减小 → 不是上翻。
 		// 向下/贴底（scrollTop 增大或不变）= 程序化贴底或用户在底部 → 保持跟随。
+		// 最小位移阈值：无输入标记时，几 px 的 scrollTop 回退是虚拟列表测量收敛的微调
+		// （实测进入会话贴底后还有 2px 回正，maxScrollTop 不变），不是用户上翻；有输入
+		// 标记时只要回退就按用户意图处理（缓慢拖滚动条 1px 也算）。
 		else if (
-			st < lastScrollTopRef.current &&
+			st <
+				lastScrollTopRef.current -
+					(isUserScrollInput() ? 1 : NO_INPUT_SCROLL_MIN_DELTA) &&
 			(isUserScrollInput() || maxScrollTop >= prevMax)
 		) {
 			setStickBottom(false);
@@ -992,6 +1046,7 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 				el.addEventListener("pointerup", handlePointerUp, { passive: true });
 				lastScrollTopRef.current = el.scrollTop;
 				lastMaxScrollTopRef.current = -1; // 首个 scroll 事件只记录基线
+				lastScrollHeightRef.current = -1;
 			} else {
 				// window 滚动模式下 Virtuoso 传 null（当前布局 absolute inset-0 不会触发），
 				// 上翻检测在该模式静默不生效；若未来改页面级滚动需同步处理。
@@ -1094,9 +1149,12 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 				data-testid="message-list"
 				className="absolute inset-0 pt-4 pb-4 overflow-x-hidden"
 				// 会话切换首屏契约：Virtuoso 在历史就绪后才挂载（loading 期间不渲染列表），
-				// 挂载即带全量 data + initialTopMostItemIndex 末行（官方聊天场景用法：
-				// 挂载首帧直接从末行渲染，不存在「顶部首屏→滚动跳底」过程）。
+				// 挂载即带全量 data → 配合下方的 useLayoutEffect 同步贴底，消除两段式闪烁。
 				data={listRows}
+				// 预置行高：未测量行按默认高度估算，不再继承离群长行的高度
+				// （滚动条虚高 → 上滚连锁塌缩 → 跳顶/被拽回底部）。
+				// 官方 API：跳过「首项探针估算」，所有未测量行用该值。
+				defaultItemHeight={DEFAULT_ROW_HEIGHT}
 				rangeChanged={() => setListRendered(true)}
 				computeItemKey={(_i, vr) => vr.key}
 				increaseViewportBy={400}
