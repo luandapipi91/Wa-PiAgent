@@ -1531,7 +1531,7 @@ const zh = {
 			"会话属于其他项目，不能跨项目发送消息；请切换到会话所属项目后再试",
 		"session.promptStale": "该提问已失效（可能已取消或会话已切换），请重新发起",
 		"session.agentStartFailed": "agent 启动失败",
-		"session.steerFailed": "引导失败",
+		"session.steerFailed": "引导失败（{{reason}}）",
 		"session.executeFailed": "立即执行失败",
 		"session.delegationsInvalid": "委派参数无效",
 		"session.noValidLines": "会话文件没有有效内容，无法读取历史",

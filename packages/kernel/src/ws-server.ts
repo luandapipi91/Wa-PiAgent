@@ -160,6 +160,19 @@ function replyError(
 		});
 }
 
+/**
+ * 引导失败的人话原因：pi 的「已 processing」给出可操作提示，其他错误保留截断原文。
+ * 字典通过 {{reason}} 插值，避免界面只剩「引导失败」四个字（无法区分等一等 vs 改配置）。
+ */
+function describeSteerFailure(raw: string): string {
+	const text = raw.trim();
+	if (/already processing/i.test(text)) {
+		return "智能体仍在处理上一条消息，请稍后重试";
+	}
+	if (!text) return "未知原因";
+	return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
 /** 展开路径开头的 ~ 为 HOME 目录（Node.js 不自动展开 shell ~ 约定） */
 function expandTilde(p: string): string {
 	if (p.startsWith("~")) {
@@ -2210,11 +2223,23 @@ export class WSServer {
 						attachments: event.attachments,
 					});
 				} catch (err) {
+					// 先落内核日志：此前该路径只 broadcast、不打日志，desktop.log 搜「引导失败」零命中，
+					// 排障只能从前端 console 的一条 detail 反推（2026-12-11 现场）。
+					console.error(
+						`[ws-server] steer:message 失败 sessionId=${event.sessionId}:`,
+						err,
+					);
+					const detail = err instanceof Error ? err.message : String(err);
 					this.broadcast({
 						type: "error",
 						message: "引导失败",
 						code: "session.steerFailed",
-						detail: (err as Error).message,
+						// 人话原因（字典插值进主文案）：用户能分清「等一等再发」还是「该改配置」
+						params: { reason: describeSteerFailure(detail) },
+						detail,
+						// 带归属：前端精确路由到出错会话，不再回落到 currentSession 并显示成 "dev"
+						sessionId: event.sessionId,
+						agentName: this.opts.agentManager.getSessionMeta(event.sessionId)?.agentName,
 					});
 					break;
 				}

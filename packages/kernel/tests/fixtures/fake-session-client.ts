@@ -19,6 +19,8 @@ export class FakeSessionClient {
 	promptAttempts = 0;
 	/** prompt 时传入的 images 数组（opts.images），与 prompted 同步记录 */
 	promptImages: any[][] = [];
+	/** prompt 时传入的 streamingBehavior（与 prompted 同步记录；未传为 undefined） */
+	promptStreamingBehaviors: Array<"steer" | "followUp" | undefined> = [];
 	steered: string[] = [];
 	/** steer 时传入的 images 数组，与 steered 同步记录 */
 	steerImages: any[][] = [];
@@ -116,6 +118,7 @@ export class FakeSessionClient {
 		}
 		this.prompted.push(text);
 		this.promptImages.push(opts?.images ?? []);
+		this.promptStreamingBehaviors.push(opts?.streamingBehavior);
 		for (const e of this.onPromptEvents) this.emit(e);
 		this.onPromptEvents = [];
 		if (this.autoSettle) {

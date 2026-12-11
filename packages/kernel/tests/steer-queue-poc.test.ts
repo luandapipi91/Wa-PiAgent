@@ -231,6 +231,67 @@ test("steerMessage — idle 时不入队，直接以 prompt 生效", async () =>
   expect(fake.prompted).toEqual(["引导一下"]);
 });
 
+// === 2026-12-11 修复: 引导失败（pi 报 already processing）===
+//
+// 现场（desktop.log 2026-12-11T09:38Z）：内核 busy=false（上一轮失败复位/50ms 兑底误复位）
+// 但 pi 仍在处理时，引导走空闲直发用普通 prompt 通道 → pi 拒绝
+// "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp')..."
+// → 前端弹「引导失败」。契约：引导投递的 prompt 必须带 streamingBehavior=steer
+//（pi 忙则按 steer 排队、闲则直接执行），从根上消除 already processing。
+test("修复: 空闲引导的 prompt 带 streamingBehavior=steer（pi 忙时排队而非拒绝）", async () => {
+  const { session, am, fake } = await setup();
+
+  await am.steerMessage(session.id, "引导一下");
+
+  expect(fake.prompted).toEqual(["引导一下"]);
+  expect(fake.promptStreamingBehaviors).toEqual(["steer"]);
+});
+
+// 防回归：streamingBehavior 只属于引导类投递，普通发送保持原语义（不带参数）
+test("普通发送的 prompt 不带 streamingBehavior（空闲直发语义不变）", async () => {
+  const { session, am, fake } = await setup();
+
+  await am.prompt(session.id, "普通消息", { model: MODEL });
+
+  expect(fake.promptStreamingBehaviors).toEqual([undefined]);
+});
+
+// 配套契约：引导直发带上 streamingBehavior 后，pi 忙时是「排队」而不是启动新一轮；
+// 50ms「扩展命令兜底」不得把它误判成「被扩展命令拦截」而伪造 agent_end——
+// 否则界面显示已完成、实际 pi 还在跑（排队的引导稍后才被消费）。
+test("修复: 引导直发不伪造 agent_end（排队等下轮，busy 保持）", async () => {
+  const events: CapturedEvent[] = [];
+  const { session, am, fake } = await setup(events);
+  fake.autoSettle = false; // pi 未回 agent_start：模拟仍在处理上一轮
+
+  await am.steerMessage(session.id, "引导一下");
+  // 等过 50ms 兜底窗口（含调度余量）
+  await new Promise((r) => setTimeout(r, 150));
+
+  expect(events.filter((e) => e.e.type === "agent_end")).toEqual([]);
+  expect(am.isSessionBusy(session.id)).toBe(true);
+});
+
+// 收紧兜底条件后，扩展命令仍保留原有兑底：命中命令且无 agent 事件 → 合成 agent_end
+// （否则前端 optimisticSend 的 thinking 占位永远转圈）
+test("斜杠扩展命令直发仍合成 agent_end（兑底未被误删）", async () => {
+  const events: CapturedEvent[] = [];
+  const { session, am, fake } = await setup(events);
+  fake.autoSettle = false;
+  fake.commandsToReturn = [{ name: "goal-resume", source: "extension" }];
+
+  await am.prompt(session.id, "进行中", { model: MODEL }); // busy
+  await am.steerMessage(session.id, "/goal-resume");
+  await new Promise((r) => setTimeout(r, 150));
+
+  expect(
+    events.some(
+      (e) =>
+        e.e.type === "agent_end" && (e.e as { synthetic?: boolean }).synthetic === true,
+    ),
+  ).toBe(true);
+});
+
 test("abort 清空排队列表后 agent_settled 不再 drain", async () => {
   const events: CapturedEvent[] = [];
   const { session, am, fake } = await setup(events);

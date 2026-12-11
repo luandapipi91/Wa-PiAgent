@@ -1592,7 +1592,7 @@ const en = {
 		"session.promptStale":
 			"This prompt is no longer valid (it may have been canceled or the session has switched). Please send it again",
 		"session.agentStartFailed": "Failed to start agent",
-		"session.steerFailed": "Failed to steer the session",
+		"session.steerFailed": "Failed to steer the session ({{reason}})",
 		"session.executeFailed": "Failed to run immediately",
 		"session.delegationsInvalid": "Invalid delegation request",
 		"session.noValidLines":

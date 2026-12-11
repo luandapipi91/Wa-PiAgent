@@ -2316,6 +2316,9 @@ export class AgentManager {
 		/** @ 智能体直达委派批次（任务 4 只透传登记，不做任何执行；任务 5 接入）：
 		 *  随本轮 prompt 到位后由 delegate 通道执行。无委派时为 undefined。 */
 		host?: { delegationId: string; delegations: DelegationSpec[] },
+		/** 排队语义：pi 忙时按该模式排队（不传则 pi 直接拒 "already processing"）。
+		 *  引导类投递传 "steer"：即使内核 busy 判定与 pi 实际状态错位，消息也能排队落实。 */
+		streamingBehavior?: "steer" | "followUp",
 	): Promise<void> {
 		// pi RPC 模式不解析内置斜杠命令（仅交互模式解析，见 pi.dev/docs/latest/rpc：
 		// builtin TUI 命令不会通过 prompt 执行），文本若按普通 prompt 发出会被当作
@@ -2353,10 +2356,10 @@ export class AgentManager {
 				handle.pendingHostDelegations.push(run.message);
 				hostAborted = run.userAborted;
 			}
-			await handle.client.prompt(
-				text,
-				images && images.length > 0 ? { images } : undefined,
-			);
+			await handle.client.prompt(text, {
+				...(images && images.length > 0 ? { images } : {}),
+				...(streamingBehavior ? { streamingBehavior } : {}),
+			});
 			// @ 委派批次执行期间用户点了停止（hostAborted）：主消息仍发出（落盘 +
 			// pi 扩展 before_agent_start 投递结果，任务 6 机制），但主回合立即中止——
 			// 用户已喊停，LLM 不继续跑。不用 handle.userAborted 判定：abort() 的结算清位
@@ -2405,21 +2408,25 @@ export class AgentManager {
 		}
 		// 用户发送消息（含排队 drain / steer 空闲直发）视为活跃，刷新空闲回收计时
 		handle.lastActiveAt = Date.now();
-		// 扩展命令（如 /goal）拦截 prompt 后 agent_start 不会触发，
-		// 乐观设置的 busy=true 必须复位，否则前端永远显示"思考中"。
-		// 正常 prompt 场景 agent_start 在 ms 级内触发并设置 thinkingSince，
-		// 此处的延迟检查只在 thinkingSince 仍为 null 时复位 busy。
-		setTimeout(() => {
-			if (handle.busy && handle.thinkingSince === null) {
-				handle.busy = false;
-				// 扩展命令不产生任何 agent 事件：前端 optimisticSend 的 thinking/loading
-				// 占位等不到终态事件，会一直转圈。合成 agent_end 让前端退出思考态。
-				this.opts.onEvent(sessionId, handle.meta.projectId, handle.meta.agentName, {
-					type: "agent_end",
-					synthetic: true,
-				});
-			}
-		}, 50);
+		// 扩展命令（如 /goal）拦截 prompt 后 agent_start 不会触发，乐观设置的 busy=true
+		// 必须复位，否则前端永远显示"思考中"——该兜底只对「斜杠命令」成立。
+		// 普通文本 prompt 的 busy 由 pi 的 agent 事件驱动：agent_start 可能数秒后才到
+		//（冷启动/排队等当前轮），不能按 50ms 猜测终态——否则会把「已排队等当前轮的
+		// 引导」误判成完成（busy 复位 + 伪造 agent_end，界面显示结束而 pi 仍在跑；
+		// 2026-12-11 引导失败同源竞态）。
+		if (text.trimStart().startsWith("/")) {
+			setTimeout(() => {
+				if (handle.busy && handle.thinkingSince === null) {
+					handle.busy = false;
+					// 扩展命令不产生任何 agent 事件：前端 optimisticSend 的 thinking/loading
+					// 占位等不到终态事件，会一直转圈。合成 agent_end 让前端退出思考态。
+					this.opts.onEvent(sessionId, handle.meta.projectId, handle.meta.agentName, {
+						type: "agent_end",
+						synthetic: true,
+					});
+				}
+			}, 50);
+		}
 	}
 
 	/**
@@ -2873,7 +2880,18 @@ export class AgentManager {
 			// 避免发送失败时消息已出队（丢失）。必须与下方 busy 分支一致地从
 			// followUpList 移除，否则后续 queue_update（如 drain/prompt/settled）
 			// 会把它打回队列，前端乐观移除的第一条又恢复——「顶部的待引导消息没变化」。
-			await this._sendPromptNow(sessionId, handle, finalText, images, pendingId);
+			// streamingBehavior=steer：内核 busy 与 pi 实际状态可能错位（如上一轮失败
+			// 复位 busy 后 pi 仍在收尾），引导必须能排队，否则 pi 直接拒
+			// "Agent is already processing" → 前端弹「引导失败」（2026-12-11 现场）。
+			await this._sendPromptNow(
+				sessionId,
+				handle,
+				finalText,
+				images,
+				pendingId,
+				undefined,
+				"steer",
+			);
 			const fi = handle.followUpList.findIndex((e) => e.text === text);
 			if (fi >= 0) handle.followUpList.splice(fi, 1);
 			this._emitLocalQueueUpdate(sessionId, handle);
@@ -2906,7 +2924,16 @@ export class AgentManager {
 			finalText.startsWith("/") &&
 			(await this._isRegisteredExtensionCommand(handle, finalText))
 		) {
-			await this._sendPromptNow(sessionId, handle, finalText, images, pendingId);
+			// 同上：扩展命令直发同样带 steer 语义（pi 忙时排队，不拒 already processing）
+			await this._sendPromptNow(
+				sessionId,
+				handle,
+				finalText,
+				images,
+				pendingId,
+				undefined,
+				"steer",
+			);
 			// 与 idle 分支一致：发送成功后从 followUpList 移除（若来自排队提升），
 			// 并广播 queue_update 让前端清掉乐观残留。
 			const cmdFi = handle.followUpList.findIndex((e) => e.text === text);
