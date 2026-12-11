@@ -2875,12 +2875,23 @@ export class WSServer {
 				break;
 			}
 			case "provider:logout": {
-				await this.loginManager.logout(event.slug);
-				reply({
-					type: "provider:logout",
-					slug: event.slug,
-					authStatuses: await loadAuthStatuses(),
-				});
+				try {
+					await this.loginManager.logout(event.slug);
+					reply({
+						type: "provider:logout",
+						slug: event.slug,
+						authStatuses: await loadAuthStatuses(),
+					});
+				} catch (e) {
+					// 登出只改本地文件，失败属于请求错误（400）而不是内核故障：
+					// 带 failure.code 让前端能按 i18n 字典渲染
+					reply({
+						type: "error",
+						message: e instanceof Error ? e.message : String(e),
+						status: 400,
+						failure: { code: "provider.logoutFailed" },
+					} as any);
+				}
 				break;
 			}
 			case "provider:test": {
