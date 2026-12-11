@@ -11,9 +11,10 @@ interface Props {
 export function AgentListSection({ onMore }: Props) {
   const { t } = useTranslation();
   const agents = useAgentsStore((s) => s.list);
-  // 标题与「数字+箭头」是两个按钮（放大镜夹在中间），共用同一套悬停样式，看起来仍是一整行
+  // 标题与「数字+箭头」是两个按钮（放大镜夹在中间），共用同一套行内布局；
+  // 不做整行 hover 高亮（co 2026-12-11：鼠标移上去整行浅灰底的「选中效果」太奇怪）
   const rowBtn =
-    "flex items-center px-2 py-1.5 transition-colors group-hover:bg-surface-hover text-left cursor-pointer";
+    "flex items-center px-2 py-1.5 text-left cursor-pointer";
   return (
     <div className="group w-full flex items-center" data-testid="agent-list-section">
       <button

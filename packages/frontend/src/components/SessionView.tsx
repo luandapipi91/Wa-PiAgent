@@ -738,21 +738,6 @@ export const SessionView = memo(function SessionView({
 							</span>
 							<button
 								className="fv-btn"
-								data-testid="explorer-search"
-								title={t("commandPalette.searchFilesTitle")}
-								aria-label={t("commandPalette.searchFilesTitle")}
-								onClick={() =>
-									window.dispatchEvent(
-										new CustomEvent("wa-pi:open-palette", {
-											detail: { mode: "files" },
-										}),
-									)
-								}
-							>
-								<Icon name="search" size={12} />
-							</button>
-							<button
-								className="fv-btn"
 								onClick={() => useExplorerStore.getState().toggle()}
 								title={t("session.collapsePanel")}
 							>

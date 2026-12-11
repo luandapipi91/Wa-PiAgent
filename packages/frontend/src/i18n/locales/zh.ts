@@ -901,7 +901,6 @@ const zh = {
 		noFileRoot: "没有可搜索的项目目录",
 		emptyWithQuery: "没有匹配「{{query}}」的结果",
 		openSearch: "搜索（⌘K）",
-		searchFilesTitle: "搜索项目文件",
 		emptyResult: "没有匹配的结果",
 		hintNavigate: "导航",
 		hintRun: "执行",

@@ -930,7 +930,6 @@ const en = {
 		noFileRoot: "No project directory to search",
 		emptyWithQuery: "No results for \"{{query}}\"",
 		openSearch: "Search (⌘K)",
-		searchFilesTitle: "Search project files",
 		emptyResult: "No matching results",
 		hintNavigate: "Navigate",
 		hintRun: "Run",
