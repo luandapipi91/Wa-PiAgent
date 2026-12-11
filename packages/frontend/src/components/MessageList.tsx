@@ -173,9 +173,82 @@ export interface RenderedRow {
 }
 
 /** Virtuoso 列表项：消息行或独立流式占位行 */
-type VirtuosoRow =
+export type VirtuosoRow =
 	| { kind: "message"; key: string; row: RenderedRow; index: number }
 	| { kind: "streaming"; key: string; streaming: SessionMessage };
+
+// 行高估算常量：按实测校准（短消息真实行高 77~107px，长回答可达数千 px）。
+// heightEstimates 不需要精确——用于在真实测量前构建接近真实的总高度。
+// 行基础高度按角色区分（实测 1 行文本：user 77px / assistant 107px）。
+const EST_ROW_BASE_USER = 53; // 行容器内边距 + 元信息（实测 77 - 1 行 24）
+const EST_ROW_BASE_ASSISTANT = 83; // assistant 多一行元信息（agent 名/操作按钮，实测 107 - 1 行 24）
+const EST_ROW_BASE_DEFAULT = 36; // 其它角色（无元信息行）
+const EST_LINE_HEIGHT = 24; // 正文单行高度（14px × 1.7 行距）
+const EST_BLOCK_GAP = 18; // 相邻段落/块间距（实测 600 段长消息约 41.8px/段 = 24 行高 + ~18 间距）
+const EST_CJK_PER_LINE = 55; // 正文每行可容纳的中文字符数（按聊天区宽度粗估）
+const EST_NOTICE_HEIGHT = 56; // 系统提示行（extension_notify 等居中提示）
+const EST_TOOLCALL_HEIGHT = 56; // 单个工具调用折叠卡
+const EST_IMAGE_HEIGHT = 200; // 图片块
+const EST_MIN_ROW_HEIGHT = 60; // 行最小高度（空内容/极短消息，0 会让 sizeTree 塌缩）
+
+/** 文本估算高度：按段落折行累加（每段至少 1 行）。 */
+function estimateTextHeight(text: unknown): number {
+	if (typeof text !== "string" || text.length === 0) return 0;
+	let lines = 0;
+	for (const para of text.split("\n")) {
+		lines += Math.max(1, Math.ceil(para.length / EST_CJK_PER_LINE));
+	}
+	return lines * EST_LINE_HEIGHT;
+}
+
+/** 按角色取行基础高度：user 少一行元信息，assistant 有 agent 名/操作按钮。 */
+function baseHeightOf(role: unknown): number {
+	if (role === "user") return EST_ROW_BASE_USER;
+	if (role === "assistant") return EST_ROW_BASE_ASSISTANT;
+	return EST_ROW_BASE_DEFAULT;
+}
+
+/** 消息体估算高度：区分 custom 提示、字符串内容、内容块数组（text/thinking/toolCall/image）。 */
+function estimateContentHeight(message: any): number {
+	if (message?.role === "custom") return EST_NOTICE_HEIGHT;
+	const content = message?.content;
+	const base = baseHeightOf(message?.role);
+	if (typeof content === "string") {
+		return base + estimateTextHeight(content);
+	}
+	if (!Array.isArray(content)) return base;
+	let height = base;
+	let blockCount = 0;
+	for (const block of content) {
+		if (!block || typeof block !== "object") continue;
+		const b = block as any;
+		if (b.type === "text") {
+			height += estimateTextHeight(b.text);
+		} else if (b.type === "thinking") {
+			// 历史轮思考折叠进 TurnSummary，不单独占高；进行中的轮本身已被渲染测量
+		} else if (b.type === "toolCall") {
+			height += EST_TOOLCALL_HEIGHT;
+		} else if (b.type === "image") {
+			height += EST_IMAGE_HEIGHT;
+		} else {
+			continue;
+		}
+		blockCount++;
+	}
+	if (blockCount > 1) height += (blockCount - 1) * EST_BLOCK_GAP;
+	return height;
+}
+
+/**
+ * 估算单行高度（px），作为 Virtuoso heightEstimates 的初值。
+ * 不精确也没关系：行真正渲染后被真实高度替换；作用是让挂载时的总高度
+ * 从「所有未测量行按统一默认高度」变成接近真实，减少上滚过程中滚动条滑块尺寸跳变。
+ */
+export function estimateRowHeight(vr: VirtuosoRow): number {
+	const message =
+		vr.kind === "streaming" ? vr.streaming.message : vr.row.main.message;
+	return Math.max(EST_MIN_ROW_HEIGHT, estimateContentHeight(message));
+}
 
 /** 按 JSONL 条目 id 找到消息行的下标；流式占位行不参与，找不到返回 -1。 */
 export function findRowIndex(rows: VirtuosoRow[], entryId: string): number {
@@ -187,22 +260,6 @@ export function findRowIndex(rows: VirtuosoRow[], entryId: string): number {
 					?.entryId === entryId),
 	);
 }
-
-/**
- * 未测量行的默认高度（px），经 Virtuoso 的 defaultItemHeight 传入。
- *
- * 背景：Virtuoso 对「没渲染测量过的行」默认按前一个已测量行的高度估算。首条消息一旦很长
- * （粘贴的需求文档、大段上下文），其后所有未测量的行都被按它的高度估算，滚动条被撑到
- * 真实高度的几十倍（实测 125 万 px vs 3 万 px）。停在底部向上滚动时，这些行逐个被真实
- * 高度替换 → 列表高度骤减 → 视口被钳回底部 → 补偿后可视范围又触碰下一个被高估的行 →
- * 连锁塌缩：视口冲到最顶部，或被「被动离底 → 拉回底部」反复拽回。
- *
- * defaultItemHeight 让所有未测量行统一按该值估算（同时跳过「首个渲染行当探针」的估算），
- * 不再继承离群长行；行真正渲染后由库重新测量为真实高度。取值略高于实测短消息行高
- * （77~107px）：行高修正让内容总高略微变短时，Virtuoso 的补偿方向与用户上翻同向，
- * 视口不会往回跳；低于真实行高则补偿反向，上翻时视口被拽回。
- */
-export const DEFAULT_ROW_HEIGHT = 120;
 
 /**
  * 无滚动输入标记时的最小判定幅度（px）：scrollTop 回退小于该值不当用户上翻，
@@ -648,6 +705,24 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 		return out;
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [displayRows, streaming, mergeStreamingIntoLast]);
+
+	// 行高估算（见 estimateRowHeight）：作为 Virtuoso heightEstimates 的初值。
+	// 只在 Virtuoso 首次挂载（历史就绪、listRows 即全量历史）时构建一次——
+	// heightEstimates 是库的输入信号，流式期间每 token 重算会反复重建 sizeTree，
+	// 反而引入跳动。会话切换时重建（Virtuoso 以 sessionId 为 key 重挂载）。
+	const rowEstimatesRef = useRef<{ sessionId: string; values: number[] } | null>(
+		null,
+	);
+	if (rowEstimatesRef.current && rowEstimatesRef.current.sessionId !== sessionId) {
+		rowEstimatesRef.current = null;
+	}
+	if (!rowEstimatesRef.current && !showHistoryLoading && listRows.length > 0) {
+		rowEstimatesRef.current = {
+			sessionId,
+			values: listRows.map(estimateRowHeight),
+		};
+	}
+	const heightEstimates = rowEstimatesRef.current?.values;
 
 	// 面板正文命中：消息就绪后定位到目标行并高亮；找不到（被压缩/别的分支）只打开会话
 	useEffect(() => {
@@ -1154,7 +1229,10 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 				// 预置行高：未测量行按默认高度估算，不再继承离群长行的高度
 				// （滚动条虚高 → 上滚连锁塌缩 → 跳顶/被拽回底部）。
 				// 官方 API：跳过「首项探针估算」，所有未测量行用该值。
-				defaultItemHeight={DEFAULT_ROW_HEIGHT}
+				// 行高估算：未测量行按内容估算值进初始 sizeTree（而非统一默认高度），
+				// 上滚时总高度变化幅度更小 → 右侧滚动条滑块尺寸稳定（不抖动）。
+				// 已测量行仍以真实测量值为准。
+				heightEstimates={heightEstimates}
 				rangeChanged={() => setListRendered(true)}
 				computeItemKey={(_i, vr) => vr.key}
 				increaseViewportBy={400}

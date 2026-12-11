@@ -3,7 +3,12 @@
 // 回归场景：末尾插入 extension_notify（插件通知 / 如 /lens-toggle 执行结果）这类 custom
 // 系统提示行时，lastContentRowIndex 仍应指向最后一条 assistant 消息，从而文件修改清单不被顶掉。
 import { describe, expect, test } from "bun:test";
-import { lastContentRowIndex, type RenderedRow } from "../MessageList";
+import {
+	estimateRowHeight,
+	lastContentRowIndex,
+	type RenderedRow,
+	type VirtuosoRow,
+} from "../MessageList";
 
 function message(over: Record<string, unknown> = {}): any {
 	return { role: "assistant", content: [{ type: "text", text: "hi" }], ...over };
@@ -90,5 +95,130 @@ describe("lastContentRowIndex", () => {
 			row({}),
 		];
 		expect(lastContentRowIndex(rows)).toBe(2);
+	});
+});
+
+
+// 行高估算纯函数单元测试：
+// 虚拟列表对未测量行按默认高度估算（defaultItemHeight=120），但真实行高差异极大
+// （短消息 77~107px、长回答可达数千 px）。往上滚动时未测量行逐个被真实测量，
+// 内容总高度反复重算 → 右侧滚动条滑块尺寸跳变（抖动）。heightEstimates 给每行
+// 一个贴近真实的估算，把总高度从第一次渲染就固定在接近真实的量级。
+describe("estimateRowHeight", () => {
+	function vrow(messageOver: Record<string, unknown> = {}): VirtuosoRow {
+		return {
+			kind: "message",
+			key: "k",
+			index: 0,
+			row: row({ message: message(messageOver) }),
+		};
+	}
+
+	test("user 短消息：估算落在真实短消息行高量级（实测约 77px），不是默认 120", () => {
+		const h = estimateRowHeight(
+			vrow({
+				role: "user",
+				content: [
+					{
+						type: "text",
+						text: "这是第 1 个用户问题，用于测试发送消息后的自动滚动定位。",
+					},
+				],
+			}),
+		);
+		expect(h).toBeGreaterThanOrEqual(50);
+		expect(h).toBeLessThanOrEqual(140);
+	});
+
+	test("assistant 短消息：估算接近真实（实测约 107px）", () => {
+		const h = estimateRowHeight(
+			vrow({
+				role: "assistant",
+				content: [
+					{
+						type: "text",
+						text: "回答 1：这是一段较长的助手回复正文，确保整体内容高度显著超过浏览器视口。",
+					},
+				],
+			}),
+		);
+		expect(h).toBeGreaterThanOrEqual(60);
+		expect(h).toBeLessThanOrEqual(180);
+	});
+
+	test("长文本消息：估算随内容增长，远大于默认行高", () => {
+		const text = Array.from(
+			{ length: 600 },
+			(_, i) => `第 ${i + 1} 段：这是一段用于撑高消息高度的占位文字，本身没有实际含义。`,
+		).join("\n\n");
+		const h = estimateRowHeight(
+			vrow({ role: "user", content: [{ type: "text", text }] }),
+		);
+		// 600 段、每段至少占一行（约 24px/行），估算必须达到千级，不能被当成短行
+		expect(h).toBeGreaterThan(6000);
+	});
+
+	test("文本越长估算越高（单调性）", () => {
+		const short = estimateRowHeight(
+			vrow({ content: [{ type: "text", text: "短" }] }),
+		);
+		const long = estimateRowHeight(
+			vrow({ content: [{ type: "text", text: "长".repeat(2000) }] }),
+		);
+		expect(long).toBeGreaterThan(short);
+	});
+
+	test("custom 系统提示行：固定小高度", () => {
+		const h = estimateRowHeight({
+			kind: "message",
+			key: "k",
+			index: 0,
+			row: row({
+				message: {
+					type: "custom",
+					customType: "extension_notify",
+					content: "lens-toggle 已执行",
+					timestamp: 1,
+				},
+			}),
+		} as VirtuosoRow);
+		expect(h).toBeGreaterThan(20);
+		expect(h).toBeLessThan(100);
+	});
+
+	test("工具调用块：每个调用计一张折叠卡的高度", () => {
+		const noTool = estimateRowHeight(
+			vrow({ content: [{ type: "text", text: "ok" }] }),
+		);
+		const withTool = estimateRowHeight(
+			vrow({
+				content: [
+					{ type: "text", text: "ok" },
+					{ type: "toolCall", id: "t1", name: "bash", arguments: {} },
+				],
+			}),
+		);
+		expect(withTool).toBeGreaterThan(noTool + 30);
+	});
+
+	test("streaming 占位行：按已到达内容估算，短内容不低于默认行高", () => {
+		const h = estimateRowHeight({
+			kind: "streaming",
+			key: "streaming:1",
+			streaming: {
+				agentName: "agent",
+				message: message({
+					role: "assistant",
+					content: [{ type: "text", text: "正在输出" }],
+				}),
+			},
+		} as any);
+		expect(h).toBeGreaterThanOrEqual(60);
+		expect(h).toBeLessThan(300);
+	});
+
+	test("空内容行估算为正数（0 会让初始 sizeTree 塌缩）", () => {
+		const h = estimateRowHeight(vrow({ content: [] }));
+		expect(h).toBeGreaterThan(0);
 	});
 });
