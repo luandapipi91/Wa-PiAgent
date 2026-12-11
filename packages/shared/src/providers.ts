@@ -3,7 +3,31 @@
 import type { ProviderTestFailure } from "./kernel-errors";
 
 /** API 格式（对齐 Pi 的 api 字段子集） */
-export type ProviderApi = "openai-completions" | "anthropic-messages";
+export type ProviderApi =
+ | "openai-completions"
+ | "anthropic-messages"
+ /** Pi 自家协议：POST {baseUrl}/messages，body 为 { model, context, options }（Radius 等 Pi 网关使用） */
+ | "pi-messages";
+
+/** 接入方式：API Key 或账号登录（OAuth）。缺省视为 "api-key"（兼容存量数据） */
+export type ProviderAuthKind = "api-key" | "oauth";
+
+/**
+ * 单个供应商的鉴权状态（实时从 auth.json 计算，不落 providers.json）。
+ * 为什么实时算：oauth 的 expires 由 pi 的刷新逻辑改写，双写必然不一致。
+ */
+export interface ProviderAuthStatus {
+ /** provider slug（与 providers.json 条目的 slug 一致） */
+ provider: string;
+ /** 当前凭证类型；无凭证为 "none" */
+ kind: "api-key" | "oauth" | "none";
+ /** 是否有可用凭证（oauth 只要有 refresh 即视为可用，刷新由 pi 懒触发） */
+ configured: boolean;
+ /** oauth 过期时间（绝对毫秒） */
+ expiresAt?: number;
+ /** 账号展示文案，如 "radius.pi.dev" */
+ accountLabel?: string;
+}
 
 /** 图片缩放参数（与 pi-ai ModelImageResizeOptions 同构；maxBytes 为 base64 编码后字节） */
 export interface ProviderImageResize {
@@ -55,9 +79,12 @@ export interface ModelProvider {
   * 为空/undefined（自定义 provider 或旧数据）时 fallback 到 slugifyProviderName(name)。
   */
  slug?: string;
+ /**
+  * 接入方式（缺省 = "api-key"）。
+  * "oauth" 时 apiKey 可为空，凭证由登录流程写入 auth.json。
+  */
+ auth?: ProviderAuthKind;
 }
-
-// ===== WS 协议事件（provider 管理）=====
 
 // 前端 → kernel
 export interface ProviderListEvent {
@@ -102,6 +129,45 @@ export interface ModelPresetsRequest {
  type: "model:presets";
 }
 
+// ===== 登录会话（OAuth）=====
+
+/** 登录流程的相位：prompt/url/device 需要界面响应，其余为进展播报 */
+export type ProviderLoginPhase =
+ | "prompt"
+ | "auth_url"
+ | "device_code"
+ | "progress"
+ | "info"
+ | "ok"
+ | "error";
+
+/** 内核向用户索要输入时携带的表单描述（对应 pi 的 AuthPrompt 四种类型） */
+export interface ProviderLoginPrompt {
+ promptId: string;
+ kind: "select" | "text" | "secret" | "manual_code";
+ message: string;
+ options?: { id: string; label: string; description?: string }[];
+}
+
+/** 登录会话事件（经 SSE provider:login 推送） */
+export interface ProviderLoginEvent {
+ type: "provider:login";
+ slug: string;
+ loginId: string;
+ phase: ProviderLoginPhase;
+ prompt?: ProviderLoginPrompt;
+ url?: string;
+ device?: {
+  userCode: string;
+  verificationUri: string;
+  intervalSeconds?: number;
+  expiresInSeconds?: number;
+ };
+ message?: string;
+ /** phase === "ok" 时携带最新鉴权状态 */
+ authStatus?: ProviderAuthStatus;
+}
+
 // 单个供应商预设（聚合自 SDK 内置模型，结构和原 ProviderPreset 对齐）
 export interface ModelPreset {
  /** 唯一 key = provider slug，如 "deepseek" / "anthropic" / "openai" */
@@ -116,6 +182,8 @@ export interface ModelPreset {
   maxTokens: number;
   supportsVision: boolean;
  }>;
+ /** 该供应商是否支持账号登录（OAuth）。任务 8 填充；缺省视为不支持 */
+ supportsOAuth?: boolean;
 }
 
 // kernel → 前端
