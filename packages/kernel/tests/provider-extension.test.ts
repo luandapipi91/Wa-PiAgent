@@ -269,8 +269,8 @@ test("generateProviderExtension：为每个模型注入 inputLimits（用户配�
   // 用户显式配置优先，不被默认覆盖
   expect(code).toContain('"maxWidth":1024');
   expect(code).toContain('"maxBytes":1000000');
-  // 生成器版本 bump 到 5（stale 判定据此强制重生成）
-  expect(code).toContain("generator-version: 5");
+  // 生成器版本 bump 到 6（oauth provider 不注入 apiKey；stale 判定据此强制重生成）
+  expect(code).toContain(`generator-version: ${EXTENSION_GENERATOR_VERSION}`);
 });
 
 test("generateProviderExtension：anthropic-messages provider 不采用其他 api 分节的目录 baseUrl", () => {
@@ -1234,4 +1234,49 @@ test("isProviderExtensionStale: 两者 mtime 相同 → true（>= 边界，幂�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ===== pi-messages 与 oauth 接入方式（模型配置接入账号登录）=====
+
+test("generateProviderExtension：pi-messages provider 透传 api，baseUrl 取目录同源值", () => {
+  const providers = [
+    sampleProvider({
+      id: "r1",
+      name: "Radius",
+      slug: "radius",
+      baseUrl: "https://radius.pi.dev/v1",
+      apiKey: "",
+      api: "pi-messages",
+      auth: "oauth",
+      models: [{ id: "deepseek-v4.1-flash", contextWindow: 1000000, maxTokens: 131072 }],
+    }),
+  ];
+  const sdkMap = new Map([
+    [
+      "radius/deepseek-v4.1-flash",
+      {
+        contextWindow: 1000000,
+        maxTokens: 131072,
+        reasoning: true,
+        input: ["text", "image"],
+        cost: { input: 0.15, output: 0.6, cacheRead: 0.03, cacheWrite: 0 },
+        name: "DeepSeek V4.1 Flash",
+        baseUrl: "https://radius.pi.dev/v1",
+        api: "pi-messages",
+      },
+    ],
+  ]);
+  const code = generateProviderExtension(providers, sdkMap);
+  expect(code).toContain('api: "pi-messages"');
+  expect(code).toContain('baseUrl: "https://radius.pi.dev/v1"');
+});
+
+test("generateProviderExtension：oauth provider 不注入 apiKey（凭证交给 auth.json）", () => {
+  const code = generateProviderExtension([sampleProvider({ auth: "oauth", apiKey: "" })], new Map());
+  expect(code).not.toContain("apiKey:");
+});
+
+test("generateProviderExtension：api-key provider 仍然注入 apiKey", () => {
+  const code = generateProviderExtension([sampleProvider()], new Map());
+  expect(code).toContain('apiKey: "sk-xxx"');
 });
