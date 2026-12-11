@@ -218,3 +218,41 @@ test("内核给出的选择文案（英文）原样透传，前端不硬译", ()
 		"Sign in with browser (recommended)",
 	);
 });
+
+test("成功态（无残留 device）：autoCloseMs 后自动关闭", async () => {
+	const onDone = mock(() => {});
+	render(
+		<ProviderLoginModal
+			slug="radius"
+			state={{ pending: false } as ProviderLoginState}
+			onAnswer={() => {}}
+			onCancel={() => {}}
+			onDone={onDone}
+			autoCloseMs={10}
+		/>,
+	);
+	await new Promise((r) => setTimeout(r, 40));
+	expect(onDone).toHaveBeenCalled();
+});
+
+test("device 残留时不会自动关闭（store 必须成功即清空，否则就是本次 bug）", async () => {
+	const onDone = mock(() => {});
+	render(
+		<ProviderLoginModal
+			slug="radius"
+			state={{
+				pending: false,
+				device: {
+					userCode: "AB79-ASC9",
+					verificationUri: "https://radius.earendil.com/pair",
+				},
+			} as ProviderLoginState}
+			onAnswer={() => {}}
+			onCancel={() => {}}
+			onDone={onDone}
+			autoCloseMs={10}
+		/>,
+	);
+	await new Promise((r) => setTimeout(r, 40));
+	expect(onDone).not.toHaveBeenCalled();
+});
