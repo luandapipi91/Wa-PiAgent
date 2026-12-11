@@ -1077,9 +1077,11 @@ const en = {
 		trashSection: "Session Archive",
 		exportSection: "Export conversation",
 		trashAutoArchive: "Auto-archive inactive sessions",
-		trashArchiveDays: "After {{days}} days inactive",
+		trashArchiveDaysPrefix: "After",
+		trashArchiveDaysSuffix: "days inactive",
 		trashAutoPurge: "Auto-purge archive",
-		trashPurgeDays: "After {{days}} days in trash",
+		trashPurgeDaysPrefix: "After",
+		trashPurgeDaysSuffix: "days in trash",
 		share: {
 			channel: "Share channel",
 			token: "API Token",

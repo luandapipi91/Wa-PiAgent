@@ -548,9 +548,13 @@ export function GeneralSection() {
 						testId="trash-auto-archive-toggle"
 					/>
 				</div>
+				{/* 天数输入框嵌进文案（超过 [N] 天…），i18n 拆前/后缀两个 key */}
 				<div
-					className={`flex items-center gap-2 mb-4 ${autoArchive ? "" : "opacity-40"}`}
+					className={`flex items-center gap-1.5 mb-4 ${autoArchive ? "" : "opacity-40"}`}
 				>
+					<span className="text-xs text-tertiary">
+						{t("settings.trashArchiveDaysPrefix")}
+					</span>
 					<input
 						type="number"
 						min={1}
@@ -561,11 +565,11 @@ export function GeneralSection() {
 							setSaved(false);
 						}}
 						disabled={!autoArchive}
-						className="w-16 px-2 py-1.5 rounded-sm border border-hairline bg-surface text-sm text-primary text-center outline-none"
+						className="w-14 px-1 py-0.5 rounded-sm border border-hairline bg-surface text-xs text-tertiary text-center outline-none"
 						data-testid="trash-archive-days-input"
 					/>
 					<span className="text-xs text-tertiary">
-						{t("settings.trashArchiveDays", { days: archiveDays })}
+						{t("settings.trashArchiveDaysSuffix")}
 					</span>
 				</div>
 				{/* 自动清理开关 */}
@@ -582,7 +586,10 @@ export function GeneralSection() {
 						testId="trash-auto-purge-toggle"
 					/>
 				</div>
-				<div className={`flex items-center gap-2 ${autoPurge ? "" : "opacity-40"}`}>
+				<div className={`flex items-center gap-1.5 ${autoPurge ? "" : "opacity-40"}`}>
+					<span className="text-xs text-tertiary">
+						{t("settings.trashPurgeDaysPrefix")}
+					</span>
 					<input
 						type="number"
 						min={1}
@@ -593,11 +600,11 @@ export function GeneralSection() {
 							setSaved(false);
 						}}
 						disabled={!autoPurge}
-						className="w-16 px-2 py-1.5 rounded-sm border border-hairline bg-surface text-sm text-primary text-center outline-none"
+						className="w-14 px-1 py-0.5 rounded-sm border border-hairline bg-surface text-xs text-tertiary text-center outline-none"
 						data-testid="trash-purge-days-input"
 					/>
 					<span className="text-xs text-tertiary">
-						{t("settings.trashPurgeDays", { days: purgeDays })}
+						{t("settings.trashPurgeDaysSuffix")}
 					</span>
 				</div>
 			</div>

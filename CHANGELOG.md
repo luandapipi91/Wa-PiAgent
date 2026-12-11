@@ -6,6 +6,7 @@
 - fix(frontend,test): MediaPreviewModal 标注测试的 useDirGallery 打桩补上 `{ canBrowseDir, browseDir }` 契约（此前返回 undefined，组件解构直接抛错导致 18 例红）；前端全量 4071 pass / 2 skip / 0 fail
 
 ## 2026-12-10
+- fix(frontend): 设置 > 通用「会话归档区」两行天数输入框嵌进句子（超过 [N] 天未活动 / 超过 [N] 天自动删除），去掉左侧独立数字框；i18n trashArchiveDays/trashPurgeDays 拆为 Prefix/Suffix 四个 key（全仓仅 GeneralSection.tsx 引用），输入行为/属性/testid/置灰不变；GeneralSection 组件测试新增 2 例（8 pass / 0 fail）+ E2E 新增 settings-trash-days 1 例（真实浏览器断言行内顺序，绿）、SettingsModal 回归 9 pass、typecheck 干净
 - chore(release): 0.12.8 发版（只改尾号；win exe + mac 双架构四包）——随包收入聊天内图片预览「消息内集合」优先修复（2c5a95af）；发布说明按实际改动写（修复 1）
 - chore(release): 0.12.7 发版（只改尾号；mac x64 dmg 208899655 / zip 209735072、arm64 dmg 200381761 / zip 200958215、win exe 188241536）——随包收入 54 个提交：⌘K 统一搜索（标题/正文/文件 + 侧栏入口）、⌘K 技能插入输入框、mac 双架构打包与官网按芯片选包、pi 1.9.0 升级（预设过滤/致命错误表/MCP 进程组清理）、内置 MCP 版本复核重装、主窗口白屏自愈、委派卡片缺字段崩溃等；发布说明按实际改动完整重写（新增 3 / 改进 3 / 修复 3）
 - feat(frontend): ⌘K 面板的技能项改为把 $[技能名] 插入聊天输入框（有光标插在光标处，没光标追加末尾），复用 insert-mention 的既有插入语义；发送时展开为 /skill:名称
