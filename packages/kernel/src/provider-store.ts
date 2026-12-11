@@ -1,6 +1,7 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PROVIDERS_FILE, resolveProviderSlug } from "@wa-pi/shared";
+import { FileCredentialStore } from "./provider-auth-store";
 import type { ModelProvider } from "@wa-pi/shared";
 
 interface ProvidersFile {
@@ -24,6 +25,7 @@ type AuthFile = Record<
  */
 export class ProviderStore {
 	private authFile: string;
+	private credentialStore: FileCredentialStore;
 
 	constructor(
 		private file: string = PROVIDERS_FILE,
@@ -31,6 +33,9 @@ export class ProviderStore {
 	) {
 		// auth.json 默认与 providers.json 同目录（生产即 WA_PI_DIR，测试落在各自临时目录）
 		this.authFile = authFile ?? join(dirname(file), "auth.json");
+		// 所有 auth.json 写入都走带锁的 FileCredentialStore：裸 writeFile 与 pi 子进程的
+		// 并发刷新会互相覆盖（旧快照回滚新 token，或读到半截 JSON）。
+		this.credentialStore = new FileCredentialStore(this.authFile);
 	}
 
 	/** 读取全部供应商；文件不存在返回空数组 */
@@ -105,6 +110,7 @@ export class ProviderStore {
 		return undefined;
 	}
 
+	/** 读 auth.json（供测试与旧调用点观察；写入一律走 credentialStore） */
 	private async readAuth(): Promise<AuthFile> {
 		try {
 			return JSON.parse(await readFile(this.authFile, "utf8")) as AuthFile;
@@ -115,14 +121,6 @@ export class ProviderStore {
 		}
 	}
 
-	private async writeAuth(data: AuthFile): Promise<void> {
-		await mkdir(dirname(this.authFile), { recursive: true });
-		await writeFile(this.authFile, JSON.stringify(data, null, 2), {
-			encoding: "utf8",
-			mode: 0o600,
-		});
-	}
-
 	/**
 	 * 写入/覆盖 wa-pi 管理的 api_key 凭证（用户显式保存的 key 应生效）。
 	 * 不覆盖 oauth 条目：那是 pi CLI /login 的用户凭证（含刷新令牌），与 wa-pi 无关。
@@ -131,11 +129,13 @@ export class ProviderStore {
 		slug: string | undefined,
 		apiKey: string,
 	): Promise<void> {
-		if (!slug) return;
-		const data = await this.readAuth();
-		if (data[slug]?.type === "oauth") return;
-		data[slug] = { type: "api_key", key: apiKey };
-		await this.writeAuth(data);
+		if (!slug || !apiKey.trim()) return;
+		// 用户显式保存 API Key = 接入方式就是 API Key：覆盖任何已有凭证（含 oauth）。
+		// 旧行为（遇到 oauth 就 return）会让「改 key 不生效」重现，而界面上显示着 API Key。
+		await this.credentialStore.modify(slug, async () => ({
+			type: "api_key",
+			key: apiKey,
+		}));
 	}
 
 	/** 仅当条目确为 wa-pi 写入（type=api_key 且 key 匹配）时移除，不动用户自行 login 的凭证 */
@@ -144,10 +144,9 @@ export class ProviderStore {
 		apiKey: string,
 	): Promise<void> {
 		if (!slug) return;
-		const data = await this.readAuth();
-		if (data[slug]?.type === "api_key" && data[slug].key === apiKey) {
-			delete data[slug];
-			await this.writeAuth(data);
+		const current = await this.credentialStore.read(slug);
+		if (current?.type === "api_key" && (current as { key?: string }).key === apiKey) {
+			await this.credentialStore.delete(slug);
 		}
 	}
 
@@ -158,10 +157,7 @@ export class ProviderStore {
 	 */
 	private async removeApiKeyEntry(slug: string | undefined): Promise<void> {
 		if (!slug) return;
-		const data = await this.readAuth();
-		if (data[slug]?.type === "api_key") {
-			delete data[slug];
-			await this.writeAuth(data);
-		}
+		const current = await this.credentialStore.read(slug);
+		if (current?.type === "api_key") await this.credentialStore.delete(slug);
 	}
 }

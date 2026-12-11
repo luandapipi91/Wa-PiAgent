@@ -93,7 +93,10 @@ test("save 不动 auth.json 中其他 provider 条目（含 oauth 登录凭证�
 	expect(auth["deepseek"]).toEqual({ type: "api_key", key: "sk-new-key" });
 });
 
-test("save 不覆盖同 slug 的 oauth 条目（避免毁掉 pi CLI /login 的刷新令牌）", async () => {
+test("save 显式 API Key 时覆盖同 slug 的 oauth 条目（接入方式切换即覆盖）", async () => {
+	// 语义变更（审查 Important-9）：旧实现遇到 oauth 就 return，导致用户改了 key 永远不生效，
+	// 而界面显示着「API Key」。现在用户显式保存 API Key = 接入方式就是 API Key，
+	// 前端会先弹二次确认告知会清除登录凭证。
 	writeFileSync(
 		join(dir, "auth.json"),
 		JSON.stringify({
@@ -106,7 +109,7 @@ test("save 不覆盖同 slug 的 oauth 条目（避免毁掉 pi CLI /login 的�
 		}),
 	);
 	await store().save(makeProvider());
-	expect(readAuth()["deepseek"].type).toBe("oauth");
+	expect(readAuth()["deepseek"]).toEqual({ type: "api_key", key: "sk-new-key" });
 });
 
 test("delete → 条目 key 与 provider apiKey 匹配时移除（wa-pi 写入的凭证）", async () => {
