@@ -136,7 +136,14 @@ export function ProviderSection() {
             if (loginId) void cancel(loginSlug, loginId);
             setLoginSlug(null);
           }}
-          onDone={() => setLoginSlug(null)}
+          onDone={() => {
+            // ✕ / ESC / 成功自动关 都走这里：先取消内核会话再关窗，
+            // 否则固定端口的 provider 会一直占着 1455/1456。
+            const loginId = loginStates[loginSlug]?.loginId;
+            const stillRunning = loginStates[loginSlug]?.pending;
+            if (loginId && stillRunning) void cancel(loginSlug, loginId);
+            setLoginSlug(null);
+          }}
         />
       )}
     </div>

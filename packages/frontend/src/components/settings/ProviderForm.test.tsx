@@ -22,6 +22,21 @@ const presets = [
 			{ id: "gemini-decision-1", contextWindow: 262144, supportsVision: false },
 		],
 	},
+	{
+		key: "radius",
+		name: "Radius",
+		baseUrl: "https://radius.pi.dev/v1",
+		api: "pi-messages",
+		supportsOAuth: true,
+		models: [
+			{
+				id: "deepseek-v4.1-flash",
+				contextWindow: 1000000,
+				maxTokens: 131072,
+				supportsVision: true,
+			},
+		],
+	},
 ];
 
 const apiGet = mock(async () => ({ presets }));
@@ -73,9 +88,21 @@ test("模型快捷下拉：预设里混入缺 maxTokens 的 classifier 条目时
 // 记录 save 入参（上面的 mock 是模块级，这里换一份带记录的实现较麻烦——
 // 直接断言 UI 行为：切换接入方式后的字段可见性与保存按钮可用性）
 
+
+/** 选 Radius 预设 → 该供应商支持账号登录，oauth 单选才可用 */
+async function selectRadiusPreset() {
+	fireEvent.focus(screen.getByTestId("preset-search"));
+	const option = screen
+		.getAllByTestId("preset-option")
+		.find((el) => el.dataset.key === "radius");
+	fireEvent.mouseDown(option!);
+	await act(async () => {});
+}
+
 test("切到账号登录：API Key 输入消失，登录区块出现", async () => {
 	render(<ProviderForm onSaved={() => {}} />);
 	await act(async () => {});
+	await selectRadiusPreset();
 	expect(screen.getByTestId("field-apiKey")).toBeTruthy();
 	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
 	expect(screen.queryByTestId("field-apiKey")).toBeNull();
@@ -91,6 +118,7 @@ test("账号登录模式下 key 为空但模型非空 → 可以保存", async (
 	fireEvent.change(screen.getByTestId("field-baseUrl"), {
 		target: { value: "https://radius.pi.dev/v1" },
 	});
+	await selectRadiusPreset();
 	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
 	// 添加一个模型
 	fireEvent.change(screen.getByTestId("tag-input-field"), {

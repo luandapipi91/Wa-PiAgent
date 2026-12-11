@@ -302,3 +302,25 @@ export async function lookupCatalogModel(
   const lower = modelId.toLowerCase();
   return all.find((m) => m.id.toLowerCase() === lower) ?? null;
 }
+
+
+/**
+ * 某个内置 provider 是否支持账号登录（OAuth）。
+ * 判据与 isOAuthOnlyProvider 同源：读模块文本出现 `oauth:`（不执行模块）。
+ * 供 model:presets 填 supportsOAuth，前端据此决定「账号登录」是否可选。
+ */
+const supportsOAuthCache = new Map<string, boolean>();
+export function providerSupportsOAuth(providerKey: string): boolean {
+	const cached = supportsOAuthCache.get(providerKey);
+	if (cached !== undefined) return cached;
+	let result = false;
+	try {
+		const file = join(piAiPackageDir(), "dist", "providers", `${providerKey}.js`);
+		const text = readFileSync(file, "utf8");
+		result = /\boauth:\s/.test(text);
+	} catch {
+		/* 模块缺失/读失败：判不了当不支持 */
+	}
+	supportsOAuthCache.set(providerKey, result);
+	return result;
+}

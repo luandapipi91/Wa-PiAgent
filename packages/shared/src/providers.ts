@@ -183,6 +183,8 @@ export interface ProviderLoginPrompt {
  promptId: string;
  kind: "select" | "text" | "secret" | "manual_code";
  message: string;
+ /** 输入框占位文案（内核转发 pi 的 placeholder，如 code#state 的格式提示） */
+ placeholder?: string;
  options?: { id: string; label: string; description?: string }[];
 }
 

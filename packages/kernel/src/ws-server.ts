@@ -41,7 +41,7 @@ import {
 	ensureProviderExtensionRegistered,
 	resolveProviderBaseUrl,
 } from "./provider-extension";
-import { getAllCatalogModels, getProviderDisplayName, isOAuthOnlyProvider } from "./pi-catalog";
+import { getAllCatalogModels, getProviderDisplayName, isOAuthOnlyProvider, providerSupportsOAuth } from "./pi-catalog";
 import {
 	readdir,
 	readFile,
@@ -2981,6 +2981,7 @@ export class WSServer {
 								name: (await getProviderDisplayName(k)) || k,
 								baseUrl: m.baseUrl || "",
 								api: m.api || "openai-completions",
+								supportsOAuth: providerSupportsOAuth(k),
 								models: [] as any[],
 							});
 						const e = map.get(k)!;

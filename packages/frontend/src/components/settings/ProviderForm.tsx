@@ -47,6 +47,12 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
   const [authKind, setAuthKind] = useState<ProviderAuthKind>(
     initial?.auth ?? "api-key",
   );
+  /**
+   * 「账号登录」只对支持 OAuth 的供应商开放（放在 slug/presets 声明之后求值）：
+   * 预设来自 pi 内置目录时看 supportsOAuth；已在用 OAuth 的存量条目允许继续编辑。
+   * 自定义供应商（无 slug）不支持——pi 不知道它的 OAuth 端点。
+   */
+
   const [modelIds, setModelIds] = useState<string[]>(
     initial?.models.map((m) => m.id) ?? [],
   );
@@ -77,6 +83,11 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
       )
     : presets;
   const selectedPreset = presets.find((p) => p.key === selectedPresetKey);
+
+  // 「账号登录」是否可选：slug 命中内置 OAuth 能力，或本身已是 oauth 存量条目
+  const canUseOAuth = Boolean(
+    slug && (selectedPreset?.supportsOAuth === true || initial?.auth === "oauth"),
+  );
 
   // 模型快捷搜索
   const [modelSearch, setModelSearch] = useState("");
@@ -339,10 +350,14 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
               />
               {t("settings.provider.authApiKey")}
             </label>
-            <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
+            <label
+              className={`flex items-center gap-1.5 text-sm ${canUseOAuth ? "text-primary cursor-pointer" : "text-tertiary cursor-not-allowed"}`}
+              title={canUseOAuth ? undefined : t("settings.provider.authOauthUnsupported")}
+            >
               <input
                 type="radio"
                 data-testid="field-authKind-oauth"
+                disabled={!canUseOAuth}
                 checked={authKind === "oauth"}
                 onChange={() => setAuthKind("oauth")}
               />

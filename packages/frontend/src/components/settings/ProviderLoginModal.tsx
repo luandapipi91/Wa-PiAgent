@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Modal } from "../ui/Modal";
 import { ProgressBar } from "../ui/ProgressBar";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -11,6 +11,8 @@ interface Props {
   onAnswer: (promptId: string, value: string) => void;
   onCancel: () => void;
   onDone: () => void;
+  /** 成功态自动关闭延时（测试可缩短） */
+  autoCloseMs?: number;
 }
 
 /**
@@ -18,11 +20,26 @@ interface Props {
  * 与三种通知（auth_url/device_code/progress）渲染成界面。
  * 这里不关心是哪家 provider——文案与选项全部来自内核。
  */
-export function ProviderLoginModal({ slug, state, onAnswer, onCancel, onDone }: Props) {
+export function ProviderLoginModal({
+  slug,
+  state,
+  onAnswer,
+  onCancel,
+  onDone,
+  autoCloseMs = 1200,
+}: Props) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState("");
 
-  const done = !state.pending && !state.error;
+  const done = !state.pending && !state.error && !state.prompt && !state.device;
+
+  // 成功态：停一会儿让用户看到 ✓，然后自动关闭
+  // （否则成功界面会同时留着「配对码 + 等待授权」）
+  useEffect(() => {
+    if (!done) return;
+    const timer = setTimeout(onDone, autoCloseMs);
+    return () => clearTimeout(timer);
+  }, [done, autoCloseMs, onDone]);
 
   return (
     <Modal onClose={onDone} width={520} closeOnOverlayClick={false}>
@@ -41,6 +58,13 @@ export function ProviderLoginModal({ slug, state, onAnswer, onCancel, onDone }: 
         </div>
 
         {state.pending && <ProgressBar indeterminate testId="provider-login-progress" />}
+
+        {/* 内核的 progress / info 文案 */}
+        {state.message && (
+          <div className="text-xs text-secondary" data-testid="provider-login-message">
+            {state.message}
+          </div>
+        )}
 
         {/* 配对码 */}
         {state.device && (
@@ -114,6 +138,7 @@ export function ProviderLoginModal({ slug, state, onAnswer, onCancel, onDone }: 
                 data-testid="provider-login-manual-code"
                 type={state.prompt.kind === "secret" ? "password" : "text"}
                 value={draft}
+                placeholder={state.prompt.placeholder}
                 onChange={(e) => setDraft(e.target.value)}
                 className="px-2 py-1.5 rounded-sm border border-hairline bg-surface text-sm text-primary outline-none"
               />

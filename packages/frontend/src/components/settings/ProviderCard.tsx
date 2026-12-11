@@ -32,6 +32,10 @@ export function ProviderCard({
   const { t } = useTranslation();
   const isOauth = (provider.auth ?? "api-key") === "oauth";
   const configured = authStatus?.configured ?? false;
+  // 卡片按「实际凭证类型」说话，而不是只看 providers.json 里的声明：
+  // 外部 `pi auth set` 留下的 api_key 与 auth:"oauth" 同时存在时，
+  // 界面上说「已登录」会让人以为走的是 OAuth。
+  const credKind = authStatus?.kind ?? "none";
   const remaining = daysLeft(authStatus?.expiresAt);
 
   return (
@@ -52,7 +56,10 @@ export function ProviderCard({
           {isOauth
             ? ` · ${configured ? t("settings.provider.authLoggedIn") : t("settings.provider.authNotLoggedIn")}`
             : ""}
-          {isOauth && configured && remaining !== undefined
+          {isOauth && credKind === "api-key" && configured
+            ? ` · ${t("settings.provider.authKeyShadowHint")}`
+            : ""}
+          {isOauth && credKind === "oauth" && configured && remaining !== undefined
             ? ` · ${t("settings.provider.authExpiresInDays", { days: remaining })}`
             : ""}
         </span>

@@ -204,6 +204,7 @@ export class LoginManager {
 					promptId,
 					kind: prompt?.type ?? "text",
 					message: prompt?.message ?? "",
+					placeholder: prompt?.placeholder,
 					options: prompt?.options?.map((o: any) => ({
 						id: o.id,
 						label: o.label,
