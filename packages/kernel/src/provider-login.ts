@@ -1,0 +1,274 @@
+// provider-login.ts — provider 账号登录（OAuth）会话管理
+//
+// 为什么在 kernel 里直接跑 pi-ai 的登录流程：
+// pi 已经实现了 9 家 provider 的 OAuth（PKCE、回调服务器、设备码、token 刷新），
+// 入口是 models.login(providerId, "oauth", interaction)。这里只负责把它的
+// prompt()/notify() 两个回调桥接成「HTTP 受理 + SSE 相位事件 + 回答回传」，
+// 不重复实现任何一家的协议。
+//
+// 为什么动态 import：pi 内置 provider 模块在打包产物里曾有加载挂住的历史
+// （见 pi-catalog.ts 顶部注释），因此登录相关模块只在点登录时加载，并加超时兜底。
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { CreateModelsOptions } from "@earendil-works/pi-ai/models";
+import { WA_PI_DIR, type ProviderAuthStatus, type ProviderLoginEvent } from "@wa-pi/shared";
+
+type CredentialStoreLike = NonNullable<CreateModelsOptions["credentials"]>;
+type ModelsLike = {
+	login(providerId: string, type: "oauth", interaction: any, options?: any): Promise<any>;
+	logout(providerId: string): Promise<void>;
+};
+
+const DEFAULT_IMPORT_TIMEOUT_MS = 15_000;
+
+/** 把「加载 pi 登录模块」限制在超时内；挂住时给用户可操作的提示 */
+function withTimeout<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error(message)), ms);
+		task.then(
+			(v) => {
+				clearTimeout(timer);
+				resolve(v);
+			},
+			(e) => {
+				clearTimeout(timer);
+				reject(e);
+			},
+		);
+	});
+}
+
+interface LoginSession {
+	slug: string;
+	loginId: string;
+	controller: AbortController;
+	/** promptId → resolve */
+	pending: Map<string, (value: string) => void>;
+}
+
+export interface LoginManagerOptions {
+	/** 事件出口（生产接 SSE 广播） */
+	emit: (event: ProviderLoginEvent) => void;
+	/** 凭证存储（生产是 FileCredentialStore） */
+	store: CredentialStoreLike;
+	/** 测试注入；生产默认为「动态 import pi-ai + 超时」 */
+	modelsFactory?: () => Promise<ModelsLike>;
+	importTimeoutMs?: number;
+	/** 稳定的设备标识（OpenAI 的登录流程需要）；默认持久化到 WA_PI_DIR */
+	deviceId?: () => string;
+	/** 登录成功后回填鉴权状态；默认返回 oauth/configured */
+	authStatus?: (slug: string) => Promise<ProviderAuthStatus>;
+}
+
+export class LoginManager {
+	private readonly sessions = new Map<string, LoginSession>();
+	private modelsPromise: Promise<ModelsLike> | undefined;
+
+	constructor(private readonly opts: LoginManagerOptions) {}
+
+	/** 发起一次登录，立即返回 loginId（流程在后台跑，事件经 emit 推送） */
+	async start(slug: string): Promise<{ loginId: string }> {
+		const loginId = randomUUID();
+		const session: LoginSession = {
+			slug,
+			loginId,
+			controller: new AbortController(),
+			pending: new Map(),
+		};
+		this.sessions.set(loginId, session);
+		void this.run(session);
+		return { loginId };
+	}
+
+	/** 回传用户输入。未知 loginId / promptId 返回 false（幂等，重复提交不报错） */
+	async answer(loginId: string, promptId: string, value: string): Promise<boolean> {
+		const session = this.sessions.get(loginId);
+		const resolve = session?.pending.get(promptId);
+		if (!session || !resolve) return false;
+		session.pending.delete(promptId);
+		resolve(value);
+		return true;
+	}
+
+	/** 取消登录（幂等）。abort 后由 run() 统一发 error 并清理会话 */
+	async cancel(loginId: string): Promise<void> {
+		const session = this.sessions.get(loginId);
+		if (!session) return;
+		session.controller.abort();
+	}
+
+	/** 登出：删除该 provider 在 auth.json 的凭证（含用户在 pi CLI 建立的那份） */
+	async logout(slug: string): Promise<void> {
+		const models = await this.getModels();
+		await models.logout(slug);
+	}
+
+	/** 进程退出/热重载时清理悬挂会话 */
+	dispose(): void {
+		for (const session of this.sessions.values()) session.controller.abort();
+		this.sessions.clear();
+	}
+
+	private async run(session: LoginSession): Promise<void> {
+		try {
+			const models = await this.getModels();
+			await models.login(
+				session.slug,
+				"oauth",
+				{
+					signal: session.controller.signal,
+					prompt: (prompt: any) => this.ask(session, prompt),
+					notify: (event: any) => this.notify(session, event),
+				},
+				{ getDeviceId: () => (this.opts.deviceId ?? defaultDeviceId)() },
+			);
+			const authStatus = this.opts.authStatus
+				? await this.opts.authStatus(session.slug)
+				: { provider: session.slug, kind: "oauth" as const, configured: true };
+			this.emit(session, "ok", { authStatus });
+		} catch (e) {
+			if (session.controller.signal.aborted) {
+				this.emit(session, "error", { message: "登录已取消" });
+			} else {
+				this.emit(session, "error", {
+					message: e instanceof Error ? e.message : String(e),
+				});
+			}
+		} finally {
+			this.sessions.delete(session.loginId);
+		}
+	}
+
+	/** pi 的 prompt() → SSE prompt 事件；用户回答经 answer() 回传 */
+	private ask(session: LoginSession, prompt: any): Promise<string> {
+		const promptId = randomUUID();
+		return new Promise<string>((resolve, reject) => {
+			if (session.controller.signal.aborted) {
+				reject(new Error("登录已取消"));
+				return;
+			}
+			session.pending.set(promptId, resolve);
+			session.controller.signal.addEventListener(
+				"abort",
+				() => {
+					if (session.pending.delete(promptId)) reject(new Error("登录已取消"));
+				},
+				{ once: true },
+			);
+			this.emit(session, "prompt", {
+				prompt: {
+					promptId,
+					kind: prompt?.type ?? "text",
+					message: prompt?.message ?? "",
+					options: prompt?.options?.map((o: any) => ({
+						id: o.id,
+						label: o.label,
+						description: o.description,
+					})),
+				},
+			});
+		});
+	}
+
+	/** pi 的 notify() → SSE 事件 */
+	private notify(session: LoginSession, event: any): void {
+		switch (event?.type) {
+			case "auth_url":
+				this.emit(session, "auth_url", { url: event.url, message: event.instructions });
+				break;
+			case "device_code":
+				this.emit(session, "device_code", {
+					device: {
+						userCode: event.userCode,
+						verificationUri: event.verificationUri,
+						intervalSeconds: event.intervalSeconds,
+						expiresInSeconds: event.expiresInSeconds,
+					},
+				});
+				break;
+			case "progress":
+				this.emit(session, "progress", { message: event.message });
+				break;
+			case "info":
+				this.emit(session, "info", { message: event.message });
+				break;
+			default:
+				break;
+		}
+	}
+
+	private emit(
+		session: LoginSession,
+		phase: ProviderLoginEvent["phase"],
+		extra: Partial<ProviderLoginEvent> = {},
+	): void {
+		this.opts.emit({
+			type: "provider:login",
+			slug: session.slug,
+			loginId: session.loginId,
+			phase,
+			...extra,
+		});
+	}
+
+	private getModels(): Promise<ModelsLike> {
+		if (!this.modelsPromise) {
+			const task = this.opts.modelsFactory ? this.opts.modelsFactory() : this.loadPiModels();
+			this.modelsPromise = task.catch((e) => {
+				// 失败后丢弃缓存，允许用户重试
+				this.modelsPromise = undefined;
+				const reason = e instanceof Error ? e.message : String(e);
+				throw new Error(
+					`登录模块加载失败：${reason}。请重试；若持续失败，请使用开发版登录。`,
+				);
+			});
+		}
+		return this.modelsPromise;
+	}
+
+	/**
+	 * 动态加载 pi 的登录实现。
+	 * 不用静态 import：这批模块曾在打包产物里挂住启动路径（pi-catalog.ts 记录的事故）。
+	 */
+	private async loadPiModels(): Promise<ModelsLike> {
+		const timeoutMs = this.opts.importTimeoutMs ?? DEFAULT_IMPORT_TIMEOUT_MS;
+		try {
+			const [modelsMod, allMod] = await withTimeout(
+				Promise.all([
+					import("@earendil-works/pi-ai/models"),
+					import("@earendil-works/pi-ai/providers/all"),
+				]),
+				timeoutMs,
+				`登录模块加载超时（${Math.round(timeoutMs / 1000)}s）`,
+			);
+			const models = modelsMod.createModels({ credentials: this.opts.store });
+			for (const provider of allMod.builtinProviders()) models.setProvider(provider);
+			return models as unknown as ModelsLike;
+		} catch (e) {
+			// 超时/加载失败的原始原因向上抛，由 getModels 统一包装成用户可读文案
+			throw e instanceof Error ? e : new Error(String(e));
+		}
+	}
+}
+
+/** 稳定的设备标识：首次生成后持久化，供 OpenAI 的登录流程识别同一安装 */
+export function defaultDeviceId(dir: string = WA_PI_DIR): string {
+	const file = join(dir, ".wa-pi-device-id");
+	try {
+		if (existsSync(file)) {
+			const value = readFileSync(file, "utf8").trim();
+			if (value) return value;
+		}
+	} catch {
+		/* 读失败则重新生成 */
+	}
+	const id = randomUUID();
+	try {
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, id, { encoding: "utf8", mode: 0o600 });
+	} catch {
+		/* 写失败不阻塞登录，本次会话内仍可用 */
+	}
+	return id;
+}
