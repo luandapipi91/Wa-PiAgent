@@ -60,7 +60,17 @@ export class ProviderStore {
 		await this.persist(list);
 
 		const newSlug = this.slugFor(list, normalized.id);
-		await this.upsertAuth(newSlug, normalized.apiKey);
+		// 接入方式分支：
+		// - oauth：凭证由登录流程写入 auth.json，这里只清掉 wa-pi 以前写的 api_key 条目
+		//   （用户从 API Key 切到账号登录，旧 key 不能再压着 oauth 生效）
+		// - api-key：沿用原行为，但空 key 不写——auth.json 优先级高于 registerProvider 注入值，
+		//   写入空串会让请求带空 Bearer 并静默失败
+		const authKind = normalized.auth ?? "api-key";
+		if (authKind === "oauth") {
+			await this.removeApiKeyEntry(newSlug);
+		} else if (normalized.apiKey.trim()) {
+			await this.upsertAuth(newSlug, normalized.apiKey);
+		}
 		// slug 变更（改名/改预设）时清除旧 slug 下 wa-pi 写入的凭证，避免残留
 		if (prev) {
 			const oldSlug = this.slugFor(before, prev.id);
@@ -136,6 +146,20 @@ export class ProviderStore {
 		if (!slug) return;
 		const data = await this.readAuth();
 		if (data[slug]?.type === "api_key" && data[slug].key === apiKey) {
+			delete data[slug];
+			await this.writeAuth(data);
+		}
+	}
+
+	/**
+	 * 无条件移除 api_key 条目（保留 oauth）。
+	 * 用于「用户显式把接入方式改成账号登录」——此时旧 key 必须让位，否则
+	 * auth.json 的 api_key 会继续优先生效，界面上却显示着账号登录。
+	 */
+	private async removeApiKeyEntry(slug: string | undefined): Promise<void> {
+		if (!slug) return;
+		const data = await this.readAuth();
+		if (data[slug]?.type === "api_key") {
 			delete data[slug];
 			await this.writeAuth(data);
 		}
