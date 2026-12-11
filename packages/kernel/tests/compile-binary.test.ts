@@ -38,6 +38,11 @@ test("buildCompileArgs: 入口是 desktop-server.ts，含 --compile/--smol/--ext
   expect(args).toContain("--compile");
   // 性能体检（2026-11-06）：空载稳态 RSS 727MB→349MB（JSC 惰性 GC 堆水位），--smol 压住峰值
   expect(args).toContain("--smol");
+  // 2026-12-11：bytecode 缓存（热启动 -35%、RSS -20%、产物 +21%，实测）。
+  // 必须显式 format=esm：不给时 bytecode 默认 CJS，产物运行时报
+  // "import.meta is only valid inside modules"。
+  expect(args).toContain("--bytecode");
+  expect(args[args.indexOf("--format") + 1]).toBe("esm");
   expect(args).toContain("--asset");
   expect(args).toContain("/tmp/assets");
   expect(args).toContain("--outfile");

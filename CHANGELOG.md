@@ -1,4 +1,5 @@
 ## 2026-12-11
+- perf(kernel): kernel 单二进制编译加 --bytecode（显式 --format esm）——热启动 1.45s→0.95s（-35%）、启动后 RSS 134MB→108MB（-20%），产物 116MB→141MB（+21%）、构建 +7s；bytecode 默认 CJS 会让产物运行时报 import.meta 错误，必须 format=esm；交叉编译（darwin-arm64/win/linux）与 --asset 资产均验证通过，mac 打包链（x64 zip/dmg）与打包内 kernel 启动冒烟通过
 - fix(frontend): 侧栏「智能体」行去掉鼠标悬停时的整行浅灰高亮（搜索入口保留）；移除会话页/新建页「项目文件」标题栏的搜索放大镜入口（⌘K 与侧栏入口保持）
 - fix(frontend): 浅色主题（light / newspaper / gilded）的文本输入区改用深色 I-beam 鼠标指针——Windows 深色系统下 UA 的文本指针是白色，暖白底上鼠标移进输入框就看不见指针位置；深色主题保持系统光标；主题契约测试 + appearance-themes E2E 各加一例
 - fix(frontend,test): MediaPreviewModal 标注测试的 useDirGallery 打桩补上 `{ canBrowseDir, browseDir }` 契约（此前返回 undefined，组件解构直接抛错导致 18 例红）；前端全量 4071 pass / 2 skip / 0 fail

@@ -98,6 +98,13 @@ export function buildCompileArgs(
 		// 性能体检（2026-11-06）：JSC 惰性 GC 使空闲堆水位停在高点（实测空载稳态 727MB→349MB），
 		// --smol 让编译产物内置激进 GC 策略压住峰值；启动耗时无回退（实测 1.4-2.7s 与常规持平）。
 		"--smol",
+		// bytecode 缓存（2026-12-11 实测，Bun 1.4.5）：热启动 1.45s→0.95s（-35%）、
+		// 启动后 RSS 134MB→108MB（-20%），代价是产物 116MB→141MB（+21%）与构建 +7s。
+		// 必须显式 format=esm：不给时 bytecode 默认 CJS，产物运行时报
+		// "import.meta is only valid inside modules"（实测；入口是 ESM）。
+		"--bytecode",
+		"--format",
+		"esm",
 		...EXTERNAL_PACKAGES.flatMap((p) => ["--external", p]),
 		"--asset",
 		assetDir,
