@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { createProject, deleteAllProviders, ensureProvider, setUiPrefs } from "./helpers";
+import { createProject, deleteAllProviders, ensureProvider, saveProvider, setUiPrefs } from "./helpers";
 
 /**
  * OAuth 账号登录链路（不触网部分）：
@@ -17,26 +17,21 @@ test.describe.serial("供应商账号登录（OAuth）", () => {
 	test("oauth 供应商：未登录态 + 登录弹窗可开可关", async ({ page }) => {
 		await setUiPrefs(page, "zh");
 		await deleteAllProviders();
+		// 必须补一个普通 provider：删光后首启 onboarding 向导会弹出并挡住设置按钮
+		await ensureProvider();
 		await createProject("e2e-oauth", "/tmp/e2e-oauth");
 
 		// 直接打 kernel REST 造数据：oauth 接入方式、无 API Key、pi-messages 协议
-		const res = await page.request.post("http://127.0.0.1:9776/api/providers", {
-			data: {
-				provider: {
-					id: "e2e-radius",
-					name: "Radius",
-					slug: "radius",
-					baseUrl: "https://radius.pi.dev/v1",
-					apiKey: "",
-					api: "pi-messages",
-					auth: "oauth",
-					models: [
-						{ id: "deepseek-v4.1-flash", contextWindow: 1000000, maxTokens: 131072 },
-					],
-				},
-			},
+		await saveProvider({
+			id: "e2e-radius",
+			name: "Radius",
+			slug: "radius",
+			baseUrl: "https://radius.pi.dev/v1",
+			apiKey: "",
+			api: "pi-messages",
+			auth: "oauth",
+			models: [{ id: "deepseek-v4.1-flash", contextWindow: 1000000, maxTokens: 131072 }],
 		});
-		expect(res.ok()).toBe(true);
 
 		await page.goto("/");
 		await expect(page.getByTestId("settings-btn")).toBeVisible({ timeout: 5000 });
