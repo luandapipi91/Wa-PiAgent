@@ -1,5 +1,5 @@
 ## 2026-12-12
-- chore(release): 0.13.2 发版（只改尾号）——收入供应商表单草稿登录（含系统浏览器打开授权链接）+ 会话空闲后台任务提示 + 已登录时「重新登录」入口，并移除误入库的 agent-browser zip；发布说明按实际改动写（新增 3 / 修复 1）
+- chore(release): 0.13.2 发版（只改尾号）——收入供应商表单草稿登录（含系统浏览器打开授权链接）+ 会话空闲后台任务提示 + 已登录时「重新登录」入口，并移除误入库的 agent-browser zip；发布说明按实际改动写（新增 3 / 修复 1）；产物：win exe 199181680、mac x64 dmg 224058698 / zip 224960510、arm64 dmg 215559461 / zip 216183491
 - feat(frontend): 会话空闲但后台任务仍在跑时，消息流末尾显示「完成后自动唤醒本会话」提示（`status=idle && bgRunningCount>0`）；`background_run` 工具描述同步说明该语义；SessionView 组件测试 3 例、shared 描述断言 1 例
 - test(kernel): compile-binary 资产清单断言跟随新增 pi-speed.extension.ts（14→15，expected 数组补项）——资产护栏与清单同步，此前硬编码数量过期导致 kernel 测试必红
 - chore(release): 0.13.1 发版（co 指定版本号）——随包收入供应商 OAuth 账号登录（feature/provider-oauth，24 提交）、pi-speed 生成速度扩展、pi 1.9.1 升级与 OAuth 弹窗闭环修复，共 33 个提交；发布说明按实际改动写（新增 2 / 改进 1 / 修复 3）；产物大小见下条
