@@ -27,6 +27,16 @@ function setupNativeDialogs({ dialog, shell, ipcMain, BrowserWindow }) {
 		}
 		return false;
 	});
+
+	// shell:open-external：OAuth 授权链接/设备码验证页 → 系统默认浏览器。
+	// 只放行 http/https，不把任意协议（file://、自定义 scheme）交给系统。
+	ipcMain.handle("shell:open-external", (_event, url) => {
+		if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+			void shell.openExternal(url);
+			return true;
+		}
+		return false;
+	});
 }
 
 module.exports = { setupNativeDialogs };

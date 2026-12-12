@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld("waPiApp", {
 	// 在系统文件管理器定位路径：技能「打开技能文件夹」
 	showItemInFolder: (filePath) =>
 		ipcRenderer.invoke("shell:show-item-in-folder", filePath),
+	// 用系统默认浏览器打开链接：OAuth 授权链接/设备码验证页
+	openExternal: (url) => ipcRenderer.invoke("shell:open-external", url),
 });
 
 // 外链子窗口地址栏（link-window.html）专用：加载/同步地址。

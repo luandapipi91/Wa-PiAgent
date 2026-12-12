@@ -687,6 +687,19 @@ export const SessionView = memo(function SessionView({
 				)}
 
 				<MessageList sessionId={sessionId} />
+				{/* 回合已结束但后台任务还在跑：提示任务完成后会自动唤醒本会话 */}
+				{status === "idle" && bgRunningCount > 0 && (
+					<div
+						data-testid="bg-idle-hint"
+						className="flex items-center gap-3 px-4 py-2 select-none"
+					>
+						<span className="h-px flex-1 bg-hairline" />
+						<span className="text-[calc(11.5px*var(--font-scale))] text-tertiary whitespace-nowrap">
+							{t("background.idleHint", { count: bgRunningCount })}
+						</span>
+						<span className="h-px flex-1 bg-hairline" />
+					</div>
+				)}
 				<AskDock sessionId={sessionId} />
 				{/* 扩展 setWidget：展开块在 Composer 前占位；chip 队列悬浮贴 Composer 上沿。
 				    Composer 作为 children 传入，ExtWidgetDock 用 relative 层包住它，

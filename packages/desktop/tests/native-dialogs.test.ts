@@ -19,6 +19,9 @@ function makeHarness(showOpenDialogResult?: ShowOpenDialogResult) {
 		showItemInFolder: (p: string) => {
 			calls.push(["showItemInFolder", p]);
 		},
+		openExternal: (url: string) => {
+			calls.push(["openExternal", url]);
+		},
 	};
 	const ipcMain = {
 		handle: (name: string, fn: (...args: any[]) => any) => {
@@ -35,13 +38,34 @@ function makeHarness(showOpenDialogResult?: ShowOpenDialogResult) {
 
 const SENDER = { sender: { id: 1 } };
 
-test("注册三个 IPC handler", () => {
+test("注册四个 IPC handler", () => {
 	const { handlers } = makeHarness();
 	expect([...handlers.keys()].sort()).toEqual([
 		"dialog:open-directory",
 		"dialog:open-files",
+		"shell:open-external",
 		"shell:show-item-in-folder",
 	]);
+});
+
+test("shell:open-external 用系统默认浏览器打开 http/https 链接", async () => {
+	const { handlers, calls } = makeHarness();
+	const result = await handlers.get("shell:open-external")!(
+		SENDER,
+		"https://radius.earendil.com/pair",
+	);
+	expect(result).toBe(true);
+	expect(calls).toContainEqual(["openExternal", "https://radius.earendil.com/pair"]);
+});
+
+test("shell:open-external 拒绝非 http/https（不把任意协议交给系统）", async () => {
+	const { handlers, calls } = makeHarness();
+	const result = await handlers.get("shell:open-external")!(
+		SENDER,
+		"file:///C:/Windows/notepad.exe",
+	);
+	expect(result).toBe(false);
+	expect(calls.some(([name]) => name === "openExternal")).toBe(false);
 });
 
 test("dialog:open-files 取消返回空数组", async () => {

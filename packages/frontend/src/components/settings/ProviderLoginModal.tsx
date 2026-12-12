@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal } from "../ui/Modal";
 import { ProgressBar } from "../ui/ProgressBar";
 import { useTranslation } from "../../i18n/useTranslation";
+import { openExternal } from "../../util/open-external";
 import type { ProviderLoginState } from "../../store/providers";
 
 interface Props {
@@ -35,12 +36,22 @@ export function ProviderLoginModal({
   onDone,
   onSwitchToBrowser,
   onSwitchToDeviceCode,
-  autoCloseMs = 1200,
+  autoCloseMs = 5000,
 }: Props) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState("");
 
   const done = !state.pending && !state.error && !state.prompt && !state.device;
+
+  // 授权链接/设备码验证页：到达即用系统浏览器打开（同一 URL 只自动开一次，
+  // 避免 SSE 重放或重渲染反复弹浏览器）。用户可用「重新打开」手动再开。
+  const authUrl = state.url ?? state.device?.verificationUri;
+  const autoOpened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!authUrl || autoOpened.current === authUrl) return;
+    autoOpened.current = authUrl;
+    openExternal(authUrl);
+  }, [authUrl]);
 
   // 成功态：停一会儿让用户看到 ✓，然后自动关闭
   // （否则成功界面会同时留着「配对码 + 等待授权」）
@@ -96,14 +107,23 @@ export function ProviderLoginModal({
                 {t("settings.provider.loginCopyCode")}
               </button>
             </div>
-            <a
-              href={state.device.verificationUri}
-              target="_blank"
-              rel="noreferrer"
-              className="text-xs underline text-secondary"
-            >
-              {state.device.verificationUri}
-            </a>
+            <div className="flex items-center gap-2">
+              <a
+                href={state.device.verificationUri}
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs underline break-all text-secondary"
+              >
+                {state.device.verificationUri}
+              </a>
+              <button
+                onClick={() => openExternal(state.device!.verificationUri)}
+                data-testid="provider-login-reopen-link"
+                className="shrink-0 px-2 py-0.5 rounded-sm text-xs border border-hairline text-secondary hover:text-primary"
+              >
+                {t("settings.provider.loginOpenLink")}
+              </button>
+            </div>
           </div>
         )}
 
@@ -119,6 +139,13 @@ export function ProviderLoginModal({
             >
               {state.url}
             </a>
+            <button
+              onClick={() => openExternal(state.url!)}
+              data-testid="provider-login-reopen-link"
+              className="self-start px-2 py-1 rounded-sm text-xs border border-hairline text-secondary hover:text-primary"
+            >
+              {t("settings.provider.loginOpenLink")}
+            </button>
           </div>
         )}
 

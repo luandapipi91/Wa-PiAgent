@@ -46,19 +46,34 @@ mock.module("../../api-client", () => ({
 	ApiError: class ApiError extends Error {},
 }));
 
+/** 可被用例改写的 store 视图（登录会话/鉴权状态由用例注入） */
+const storeState: any = {};
+function resetStoreState() {
+	storeState.save = mock(async () => ({}));
+	storeState.test = mock(async () => ({ ok: true }));
+	storeState.login = mock(async () => {});
+	storeState.discardDraft = mock(async () => {});
+	storeState.answer = mock(async () => {});
+	storeState.cancel = mock(async () => {});
+	storeState.authStatuses = {};
+	storeState.loginStates = {};
+}
+resetStoreState();
+
+const storeHook: any = (selector?: (s: unknown) => unknown) =>
+	selector ? selector(storeState) : storeState;
+storeHook.getState = () => storeState;
+
 mock.module("../../store/providers", () => ({
-	useProvidersStore: (selector?: (s: unknown) => unknown) => {
-		const state = {
-			save: mock(async () => ({})),
-			test: mock(async () => ({ ok: true })),
-		};
-		return selector ? selector(state) : state;
-	},
+	useProvidersStore: storeHook,
 }));
 
 const { ProviderForm } = await import("./ProviderForm");
 
-afterEach(() => cleanup());
+afterEach(() => {
+	cleanup();
+	resetStoreState();
+});
 
 test("模型快捷下拉：预设里混入缺 maxTokens 的 classifier 条目时显示占位而不是崩", async () => {
 	render(<ProviderForm onSaved={() => {}} />);
@@ -144,4 +159,99 @@ test("API 格式可选 pi-messages", async () => {
 	render(<ProviderForm onSaved={() => {}} />);
 	await act(async () => {});
 	expect(screen.getByTestId("field-api-pi-messages")).toBeTruthy();
+});
+
+// ===== 新建供应商：表单内直接登录（草稿，不写 auth.json） =====
+
+test("账号登录：支持 OAuth 的预设显示登录按钮，点击按草稿模式发起登录", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectRadiusPreset();
+	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
+
+	fireEvent.click(screen.getByTestId("provider-form-login-btn"));
+	expect(storeState.login).toHaveBeenCalledWith("radius", undefined, { draft: true });
+	expect(screen.getByTestId("provider-login-modal")).toBeTruthy();
+});
+
+test("草稿登录成功：登录区块显示「已登录 · 保存后生效」", async () => {
+	storeState.loginStates = {
+		radius: { pending: false, draftId: "draft-1" },
+	};
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectRadiusPreset();
+	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
+
+	const block = screen.getByTestId("provider-auth-block");
+	expect(block.textContent).toContain("已登录");
+	expect(block.textContent).toContain("保存后生效");
+	expect(screen.queryByTestId("provider-form-login-btn")).toBeNull();
+});
+
+test("保存时把草稿 draftId 一并提交给 store.save", async () => {
+	storeState.loginStates = {
+		radius: { pending: false, draftId: "draft-1" },
+	};
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectRadiusPreset();
+	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
+	fireEvent.change(screen.getByTestId("tag-input-field"), {
+		target: { value: "deepseek-v4.1-flash" },
+	});
+	fireEvent.keyDown(screen.getByTestId("tag-input-field"), { key: "Enter" });
+
+	fireEvent.click(screen.getByTestId("provider-save-btn"));
+	expect(storeState.save).toHaveBeenCalledWith(
+		expect.objectContaining({ slug: "radius", auth: "oauth" }),
+		"draft-1",
+	);
+});
+
+test("未保存就关闭表单：丢弃草稿凭证（不写 auth.json）", async () => {
+	storeState.loginStates = {
+		radius: { pending: false, draftId: "draft-1" },
+	};
+	const { unmount } = render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectRadiusPreset();
+	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
+
+	unmount();
+	expect(storeState.discardDraft).toHaveBeenCalledWith("draft-1");
+});
+
+test("草稿登录 + 误报的 authStatus：仍显示「已登录 · 保存后生效」", async () => {
+	storeState.authStatuses = {
+		radius: { provider: "radius", kind: "oauth", configured: true },
+	};
+	storeState.loginStates = {
+		radius: { pending: false, draftId: "draft-1" },
+	};
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectRadiusPreset();
+	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
+
+	const block = screen.getByTestId("provider-auth-block");
+	expect(block.textContent).toContain("保存后生效");
+});
+
+test("已登录（auth.json 有凭证）：仍显示「重新登录」入口，点击走草稿", async () => {
+	storeState.authStatuses = {
+		radius: { provider: "radius", kind: "oauth", configured: true },
+	};
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectRadiusPreset();
+	fireEvent.click(screen.getByTestId("field-authKind-oauth"));
+
+	const block = screen.getByTestId("provider-auth-block");
+	expect(block.textContent).toContain("已登录");
+
+	const btn = screen.getByTestId("provider-form-login-btn");
+	expect(btn.textContent).toContain("重新登录");
+	fireEvent.click(btn);
+	expect(storeState.login).toHaveBeenCalledWith("radius", undefined, { draft: true });
 });

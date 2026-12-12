@@ -2815,6 +2815,17 @@ export class WSServer {
 			}
 			case "provider:save": {
 				await this.opts.providerStore.save(event.provider);
+				// 新建供应商的草稿登录凭证：保存时才落 auth.json（未保存不写 pi 配置）。
+				// takeDraft 是取值即删（幂等）；slug 不一致时 commit 返回 false，草稿一并丢弃。
+				if (event.draftId) {
+					const draft = this.loginManager.takeDraft(event.draftId);
+					if (draft) {
+						await this.opts.providerStore.commitDraftCredential(
+							event.provider.id,
+							draft,
+						);
+					}
+				}
 				await ensureProviderExtensionRegistered(
 					this.opts.providerStore,
 					this.opts.generatedDir,
@@ -2853,6 +2864,7 @@ export class WSServer {
 				// 回 loginId，后续进度走 SSE provider:login 事件。
 				const { loginId } = await this.loginManager.start(event.slug, {
 					...(event.prefer ? { prefer: event.prefer } : {}),
+					...(event.draft ? { draft: true } : {}),
 				});
 				reply({ type: "provider:login-start", slug: event.slug, loginId });
 				break;
@@ -2874,6 +2886,11 @@ export class WSServer {
 			}
 			case "provider:cancel-login": {
 				await this.loginManager.cancel(event.loginId, event.slug);
+				break;
+			}
+			case "provider:discard-draft": {
+				// 新建供应商取消/关表单：丢弃暂存在内核内存的草稿凭证（无 reply → 200 {ok:true}）
+				this.loginManager.dropDraft(event.draftId);
 				break;
 			}
 			case "provider:logout": {

@@ -14,7 +14,11 @@ export const registerProviderRoutes: RouteRegistrar = (
   );
   r.add("POST", "/api/providers", async (req) => {
     const b = await readJsonBody(req);
-    return callApi({ type: "provider:save", provider: b.provider });
+    return callApi({
+      type: "provider:save",
+      provider: b.provider,
+      ...(typeof b.draftId === "string" && b.draftId ? { draftId: b.draftId } : {}),
+    });
   });
   r.add("DELETE", "/api/providers/:name", async (_req, p) =>
     callApi({ type: "provider:delete", id: p.name }),
@@ -45,6 +49,7 @@ export const registerProviderRoutes: RouteRegistrar = (
         ...(b.prefer === "browser" || b.prefer === "device-code"
           ? { prefer: b.prefer }
           : {}),
+        ...(b.draft === true ? { draft: true } : {}),
       },
       { responseTypes: ["provider:login-start"] },
     );
@@ -71,5 +76,10 @@ export const registerProviderRoutes: RouteRegistrar = (
   );
   r.add("POST", "/api/providers/:name/logout", async (_req, p) =>
     callApi({ type: "provider:logout", slug: p.name }),
+  );
+
+  // 新建供应商取消/关闭表单：丢弃草稿登录暂存在内核内存的凭证
+  r.add("POST", "/api/providers/draft/:draftId/discard", async (_req, p) =>
+    callApi({ type: "provider:discard-draft", draftId: p.draftId }),
   );
 };

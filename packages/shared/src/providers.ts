@@ -93,6 +93,8 @@ export interface ProviderListEvent {
 export interface ProviderSaveEvent {
  type: "provider:save";
  provider: ModelProvider; // 有 id 则更新，无则新增
+ /** 新建供应商时草稿登录返回的凭证 id：保存时一并落 auth.json */
+ draftId?: string;
 }
 export interface ProviderDeleteEvent {
  type: "provider:delete";
@@ -133,6 +135,8 @@ export interface ProviderLoginStartEvent {
  slug: string;
  /** 首选登录方式（用户点「改用浏览器登录」时带 browser） */
  prefer?: "browser" | "device-code";
+ /** 草稿登录：新建供应商未保存时登录，凭证暂存内核内存，保存时才写 auth.json */
+ draft?: boolean;
 }
 export interface ProviderLoginAnswerEvent {
  type: "provider:login-answer";
@@ -149,6 +153,10 @@ export interface ProviderCancelLoginEvent {
 export interface ProviderLogoutEvent {
  type: "provider:logout";
  slug: string;
+}
+export interface ProviderDiscardDraftEvent {
+ type: "provider:discard-draft";
+ draftId: string;
 }
 
 export interface ProviderLoginStartResult {
@@ -207,6 +215,8 @@ export interface ProviderLoginEvent {
  message?: string;
  /** phase === "ok" 时携带最新鉴权状态 */
  authStatus?: ProviderAuthStatus;
+ /** 草稿登录成功时携带：保存供应商时把它回传给 provider:save，凭证才会落 auth.json */
+ draftId?: string;
 }
 
 // 单个供应商预设（聚合自 SDK 内置模型，结构和原 ProviderPreset 对齐）

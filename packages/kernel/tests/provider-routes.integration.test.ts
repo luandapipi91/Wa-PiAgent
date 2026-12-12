@@ -47,6 +47,18 @@ const ready = (async () => {
 	base = `http://127.0.0.1:${kernel.port}`;
 })();
 
+test("POST /api/providers/draft/:id/discard → 200（幂等，未知草稿也安全）", async () => {
+	await ready;
+	for (let i = 0; i < 2; i++) {
+		const res = await fetch(`${base}/api/providers/draft/nope/discard`, {
+			method: "POST",
+		});
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as any;
+		expect(body.ok).toBe(true);
+	}
+});
+
 afterAll(async () => {
 	await ready.catch(() => {});
 	await kernel?.stop?.();
