@@ -32,6 +32,8 @@ export interface ProviderLoginState {
   };
   message?: string;
   error?: string;
+  /** 草稿登录成功后的凭证 id（新建表单保存时回传内核，凭证才落 auth.json） */
+  draftId?: string;
 }
 
 interface ProvidersState {
@@ -44,16 +46,26 @@ interface ProvidersState {
   /** 首次 load() 返回合法 providers 数组才为 true（App 首次启动引导据此判定，避免 mount 闪弹/SSE 早到事件误触发） */
   loaded: boolean;
   load: () => void;
-  save: (p: ModelProvider) => void;
+  save: (p: ModelProvider, draftId?: string) => Promise<void>;
   remove: (id: string) => void;
   setProviders: (
     ps: ModelProvider[],
     authStatuses?: Record<string, ProviderAuthStatus>,
   ) => void;
   setLoginEvent: (event: ProviderLoginEvent) => void;
-  login: (slug: string, prefer?: "browser" | "device-code") => Promise<void>;
+  login: (
+    slug: string,
+    prefer?: "browser" | "device-code",
+    options?: { draft?: boolean },
+  ) => Promise<void>;
+  /** 丢弃草稿登录凭证（新建表单取消/关闭时；幂等） */
+  discardDraft: (draftId: string) => Promise<void>;
   /** 切换登录方式：结束当前会话，带 prefer 重新发起（浏览器 ↔ 配对码双向闭环） */
-  switchMethod: (slug: string, prefer: "browser" | "device-code") => Promise<void>;
+  switchMethod: (
+    slug: string,
+    prefer: "browser" | "device-code",
+    options?: { draft?: boolean },
+  ) => Promise<void>;
   answer: (
     slug: string,
     loginId: string,
@@ -89,8 +101,12 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
       })
       .catch(() => set({ loading: false }));
   },
-  save: (p) => {
-    void api.post("/api/providers", { provider: p });
+  save: async (p, draftId) => {
+    // 返回 Promise：新建表单保存时要把草稿凭证一并提交，调用方需等保存完成再关表单
+    await api.post("/api/providers", {
+      provider: p,
+      ...(draftId ? { draftId } : {}),
+    });
   },
   remove: (id) => {
     void api.del(`/api/providers/${encode(id)}`);
@@ -117,11 +133,16 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
       next.device = undefined;
       next.url = undefined;
       next.message = undefined;
+      // 草稿登录：保存供应商时把它回传内核，凭证才写 auth.json
+      next.draftId = event.draftId;
       set((s) => ({
         loginStates: { ...s.loginStates, [event.slug]: next },
-        authStatuses: event.authStatus
-          ? { ...s.authStatuses, [event.slug]: event.authStatus }
-          : s.authStatuses,
+        // 草稿登录的凭证还没落 auth.json：不能把它写进真实鉴权状态，
+        // 否则卡片会显示「已登录」而实际不可用（用户明确要求未保存不写 pi 配置）
+        authStatuses:
+          event.authStatus && !event.draftId
+            ? { ...s.authStatuses, [event.slug]: event.authStatus }
+            : s.authStatuses,
       }));
       return;
     }
@@ -145,18 +166,21 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
     if (event.phase === "device_code" || event.phase === "auth_url") next.prompt = undefined;
     set((s) => ({ loginStates: { ...s.loginStates, [event.slug]: next } }));
   },
-  login: async (slug, prefer) => {
+  login: async (slug, prefer, options) => {
     set((s) => ({
       loginStates: {
         ...s.loginStates,
-        // loginId 显式清空：旧会话的迟到事件靠它过滤，不能被上一次的残留值命中
-        [slug]: { pending: true, error: undefined, loginId: undefined },
+        // loginId 显式清空：旧会话的迟到事件靠它过滤，不能被上一次的残留值命中。
+        // draftId 也清空：新一次登录不能复用上一次未提交的草稿凭证
+        [slug]: { pending: true, error: undefined, loginId: undefined, draftId: undefined },
       },
     }));
     try {
       const res = (await api.post(
         `/api/providers/${encode(slug)}/login`,
-        prefer ? { prefer } : undefined,
+        prefer || options?.draft
+        ? { ...(prefer ? { prefer } : {}), ...(options?.draft ? { draft: true } : {}) }
+        : undefined,
       )) as { loginId?: string };
       set((s) => ({
         loginStates: {
@@ -209,7 +233,7 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
       return { loginStates: { ...s.loginStates, [slug]: { ...cur, prompt: undefined } } };
     });
   },
-  switchMethod: async (slug, prefer) => {
+  switchMethod: async (slug, prefer, options) => {
     const loginId = get().loginStates[slug]?.loginId;
     if (loginId) {
       // 取消失败（会话已结束/已超时）不影响重新发起
@@ -217,10 +241,29 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
         .post(`/api/providers/${encode(slug)}/login/${encode(loginId)}/cancel`)
         .catch(() => {});
     }
-    await get().login(slug, prefer);
+    await get().login(slug, prefer, options);
   },
   cancel: async (slug, loginId) => {
     await api.post(`/api/providers/${encode(slug)}/login/${encode(loginId)}/cancel`);
+  },
+  discardDraft: async (draftId) => {
+    // 草稿可能已被保存提交/已过期：失败静默（丢弃是幂等的清理动作）
+    await api
+      .post(`/api/providers/draft/${encode(draftId)}/discard`)
+      .catch(() => {});
+    // 清掉本地草稿标记：否则再次打开表单会显示「已登录 · 保存后生效」，
+    // 但内核里的草稿已经被丢弃了
+    set((s) => {
+      let changed = false;
+      const next = { ...s.loginStates };
+      for (const [slug, state] of Object.entries(next)) {
+        if (state.draftId === draftId) {
+          next[slug] = { ...state, draftId: undefined };
+          changed = true;
+        }
+      }
+      return changed ? { loginStates: next } : s;
+    });
   },
   logout: async (slug) => {
     const res = (await api.post(`/api/providers/${encode(slug)}/logout`)) as {

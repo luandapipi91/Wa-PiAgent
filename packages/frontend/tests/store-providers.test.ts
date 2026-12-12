@@ -174,3 +174,95 @@ test("setLoginEvent：旧 loginId 的迟到事件不污染新会话", () => {
   } as any);
   expect(useProvidersStore.getState().loginStates.radius?.error).toBeUndefined();
 });
+
+// ===== 新建供应商草稿登录（未保存不写 auth.json）=====
+
+test("login 带 draft：POST body { draft: true }", async () => {
+  await useProvidersStore.getState().login("radius", undefined, { draft: true });
+  expect(calls).toEqual([
+    { method: "post", path: "/api/providers/radius/login", body: { draft: true } },
+  ]);
+});
+
+test("save 带 draftId：POST body 携带 draftId", async () => {
+  const p = sampleProvider();
+  await useProvidersStore.getState().save(p, "draft-1");
+  expect(calls).toEqual([
+    { method: "post", path: "/api/providers", body: { provider: p, draftId: "draft-1" } },
+  ]);
+});
+
+test("save 不带 draftId：body 不带该字段", async () => {
+  const p = sampleProvider();
+  await useProvidersStore.getState().save(p);
+  expect(calls).toEqual([
+    { method: "post", path: "/api/providers", body: { provider: p } },
+  ]);
+});
+
+test("discardDraft 发 POST /api/providers/draft/:id/discard", async () => {
+  await useProvidersStore.getState().discardDraft("draft-1");
+  expect(calls).toEqual([
+    { method: "post", path: "/api/providers/draft/draft-1/discard", body: undefined },
+  ]);
+});
+
+test("setLoginEvent ok 带 draftId：写入 loginStates；再次 login 清空", async () => {
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login",
+    slug: "radius",
+    loginId: "l1",
+    phase: "ok",
+    draftId: "l1",
+  } as any);
+  expect(useProvidersStore.getState().loginStates.radius?.draftId).toBe("l1");
+
+  await useProvidersStore.getState().login("radius");
+  expect(useProvidersStore.getState().loginStates.radius?.draftId).toBeUndefined();
+});
+
+test("草稿登录的 ok 不更新 authStatuses（凭证还没落 auth.json，卡片不能装作已登录）", () => {
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login",
+    slug: "radius",
+    loginId: "l1",
+    phase: "ok",
+    draftId: "l1",
+    authStatus: { provider: "radius", kind: "oauth", configured: true },
+  } as any);
+  expect(useProvidersStore.getState().authStatuses.radius).toBeUndefined();
+  // 非草稿（卡片登录）仍写入
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login",
+    slug: "radius",
+    loginId: "l2",
+    phase: "ok",
+    authStatus: { provider: "radius", kind: "oauth", configured: true },
+  } as any);
+  expect(useProvidersStore.getState().authStatuses.radius?.configured).toBe(true);
+});
+
+test("丢弃草稿后清掉 loginStates 里的 draftId（再次打开表单不显示假已登录）", async () => {
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login",
+    slug: "radius",
+    loginId: "l1",
+    phase: "ok",
+    draftId: "l1",
+  } as any);
+  expect(useProvidersStore.getState().loginStates.radius?.draftId).toBe("l1");
+
+  await useProvidersStore.getState().discardDraft("l1");
+  expect(useProvidersStore.getState().loginStates.radius?.draftId).toBeUndefined();
+});
+
+test("switchMethod 带 draft：重新发起的登录仍走草稿（不写 auth.json）", async () => {
+  useProvidersStore.setState({
+    loginStates: { radius: { pending: true, loginId: "old" } },
+  } as any);
+  await useProvidersStore.getState().switchMethod("radius", "browser", { draft: true });
+  expect(calls).toEqual([
+    { method: "post", path: "/api/providers/radius/login/old/cancel", body: undefined },
+    { method: "post", path: "/api/providers/radius/login", body: { prefer: "browser", draft: true } },
+  ]);
+});

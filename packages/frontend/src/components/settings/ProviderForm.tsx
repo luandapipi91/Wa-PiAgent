@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "../../i18n/useTranslation";
 import { TagInput } from "../ui/TagInput";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { ProviderLoginModal } from "./ProviderLoginModal";
 import { useProvidersStore } from "../../store/providers";
 import { useToastStore } from "../../store/toast";
 import { formatKernelError } from "../../util/kernel-error";
@@ -199,7 +200,7 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
   const valid =
     name.trim() && baseUrl.trim() && (authKind === "oauth" || apiKey.trim()) && modelIds.length > 0;
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!valid) return;
     const provider: ModelProvider = {
       id: initial?.id ?? crypto.randomUUID(),
@@ -212,12 +213,37 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
       // slug：预设来源 = 内置 provider id（对齐 extension 注册）；自定义时 undefined
       ...(slug ? { slug } : {}),
     };
-    save(provider);
+    // 草稿登录成功但还没保存：把 draftId 一并提交，内核在保存后才写 auth.json
+    await save(provider, draftId);
     onSaved();
   };
 
   const authStatuses = useProvidersStore((s) => s.authStatuses);
   const authStatus = slug ? authStatuses?.[slug] : undefined;
+
+  // 新建表单里直接登录：走草稿模式（凭证暂存内核内存，保存时才写 auth.json）
+  const loginStates = useProvidersStore((s) => s.loginStates);
+  const login = useProvidersStore((s) => s.login);
+  const switchMethod = useProvidersStore((s) => s.switchMethod);
+  const discardDraft = useProvidersStore((s) => s.discardDraft);
+  const answer = useProvidersStore((s) => s.answer);
+  const cancel = useProvidersStore((s) => s.cancel);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const loginState = slug ? loginStates?.[slug] : undefined;
+  const draftId = loginState?.draftId;
+
+  // 关闭/保存卸载表单时：结束进行中的登录、丢弃没提交的草稿（保存成功后是幂等空操作）
+  const slugRef = useRef(slug);
+  slugRef.current = slug;
+  useEffect(
+    () => () => {
+      const st = useProvidersStore.getState();
+      const cur = slugRef.current ? st.loginStates[slugRef.current] : undefined;
+      if (cur?.pending && cur.loginId) void st.cancel(slugRef.current!, cur.loginId);
+      if (cur?.draftId) void st.discardDraft(cur.draftId);
+    },
+    [],
+  );
 
   // 切换接入方式会覆盖 auth.json 里的凭证（一个 provider 只有一份），先二次确认
   const [pendingAuthKind, setPendingAuthKind] = useState<ProviderAuthKind | null>(null);
@@ -389,16 +415,48 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
         ) : (
           <div
             data-testid="provider-auth-block"
-            className="flex flex-col gap-1 rounded-sm border border-dashed border-hairline p-2"
+            className="flex flex-col gap-2 rounded-sm border border-dashed border-hairline p-2"
           >
-            <span className="text-xs text-secondary">
-              {authStatus?.configured
-                ? t("settings.provider.authLoggedIn")
-                : t("settings.provider.authNotLoggedIn")}
-            </span>
-            <span className="text-xs text-tertiary">
-              {t("settings.provider.authOauthHint")}
-            </span>
+            <div className="flex flex-col gap-2 min-w-0">
+              <span className="text-xs text-secondary">
+                {draftId
+                  ? t("settings.provider.authLoggedInPendingSave")
+                  : authStatus?.configured
+                    ? t("settings.provider.authLoggedIn")
+                    : t("settings.provider.authNotLoggedIn")}
+              </span>
+              {/* hint 与按钮同一行：按钮与这句提示垂直居中对齐 */}
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-tertiary min-w-0 flex-1">
+                  {canUseOAuth
+                    ? t("settings.provider.authOauthHint")
+                    : t("settings.provider.authOauthUnsupported")}
+                </span>
+                {!draftId && canUseOAuth && slug && (
+              <button
+                data-testid="provider-form-login-btn"
+                onClick={() => {
+                  setLoginOpen(true);
+                  void login(slug, undefined, { draft: true });
+                }}
+                className={
+                  authStatus?.configured
+                    ? "shrink-0 inline-flex h-5 items-center px-2 rounded-sm text-xs leading-none border border-hairline text-secondary hover:text-primary"
+                    : "shrink-0 inline-flex h-5 items-center px-2 rounded-sm text-xs leading-none border-0 cursor-pointer"
+                }
+                style={
+                  authStatus?.configured
+                    ? undefined
+                    : { background: "var(--brand)", color: "var(--on-brand)" }
+                }
+                  >
+                    {authStatus?.configured
+                      ? t("settings.provider.relogin")
+                      : t("settings.provider.login")}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         )}
         <div className="flex flex-col gap-1">
@@ -642,6 +700,24 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
           </button>
         </div>
       </div>
+      {loginOpen && slug && (
+        <ProviderLoginModal
+          slug={slug}
+          state={loginStates[slug] ?? { pending: true }}
+          onAnswer={(promptId, value) => {
+            const loginId = loginStates[slug]?.loginId;
+            if (loginId) void answer(slug, loginId, promptId, value);
+          }}
+          onCancel={() => {
+            const loginId = loginStates[slug]?.loginId;
+            if (loginId) void cancel(slug, loginId);
+            setLoginOpen(false);
+          }}
+          onDone={() => setLoginOpen(false)}
+          onSwitchToBrowser={() => void switchMethod(slug, "browser", { draft: true })}
+          onSwitchToDeviceCode={() => void switchMethod(slug, "device-code", { draft: true })}
+        />
+      )}
       {pendingAuthKind && (
         <ConfirmDialog
           title={t("settings.provider.authSwitchConfirmTitle")}

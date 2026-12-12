@@ -9,6 +9,7 @@ import type {
 	ProviderLoginStartEvent,
 	ProviderLoginAnswerEvent,
 	ProviderCancelLoginEvent,
+	ProviderDiscardDraftEvent,
 	ProviderLogoutEvent,
 	ProviderListResult,
 	ProviderTestResult,
@@ -1332,6 +1333,7 @@ export type WSClientEvent =
 	| ProviderLoginStartEvent
 	| ProviderLoginAnswerEvent
 	| ProviderCancelLoginEvent
+	| ProviderDiscardDraftEvent
 	| ProviderLogoutEvent
 	| ModelPresetsRequest
 	| SkillListEvent

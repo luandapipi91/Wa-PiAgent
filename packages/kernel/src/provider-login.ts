@@ -23,6 +23,67 @@ type ModelsLike = {
 const DEFAULT_IMPORT_TIMEOUT_MS = 15_000;
 /** 登录会话默认上限：与设备码/回调的等待时长同量级，且不无限占端口 */
 const DEFAULT_SESSION_TTL_MS = 10 * 60 * 1000;
+/** 草稿凭证默认保留时长：用户新建供应商后没点保存，内存里的登录不能无限留着 */
+const DEFAULT_DRAFT_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * 草稿登录用的隔离凭证存储：读穿透真实存储，写只进内存。
+ * pi 的 login 成功后会把凭证写进注入的 credentials，新建供应商还没保存时
+ * 不能落 auth.json（用户明确要求），所以这里拦下写操作，等保存时再提交。
+ */
+function createDraftCredentialStore(real: CredentialStoreLike) {
+	const entries = new Map<string, { present: boolean; credential?: any }>();
+
+	const read = async (providerId: string): Promise<any> => {
+		const entry = entries.get(providerId);
+		if (entry) return entry.present ? entry.credential : undefined;
+		return real.read(providerId);
+	};
+
+	const store: CredentialStoreLike = {
+		read,
+		async list() {
+			const merged = new Map<string, any>();
+			for (const info of await real.list()) merged.set(info.providerId, info);
+			for (const [providerId, entry] of entries) {
+				if (entry.present) {
+					merged.set(providerId, {
+						providerId,
+						type: entry.credential?.type,
+					});
+				} else {
+					merged.delete(providerId);
+				}
+			}
+			return [...merged.values()] as any;
+		},
+		async modify(providerId, fn) {
+			const current = await read(providerId);
+			const next = await fn(current);
+			// 与 pi 契约一致：回调返回 undefined = 不改动
+			if (next === undefined) return current;
+			entries.set(providerId, { present: true, credential: next });
+			return next;
+		},
+		async delete(providerId) {
+			entries.set(providerId, { present: false });
+		},
+	};
+
+	return {
+		store,
+		credentialOf: (providerId: string): any => {
+			const entry = entries.get(providerId);
+			return entry?.present ? entry.credential : undefined;
+		},
+	};
+}
+
+interface DraftCredential {
+	slug: string;
+	credential: any;
+	expiresAt: number;
+}
 
 /** 把「加载 pi 登录模块」限制在超时内；挂住时给用户可操作的提示 */
 function withTimeout<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
@@ -55,6 +116,8 @@ interface LoginSession {
 	prefer?: "browser" | "device-code";
 	/** 是否已用掉 prefer（只作用于首个 select） */
 	preferUsed?: boolean;
+	/** 草稿登录：凭证只进隔离存储，不写 auth.json */
+	draft?: boolean;
 }
 
 export interface LoginManagerOptions {
@@ -62,9 +125,11 @@ export interface LoginManagerOptions {
 	emit: (event: ProviderLoginEvent) => void;
 	/** 凭证存储（生产是 FileCredentialStore） */
 	store: CredentialStoreLike;
-	/** 测试注入；生产默认为「动态 import pi-ai + 超时」 */
-	modelsFactory?: () => Promise<ModelsLike>;
+	/** 测试注入；生产默认为「动态 import pi-ai + 超时」。参数是该次登录使用的凭证存储（草稿模式会传隔离存储） */
+	modelsFactory?: (store: CredentialStoreLike) => Promise<ModelsLike>;
 	importTimeoutMs?: number;
+	/** 草稿凭证保留时长（默认 30 分钟） */
+	draftTtlMs?: number;
 	/** 稳定的设备标识（OpenAI 的登录流程需要）；默认持久化到 WA_PI_DIR */
 	deviceId?: () => string;
 	/** 登录成功后回填鉴权状态；默认返回 oauth/configured */
@@ -76,13 +141,15 @@ export interface LoginManagerOptions {
 export class LoginManager {
 	private readonly sessions = new Map<string, LoginSession>();
 	private modelsPromise: Promise<ModelsLike> | undefined;
+	/** 草稿登录成功后暂存的凭证（draftId → 凭证），保存供应商时取走写 auth.json */
+	private readonly drafts = new Map<string, DraftCredential>();
 
 	constructor(private readonly opts: LoginManagerOptions) {}
 
 	/** 发起一次登录，立即返回 loginId（流程在后台跑，事件经 emit 推送） */
 	async start(
 		slug: string,
-		options?: { prefer?: "browser" | "device-code" },
+		options?: { prefer?: "browser" | "device-code"; draft?: boolean },
 	): Promise<{ loginId: string }> {
 		// 同 slug 的旧会话先结束：固定端口的 provider（openai 1455 / radius 1456）
 		// 第二个会话会直接报端口占用，界面上看不到真正原因。
@@ -96,6 +163,7 @@ export class LoginManager {
 			controller: new AbortController(),
 			pending: new Map(),
 			...(options?.prefer ? { prefer: options.prefer } : {}),
+			...(options?.draft ? { draft: true } : {}),
 		};
 		this.sessions.set(loginId, session);
 		const ttl = this.opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
@@ -144,6 +212,32 @@ export class LoginManager {
 		return cancelled;
 	}
 
+	/**
+	 * 取走一份草稿凭证（一次性）：保存供应商时调用，取走后写 auth.json。
+	 * 不存在或已过期返回 undefined。
+	 */
+	takeDraft(draftId: string): { slug: string; credential: any } | undefined {
+		this.pruneDrafts();
+		const draft = this.drafts.get(draftId);
+		if (!draft) return undefined;
+		this.drafts.delete(draftId);
+		return { slug: draft.slug, credential: draft.credential };
+	}
+
+	/** 丢弃草稿（用户取消/关闭新建表单时调用）。返回是否真的丢弃了 */
+	dropDraft(draftId: string): boolean {
+		this.pruneDrafts();
+		return this.drafts.delete(draftId);
+	}
+
+	/** 清理过期草稿 */
+	private pruneDrafts(): void {
+		const now = Date.now();
+		for (const [id, draft] of this.drafts) {
+			if (draft.expiresAt <= now) this.drafts.delete(id);
+		}
+	}
+
 	/** 登出：删除该 provider 在 auth.json 的凭证（含用户在 pi CLI 建立的那份） */
 	async logout(slug: string): Promise<void> {
 		const models = await this.getModels();
@@ -154,11 +248,15 @@ export class LoginManager {
 	dispose(): void {
 		for (const session of this.sessions.values()) session.controller.abort();
 		this.sessions.clear();
+		this.drafts.clear();
 	}
 
 	private async run(session: LoginSession): Promise<void> {
 		try {
-			const models = await this.getModels();
+			const draftStore = session.draft
+				? createDraftCredentialStore(this.opts.store)
+				: undefined;
+			const models = await this.getModels(draftStore?.store);
 			await models.login(
 				session.slug,
 				"oauth",
@@ -169,6 +267,27 @@ export class LoginManager {
 				},
 				{ getDeviceId: () => (this.opts.deviceId ?? defaultDeviceId)() },
 			);
+			if (draftStore) {
+				const credential = draftStore.credentialOf(session.slug);
+				if (!credential) throw new Error("登录未返回凭证");
+				this.drafts.set(session.loginId, {
+					slug: session.slug,
+					credential,
+					expiresAt: Date.now() + (this.opts.draftTtlMs ?? DEFAULT_DRAFT_TTL_MS),
+				});
+				this.pruneDrafts();
+				this.emit(session, "ok", {
+					authStatus: {
+						provider: session.slug,
+						kind: "oauth",
+						configured: true,
+						expiresAt:
+							typeof credential.expires === "number" ? credential.expires : undefined,
+					},
+					draftId: session.loginId,
+				});
+				return;
+			}
 			const authStatus = this.opts.authStatus
 				? await this.opts.authStatus(session.slug)
 				: { provider: session.slug, kind: "oauth" as const, configured: true };
@@ -277,9 +396,23 @@ export class LoginManager {
 		});
 	}
 
-	private getModels(): Promise<ModelsLike> {
+	private getModels(store: CredentialStoreLike = this.opts.store): Promise<ModelsLike> {
+		// 草稿登录需要独立的 models 实例（隔离凭证存储），不参与默认缓存
+		if (store !== this.opts.store) {
+			const task = this.opts.modelsFactory
+				? this.opts.modelsFactory(store)
+				: this.buildPiModels(store);
+			return task.catch((e) => {
+				const reason = e instanceof Error ? e.message : String(e);
+				throw new Error(
+					`登录模块加载失败：${reason}。请重试；若持续失败，请使用开发版登录。`,
+				);
+			});
+		}
 		if (!this.modelsPromise) {
-			const task = this.opts.modelsFactory ? this.opts.modelsFactory() : this.loadPiModels();
+			const task = this.opts.modelsFactory
+				? this.opts.modelsFactory(store)
+				: this.buildPiModels(store);
 			this.modelsPromise = task.catch((e) => {
 				// 失败后丢弃缓存，允许用户重试
 				this.modelsPromise = undefined;
@@ -296,18 +429,36 @@ export class LoginManager {
 	 * 动态加载 pi 的登录实现。
 	 * 不用静态 import：这批模块曾在打包产物里挂住启动路径（pi-catalog.ts 记录的事故）。
 	 */
-	private async loadPiModels(): Promise<ModelsLike> {
-		const timeoutMs = this.opts.importTimeoutMs ?? DEFAULT_IMPORT_TIMEOUT_MS;
-		try {
-			const [modelsMod, allMod] = await withTimeout(
+	private modulesPromise:
+		| Promise<{ modelsMod: any; allMod: any }>
+		| undefined;
+
+	/** 只加载一次 pi 登录模块；每次登录按自己的凭证存储新建 models 实例 */
+	private loadPiModules(): Promise<{ modelsMod: any; allMod: any }> {
+		if (!this.modulesPromise) {
+			const timeoutMs = this.opts.importTimeoutMs ?? DEFAULT_IMPORT_TIMEOUT_MS;
+			this.modulesPromise = withTimeout(
 				Promise.all([
 					import("@earendil-works/pi-ai/models"),
 					import("@earendil-works/pi-ai/providers/all"),
 				]),
 				timeoutMs,
 				`登录模块加载超时（${Math.round(timeoutMs / 1000)}s）`,
-			);
-			const models = modelsMod.createModels({ credentials: this.opts.store });
+			)
+				.then(([modelsMod, allMod]) => ({ modelsMod, allMod }))
+				.catch((e) => {
+					// 失败后丢弃缓存，允许用户重试
+					this.modulesPromise = undefined;
+					throw e;
+				});
+		}
+		return this.modulesPromise;
+	}
+
+	private async buildPiModels(store: CredentialStoreLike): Promise<ModelsLike> {
+		try {
+			const { modelsMod, allMod } = await this.loadPiModules();
+			const models = modelsMod.createModels({ credentials: store });
 			for (const provider of allMod.builtinProviders()) models.setProvider(provider);
 			return models as unknown as ModelsLike;
 		} catch (e) {

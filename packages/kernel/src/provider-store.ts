@@ -84,6 +84,22 @@ export class ProviderStore {
 		}
 	}
 
+	/**
+	 * 提交草稿登录凭证（新建供应商「未保存先登录」的落盘点）。
+	 * 只在供应商已保存、且草稿 slug 与最终注册 slug 一致时写入，避免把凭证
+	 * 写到同名冲突产生的另一个供应商上。覆盖旧 api_key（用户显式改成账号登录）。
+	 */
+	async commitDraftCredential(
+		providerId: string,
+		draft: { slug: string; credential: any },
+	): Promise<boolean> {
+		const list = await this.load();
+		const finalSlug = this.slugFor(list, providerId);
+		if (!finalSlug || finalSlug !== draft.slug) return false;
+		await this.credentialStore.modify(finalSlug, async () => draft.credential);
+		return true;
+	}
+
 	/** 按 id 删除；不存在则无操作。同步移除 auth.json 中 wa-pi 写入的凭证 */
 	async delete(id: string): Promise<void> {
 		const list = await this.load();

@@ -257,3 +257,144 @@ test("device 残留时不会自动关闭（store 必须成功即清空，否则�
 	await new Promise((r) => setTimeout(r, 40));
 	expect(onDone).not.toHaveBeenCalled();
 });
+
+// ===== 需求：登录成功后 5 秒自动关闭 + 授权链接自动打开系统浏览器 =====
+
+test("成功态默认 5 秒后自动关闭（不是 1.2 秒）", () => {
+	const delays: number[] = [];
+	const orig = globalThis.setTimeout;
+	(globalThis as any).setTimeout = (fn: any, ms?: number) => {
+		delays.push(Number(ms));
+		return orig(fn, 0);
+	};
+	try {
+		render(
+			<ProviderLoginModal
+				slug="radius"
+				state={{ pending: false } as ProviderLoginState}
+				onAnswer={() => {}}
+				onCancel={() => {}}
+				onDone={() => {}}
+			/>,
+		);
+	} finally {
+		(globalThis as any).setTimeout = orig;
+	}
+	expect(delays).toContain(5000);
+});
+
+test("收到授权链接自动调用桌面 openExternal（系统浏览器）", async () => {
+	const openExternal = mock((_url: string) => {});
+	(window as any).waPiApp = { openExternal };
+	try {
+		render(
+			<ProviderLoginModal
+				slug="radius"
+				state={{ pending: true, url: "https://example.com/auth" } as ProviderLoginState}
+				onAnswer={() => {}}
+				onCancel={() => {}}
+				onDone={() => {}}
+			/>,
+		);
+		await new Promise((r) => setTimeout(r, 10));
+		expect(openExternal).toHaveBeenCalledWith("https://example.com/auth");
+	} finally {
+		delete (window as any).waPiApp;
+	}
+});
+
+test("同一个授权链接重复渲染只自动打开一次", async () => {
+	const openExternal = mock((_url: string) => {});
+	(window as any).waPiApp = { openExternal };
+	try {
+		const ui = (url: string) => (
+			<ProviderLoginModal
+				slug="radius"
+				state={{ pending: true, url } as ProviderLoginState}
+				onAnswer={() => {}}
+				onCancel={() => {}}
+				onDone={() => {}}
+			/>
+		);
+		const { rerender } = render(ui("https://example.com/auth"));
+		rerender(ui("https://example.com/auth"));
+		rerender(ui("https://example.com/auth"));
+		await new Promise((r) => setTimeout(r, 10));
+		expect(openExternal).toHaveBeenCalledTimes(1);
+	} finally {
+		delete (window as any).waPiApp;
+	}
+});
+
+test("设备码的 verificationUri 也自动打开系统浏览器", async () => {
+	const openExternal = mock((_url: string) => {});
+	(window as any).waPiApp = { openExternal };
+	try {
+		render(
+			<ProviderLoginModal
+				slug="radius"
+				state={{
+					pending: true,
+					device: {
+						userCode: "AB79-ASC9",
+						verificationUri: "https://radius.earendil.com/pair",
+					},
+				} as ProviderLoginState}
+				onAnswer={() => {}}
+				onCancel={() => {}}
+				onDone={() => {}}
+			/>,
+		);
+		await new Promise((r) => setTimeout(r, 10));
+		expect(openExternal).toHaveBeenCalledWith("https://radius.earendil.com/pair");
+	} finally {
+		delete (window as any).waPiApp;
+	}
+});
+
+test("Web 模式（无桌面桥）回退 window.open 打开授权链接", async () => {
+	const opened: string[] = [];
+	const origOpen = window.open;
+	(window as any).open = (url: string) => {
+		opened.push(url);
+		return null;
+	};
+	try {
+		render(
+			<ProviderLoginModal
+				slug="radius"
+				state={{ pending: true, url: "https://example.com/auth" } as ProviderLoginState}
+				onAnswer={() => {}}
+				onCancel={() => {}}
+				onDone={() => {}}
+			/>,
+		);
+		await new Promise((r) => setTimeout(r, 10));
+		expect(opened).toContain("https://example.com/auth");
+	} finally {
+		(window as any).open = origOpen;
+	}
+});
+
+test("自动打开后保留「重新打开」按钮，点击再次打开", async () => {
+	const openExternal = mock((_url: string) => {});
+	(window as any).waPiApp = { openExternal };
+	try {
+		render(
+			<ProviderLoginModal
+				slug="radius"
+				state={{ pending: true, url: "https://example.com/auth" } as ProviderLoginState}
+				onAnswer={() => {}}
+				onCancel={() => {}}
+				onDone={() => {}}
+			/>,
+		);
+		await new Promise((r) => setTimeout(r, 10));
+		expect(openExternal).toHaveBeenCalledTimes(1);
+		const reopen = screen.getByTestId("provider-login-reopen-link");
+		fireEvent.click(reopen);
+		expect(openExternal).toHaveBeenCalledTimes(2);
+	} finally {
+		delete (window as any).waPiApp;
+	}
+});

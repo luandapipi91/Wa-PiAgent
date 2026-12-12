@@ -130,6 +130,38 @@ test.describe.serial("供应商账号登录（OAuth）", () => {
 		await expect(card.getByTestId("provider-logout-e2e-radius")).toHaveCount(0);
 	});
 
+	test("新建供应商：表单内可直接登录，取消后不落库", async ({ page }) => {
+		await setUiPrefs(page, "zh");
+		await deleteAllProviders();
+		await ensureProvider();
+		await createProject("e2e-oauth-new", "/tmp/e2e-oauth-new");
+		await openProviderSettings(page);
+
+		await page.getByTestId("add-provider-btn").click();
+		await expect(page.getByTestId("provider-form-modal")).toBeVisible();
+
+		// 选 Radius 预设（supportsOAuth）+ 账号登录 → 登录按钮出现
+		await page.getByTestId("preset-search").click();
+		await page.locator('[data-testid="preset-option"][data-key="radius"]').click();
+		await page.getByTestId("field-authKind-oauth").click();
+
+		const loginBtn = page.getByTestId("provider-form-login-btn");
+		await expect(loginBtn).toBeVisible({ timeout: 5000 });
+		await loginBtn.click();
+		await expect(page.getByTestId("provider-login-modal")).toBeVisible({ timeout: 15_000 });
+
+		await page.getByTestId("provider-login-cancel").click();
+		await expect(page.getByTestId("provider-login-modal")).toBeHidden({ timeout: 5000 });
+
+		// 关闭表单：供应商列表不新增（未保存不落库）
+		await page.getByTestId("provider-form-modal-close").click();
+		await expect(page.getByTestId("provider-form-modal")).toBeHidden();
+		await expect(
+			page.locator('[data-testid^="provider-card-"]').filter({ hasText: "Radius" }),
+		).toHaveCount(0);
+	});
+
+
 	test.afterAll(async () => {
 		rmSync(AUTH_JSON, { force: true });
 		if (authBackup !== undefined) writeFileSync(AUTH_JSON, authBackup);
