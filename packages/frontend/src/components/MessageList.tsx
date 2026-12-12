@@ -177,31 +177,46 @@ export type VirtuosoRow =
 	| { kind: "message"; key: string; row: RenderedRow; index: number }
 	| { kind: "streaming"; key: string; streaming: SessionMessage };
 
-// 行高估算常量：按实测校准（短消息真实行高 77~107px，长回答可达数千 px）。
-// heightEstimates 不需要精确——用于在真实测量前构建接近真实的总高度。
-// 行基础高度按角色区分（实测 1 行文本：user 77px / assistant 107px）。
-const EST_ROW_BASE_USER = 53; // 行容器内边距 + 元信息（实测 77 - 1 行 24）
-const EST_ROW_BASE_ASSISTANT = 83; // assistant 多一行元信息（agent 名/操作按钮，实测 107 - 1 行 24）
-const EST_ROW_BASE_DEFAULT = 36; // 其它角色（无元信息行）
-const EST_LINE_HEIGHT = 24; // 正文单行高度（14px × 1.7 行距）
-const EST_BLOCK_GAP = 18; // 相邻段落/块间距（实测 600 段长消息约 41.8px/段 = 24 行高 + ~18 间距）
-const EST_CJK_PER_LINE = 55; // 正文每行可容纳的中文字符数（按聊天区宽度粗估）
+// 行高估算常量：按实测校准。
+// heightEstimates 不需要精确，但**宁低勿高**：用户向上滚动时，未测量行逐个被真实测量，
+// 总高度=估算与实际混合值。高估会让总高骤减，浏览器把 scrollTop 钳到新的最大值（贴底），
+// 表现为「鼠标往上滚就自动贴底、一直滚不上去」（真实长会话实测：估算总和 41028px、
+// 真实 5669px，高估 7.2 倍——大头是折叠行把 thinking/toolCall 的展开高度也算进去了）。
+// 所以折叠态按**折叠后**的形态估算：过程只算一行 TurnSummary，正文只算最后一段。
+const EST_ROW_META = 22; // 角色元信息行（agent 名 · 时间）
+const EST_ROW_BASE_USER = 55; // user 气泡内边距（无元信息行，实测 1 行消息 77px）
+const EST_ROW_BASE_ASSISTANT = 51; // assistant 折叠行：元信息行 + 正文气泡内边距（实测 3 段正文 184px）
+const EST_ROW_BASE_ASSISTANT_BARE = EST_ROW_META; // assistant 无正文行只有元信息（实测「本轮过程 · N 个步骤」一行 51px）
+const EST_ROW_BASE_DEFAULT = 28; // 其它角色（无元信息行）
+const EST_LINE_HEIGHT = 25; // 正文单行高度（实测普通段落 13.5px × 1.55 + 段内边距约 25px）
+const EST_PARA_GAP = 18; // 空行分隔的段落间距（实测 600 段长消息约 41.8px/段 = 25 行高 + 18 间距）
+const EST_CJK_PER_LINE = 80; // 正文每行可容纳的字符数（中文正文约 55；代码/JSON/日志行短且换行密集，按 80 避免把单行再折成多行）
 const EST_NOTICE_HEIGHT = 56; // 系统提示行（extension_notify 等居中提示）
-const EST_TOOLCALL_HEIGHT = 56; // 单个工具调用折叠卡
-const EST_IMAGE_HEIGHT = 200; // 图片块
+const EST_TURN_SUMMARY = 30; // TurnSummary 折叠摘要行（「本轮过程 · N 个步骤」）
+const EST_OUTPUTS_TAB = 26; // 折叠态多段正文的「过程输出」凸起标签行
 const EST_MIN_ROW_HEIGHT = 60; // 行最小高度（空内容/极短消息，0 会让 sizeTree 塌缩）
 
-/** 文本估算高度：按段落折行累加（每段至少 1 行）。 */
+/**
+ * 文本估算高度：换行即一行（每行至少一行高里的字符宽度折算），空行分隔的段落额外计段间距。
+ * 区分「行」与「段」是关键：代码/JSON/日志类文本靠单换行堆叠（无段间距），
+ * 普通 markdown 正文靠空行分段（段间有 margin，实测 600 段长消息 41.8px/段）。
+ */
 function estimateTextHeight(text: unknown): number {
 	if (typeof text !== "string" || text.length === 0) return 0;
-	let lines = 0;
-	for (const para of text.split("\n")) {
-		lines += Math.max(1, Math.ceil(para.length / EST_CJK_PER_LINE));
-	}
-	return lines * EST_LINE_HEIGHT;
+	let height = 0;
+	const paras = text.split(/\n[ \t]*\n/);
+	paras.forEach((para, index) => {
+		let lines = 0;
+		for (const line of para.split("\n")) {
+			lines += Math.max(1, Math.ceil(line.length / EST_CJK_PER_LINE));
+		}
+		height += lines * EST_LINE_HEIGHT;
+		if (index > 0) height += EST_PARA_GAP;
+	});
+	return height;
 }
 
-/** 按角色取行基础高度：user 少一行元信息，assistant 有 agent 名/操作按钮。 */
+/** 按角色取行基础高度：user 无元信息行（只有气泡内边距），assistant 有 agent 名。 */
 function baseHeightOf(role: unknown): number {
 	if (role === "user") return EST_ROW_BASE_USER;
 	if (role === "assistant") return EST_ROW_BASE_ASSISTANT;
@@ -211,31 +226,38 @@ function baseHeightOf(role: unknown): number {
 /** 消息体估算高度：区分 custom 提示、字符串内容、内容块数组（text/thinking/toolCall/image）。 */
 function estimateContentHeight(message: any): number {
 	if (message?.role === "custom") return EST_NOTICE_HEIGHT;
+	const role = message?.role;
 	const content = message?.content;
-	const base = baseHeightOf(message?.role);
+	const base = baseHeightOf(role);
 	if (typeof content === "string") {
 		return base + estimateTextHeight(content);
 	}
 	if (!Array.isArray(content)) return base;
-	let height = base;
-	let blockCount = 0;
+	const texts: string[] = [];
+	let hasProcess = false;
 	for (const block of content) {
 		if (!block || typeof block !== "object") continue;
 		const b = block as any;
 		if (b.type === "text") {
-			height += estimateTextHeight(b.text);
-		} else if (b.type === "thinking") {
-			// 历史轮思考折叠进 TurnSummary，不单独占高；进行中的轮本身已被渲染测量
-		} else if (b.type === "toolCall") {
-			height += EST_TOOLCALL_HEIGHT;
-		} else if (b.type === "image") {
-			height += EST_IMAGE_HEIGHT;
-		} else {
-			continue;
+			if (typeof b.text === "string" && b.text.length > 0) texts.push(b.text);
+		} else if (b.type === "thinking" || b.type === "toolCall") {
+			hasProcess = true;
 		}
-		blockCount++;
+		// image 块是气泡内的缩略 chip（非大图），随正文同行排布，不单独占行高
 	}
-	if (blockCount > 1) height += (blockCount - 1) * EST_BLOCK_GAP;
+	if (role === "assistant") {
+		// 历史轮默认折叠（TurnSummary）：「过程」只占一行摘要；折叠态正文只显示最后一段
+		// （多段时上方另有「过程输出」凸起标签）。thinking/toolCall 不计高——这正是
+		// 旧公式高估 7 倍的来源（真实会话一行 160 个过程块估算 9911px、实际 1000px）。
+		let height = texts.length > 0 ? EST_ROW_BASE_ASSISTANT : EST_ROW_BASE_ASSISTANT_BARE;
+		if (hasProcess) height += EST_TURN_SUMMARY;
+		if (texts.length > 1) height += EST_OUTPUTS_TAB;
+		if (texts.length > 0) height += estimateTextHeight(texts[texts.length - 1]);
+		return height;
+	}
+	// user / 其它：正文气泡全量渲染（多段文本同在一个气泡里）
+	let height = base;
+	for (const t of texts) height += estimateTextHeight(t);
 	return height;
 }
 

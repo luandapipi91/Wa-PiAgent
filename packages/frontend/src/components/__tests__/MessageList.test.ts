@@ -186,19 +186,34 @@ describe("estimateRowHeight", () => {
 		expect(h).toBeLessThan(100);
 	});
 
-	test("工具调用块：每个调用计一张折叠卡的高度", () => {
-		const noTool = estimateRowHeight(
-			vrow({ content: [{ type: "text", text: "ok" }] }),
+	test("工具调用块：折叠态只计一行 TurnSummary，不随调用数量增长", () => {
+		// 历史轮默认折叠成「本轮过程 · N 个步骤」一行，thinking/toolCall 全部隐藏。
+		// 旧公式按每个调用 +56px 算，真实长会话一行 160 个过程块被估成 9911px（实际 1000px），
+		// 上滚时总高骤减→浏览器把 scrollTop 钳到底部（「往上滚自动贴底」）。
+		const text = { type: "text", text: "ok" };
+		const noTool = estimateRowHeight(vrow({ content: [text] }));
+		const one = estimateRowHeight(
+			vrow({
+				content: [text, { type: "toolCall", id: "t1", name: "bash", arguments: {} }],
+			}),
 		);
-		const withTool = estimateRowHeight(
+		const many = estimateRowHeight(
 			vrow({
 				content: [
-					{ type: "text", text: "ok" },
-					{ type: "toolCall", id: "t1", name: "bash", arguments: {} },
+					text,
+					...Array.from({ length: 30 }, (_, i) => ({
+						type: "toolCall",
+						id: `t${i}`,
+						name: "bash",
+						arguments: {},
+					})),
 				],
 			}),
 		);
-		expect(withTool).toBeGreaterThan(noTool + 30);
+		// 带过程 = 正文 + 一行折叠摘要
+		expect(one).toBeGreaterThan(noTool);
+		// 折叠后行高与调用数量无关（1 个与 30 个一致）
+		expect(many).toBe(one);
 	});
 
 	test("streaming 占位行：按已到达内容估算，短内容不低于默认行高", () => {

@@ -1,4 +1,5 @@
 ## 2026-12-12
+- fix(frontend): 消息列表「鼠标往上滚就自动贴底、一直滚不上去」——行高估算把已折叠轮的过程（thinking/toolCall）按展开高度计入，真实长会话（2.4MB、328 条 assistant）估算总和 41028px vs 真实 5669px（高估 7.2 倍，单行 160 个过程块估 9911px、实际 1000px）；上滚时未测量行逐个被真实测量→总高骤减→浏览器把 scrollTop 钳到新的最大值（物理贴底），实测上滚 40 格被拉回底部 5 次；估算改为按**折叠后形态**（过程只算一行 TurnSummary、折叠态正文只算最后一段、图片是气泡内 chip 不单独占行），文本按「行」与「段」区分（空行分段另加段间距），按实测校准行高/段距/每行容量；修后同一真实会话上滚归底 0 次、总高变化 <10%，80 轮纯文本会话估算 19360 vs 真实 20880（-7%）、真实长会话 6360 vs 5669（+12%）；单测「工具调用块折叠不随调用数量增长」改写（先失败后通过），MessageList 系列 195 pass，E2E scroll-up-long-first-message 3 例（含「甩动不被拽回」「滚动条尺寸收敛」）+ send-scroll 5 例 + collapse-viewport/expand-toolcard/reply-display-mode/long-token/bubble-render 全过
 - chore(release): 0.13.2 发版（只改尾号）——收入供应商表单草稿登录（含系统浏览器打开授权链接）+ 会话空闲后台任务提示 + 已登录时「重新登录」入口，并移除误入库的 agent-browser zip；发布说明按实际改动写（新增 3 / 修复 1）；产物：win exe 199181680、mac x64 dmg 224058698 / zip 224960510、arm64 dmg 215559461 / zip 216183491
 - feat(frontend): 会话空闲但后台任务仍在跑时，消息流末尾显示「完成后自动唤醒本会话」提示（`status=idle && bgRunningCount>0`）；`background_run` 工具描述同步说明该语义；SessionView 组件测试 3 例、shared 描述断言 1 例
 - test(kernel): compile-binary 资产清单断言跟随新增 pi-speed.extension.ts（14→15，expected 数组补项）——资产护栏与清单同步，此前硬编码数量过期导致 kernel 测试必红
