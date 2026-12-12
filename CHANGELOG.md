@@ -2,7 +2,6 @@
 - feat(frontend): 会话空闲但后台任务仍在跑时，消息流末尾显示「完成后自动唤醒本会话」提示（`status=idle && bgRunningCount>0`）；`background_run` 工具描述同步说明该语义；SessionView 组件测试 3 例、shared 描述断言 1 例
 - test(kernel): compile-binary 资产清单断言跟随新增 pi-speed.extension.ts（14→15，expected 数组补项）——资产护栏与清单同步，此前硬编码数量过期导致 kernel 测试必红
 - chore(release): 0.13.1 发版（co 指定版本号）——随包收入供应商 OAuth 账号登录（feature/provider-oauth，24 提交）、pi-speed 生成速度扩展、pi 1.9.1 升级与 OAuth 弹窗闭环修复，共 33 个提交；发布说明按实际改动写（新增 2 / 改进 1 / 修复 3）；产物大小见下条
-- chore(skills): 纳入 agent-browser 0.1.0 技能包（SKILL.md + _meta.json，5.6KB）
 - fix(oauth): 「复制配对码」按钮从配对码框外移到框内右侧（absolute，不占布局宽度，码区加 pr-24 避免遮挡）；组件测试断言按钮内嵌在码框内
 - fix(oauth): 配对码/授权码登录成功后弹窗不关——`store.setLoginEvent` 的 ok 分支只清了 pending/prompt/error，**没清 device/url**，`done` 判定仍为 false，界面持续显示「等待授权 + 配对码」；成功即清空授权过程态，新增 2 例回归（成功自动关闭 / device 残留不关闭）；`authExpiresInDays` 文案由「{{days}} 天后到期」改为「授权时效 {{days}} 天」（access token 是授权服务器签发的固定 24h，改文案避免被读成「登录 1 天后失效」）
 - fix(frontend): OAuth 登录弹窗四处闭环修复——①「复制配对码」与配对码同一行、贴在码右侧；②登出后卡片不回「登录」（`store.logout` 把回包 `authStatuses` 合并而不是整表替换，被删掉的 provider 旧「已登录」值残留在界面上，用户再也点不到登录按钮）；③浏览器授权与配对码两个方向都能切（统一走 `switchMethod`：取消旧会话 + 带 `prefer` 重跑，浏览器授权态补「改用配对码登录」），作答后旧选项立即消失、旧 `loginId` 的迟到事件不再污染新会话；④内核/pi 上游给的英文登录文案按原文透传，不做前端硬译（只国际化界面自有文案）；store/组件单测 30 例、前端全量 4131 pass、隔离 kernel 接口 curl 3 例、E2E 3 例（回退旧逻辑时「登出」用例复现为红）
