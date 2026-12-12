@@ -177,6 +177,12 @@ export type VirtuosoRow =
 	| { kind: "message"; key: string; row: RenderedRow; index: number }
 	| { kind: "streaming"; key: string; streaming: SessionMessage };
 
+/** 行内展开态（本轮过程 / 过程输出）：由 MessageList 按行 key 保存，跨虚拟化卸载保持。 */
+export interface RowExpandState {
+	proc?: boolean;
+	outputs?: boolean;
+}
+
 // 行高估算常量：按实测校准。
 // heightEstimates 不需要精确，但**宁低勿高**：用户向上滚动时，未测量行逐个被真实测量，
 // 总高度=估算与实际混合值。高估会让总高骤减，浏览器把 scrollTop 钳到新的最大值（贴底），
@@ -600,6 +606,23 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	// stickBottom：用户是否「停在底部」。用户向上翻阅即置 false——此时即便 AI 在回复，
 	// 也不抢滚动（不阻碍用户阅读历史）；用户回到底部或点浮动按钮再置 true。
 	const [stickBottom, setStickBottom] = useState(true);
+	// 行展开态（本轮过程 / 过程输出）提升到列表层，按行 key 保存。
+	// 原本是 MessageRow 的行内 state，但行滚出渲染范围会被 Virtuoso unmount → 展开态
+	// 丢失、行折回折叠态，而行高缓存仍是展开时的高度；缓存与 DOM 不一致期间列表总高
+	// 虚高、滚动被吞（实测：展开一轮 → 点「滚动到底部」→ 往上滚滚不动，再触发跳顶）。
+	// 存在列表层后，行重新挂载仍是展开态，高度与缓存一致，不会出现这个窗口。
+	const [expandedByRow, setExpandedByRow] = useState<Record<string, RowExpandState>>(
+		{},
+	);
+	const handleExpandChange = useCallback(
+		(rowKey: string, patch: RowExpandState) => {
+			setExpandedByRow((prev) => ({
+				...prev,
+				[rowKey]: { ...prev[rowKey], ...patch },
+			}));
+		},
+		[],
+	);
 	// ref 供回调/定时读取最新值（闭包不随渲染刷新）
 	const stickBottomRef = useRef(stickBottom);
 	stickBottomRef.current = stickBottom;
@@ -659,9 +682,10 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	const autoScrollActiveRef = useRef(autoScrollActive);
 	autoScrollActiveRef.current = autoScrollActive;
 
-	// 切换会话：重置停留状态为新会话「在底部」。
+	// 切换会话：重置停留状态为新会话「在底部」，并清掉上一个会话的行展开态。
 	useEffect(() => {
 		setStickBottom(true);
+		setExpandedByRow({});
 		everAtBottomRef.current = false;
 	}, [sessionId]);
 
@@ -1292,6 +1316,9 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 							<MessageRow
 								row={row}
 								sessionId={sessionId}
+								rowKey={vr.key}
+								expand={expandedByRow[vr.key]}
+								onExpandChange={handleExpandChange}
 								showResend={showResend}
 								onResend={
 									showResend
@@ -1760,6 +1787,9 @@ export const MessageRow = memo(function MessageRow({
 	isStreaming,
 	isActiveTurnRow,
 	isLastMessage,
+	rowKey,
+	expand,
+	onExpandChange,
 }: {
 	row: RenderedRow;
 	sessionId: string;
@@ -1768,6 +1798,11 @@ export const MessageRow = memo(function MessageRow({
 	isStreaming?: boolean;
 	isActiveTurnRow?: boolean;
 	isLastMessage?: boolean;
+	/** 行稳定 key（VirtuosoRow.key）：展开态存在列表层时用来回写 */
+	rowKey?: string;
+	/** 受控展开态（列表层保存，跨虚拟化卸载保持）；不传时退化为行内 state */
+	expand?: RowExpandState;
+	onExpandChange?: (rowKey: string, patch: RowExpandState) => void;
 }) {
 	const m = row.main.message as any;
 	const fileChanges =
@@ -1777,9 +1812,23 @@ export const MessageRow = memo(function MessageRow({
 	const { t } = useTranslation();
 	// 回复显示模式：concise 只显示本轮最后一条（默认）；full 把正式输出合并成一张卡片
 	const replyDisplayMode = useUiPrefsStore((s) => s.replyDisplayMode);
-	// 「过程输出」入口与「本轮过程」的展开态都是行内临时状态（同 TurnSummary），不持久化
-	const [outputsOpen, setOutputsOpen] = useState(false);
-	const [procOpen, setProcOpen] = useState(false);
+	// 「过程输出」入口与「本轮过程」的展开态：缺省是行内 state，但会被列表层的受控态
+	// 覆盖（见 MessageList.expandedByRow）。原因：行滚出渲染范围会被 Virtuoso unmount，
+	// 行内 state 随之丢失、行折回折叠态，而行高缓存仍是展开时的高度——缓存与 DOM 不一致
+	// 的窗口内列表总高虚高、滚动被吞（实测：展开一轮 → 点「滚动到底部」→ 往上滚不动，
+	// 进一步触发视口跳到列表头）。
+	const [localOutputsOpen, setLocalOutputsOpen] = useState(false);
+	const [localProcOpen, setLocalProcOpen] = useState(false);
+	const outputsOpen = expand?.outputs ?? localOutputsOpen;
+	const procOpen = expand?.proc ?? localProcOpen;
+	const setOutputsOpen = (v: boolean) => {
+		if (onExpandChange && rowKey) onExpandChange(rowKey, { outputs: v });
+		else setLocalOutputsOpen(v);
+	};
+	const setProcOpen = (v: boolean) => {
+		if (onExpandChange && rowKey) onExpandChange(rowKey, { proc: v });
+		else setLocalProcOpen(v);
+	};
 	// 过程输出是第三个可展开控件：与 TurnSummary/ProcessCard 一致，切换时用锚点保持视口位置
 	const outputsTabRef = useRef<HTMLButtonElement | null>(null);
 	// 最终回复气泡的 DOM 引用：展开/收起过程输出时以它自身为视口锚点
@@ -1788,7 +1837,7 @@ export const MessageRow = memo(function MessageRow({
 	const toggleOutputs = () => {
 		// 锚点优先用最终回复气泡本身：用户正在读的是它，凸起标签在其上方 17px 且会翻转箭头
 		const el = finalBubbleRef.current ?? outputsTabRef.current;
-		const apply = () => setOutputsOpen((v) => !v);
+		const apply = () => setOutputsOpen(!outputsOpen);
 		if (el) togglePreservingViewport(el, apply);
 		else apply();
 	};
@@ -2204,7 +2253,7 @@ export const MessageRow = memo(function MessageRow({
 								steps={processSteps}
 								elapsedMs={m.turnElapsedMs}
 								open={procOpen}
-								onToggle={() => setProcOpen((v) => !v)}
+								onToggle={() => setProcOpen(!procOpen)}
 							>
 								{/* 展开态必须按原始顺序渲染「全部段」（含最后一条正文）：
 								    否则它会被补到时间线末尾，与真实执行顺序不符
@@ -2233,7 +2282,7 @@ export const MessageRow = memo(function MessageRow({
 								steps={processSteps}
 								elapsedMs={m.turnElapsedMs}
 								open={procOpen}
-								onToggle={() => setProcOpen((v) => !v)}
+								onToggle={() => setProcOpen(!procOpen)}
 							>
 								{/* 展开态必须按原始顺序渲染「全部段」（含最后一条正文）：
 								    否则最后那条正文会被挪到时间线末尾，与真实执行顺序不符
