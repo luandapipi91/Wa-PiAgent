@@ -1,9 +1,12 @@
 // 回归：展开某轮 → 点「滚动到底部」→ 再用滚轮上翻
-// 修复前：展开态是 MessageRow 的行内 state，行滚出渲染范围被 Virtuoso unmount 后丢失、
-// 折回折叠态，而行高缓存仍是展开时的高度。上翻时该行重新挂载、真实高度远小于缓存，
-// 列表总高骤减（实测 8264 → 5987，塌 2277px）→ 视口被拽走（clamp 到贴底 / 重置到列表头）。
-// 修复：展开态提升到 MessageList 按行 key 保存（expandedByRow），行重新挂载仍是展开态，
-// 高度与缓存一致，上翻过程总高稳定。
+// 修复前：行被 Virtuoso unmount 后，行高缓存保留的是「卸载那一刻的高度」（展开态），
+// 而重新挂载时行已折回折叠态（行内 state 随之丢失）。两者错位：上翻时行逐个被真实测量，
+// 列表总高骤减（实测 8264 → 5987，塌 2277px，一次上翻被拽回 2040px）→ 视口被拽走
+// （clamp 到贴底 / 重置到列表头）。
+// 修复：任何「回到最新」的动作（浮钮 / 发送消息）都先把列表换 key 重挂载，让 Virtuoso
+// 清空行高缓存、按当前形态（全部折叠）+ heightEstimates 重算。跳到末尾时所有行本来就要
+// 经历卸载/重挂，是校正缓存的正确时机；之后上滚全程总高不变。代价是行展开态随之归位
+// （与直接跳到末尾的视觉结果一致）。
 import { test, expect } from "@playwright/test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -46,32 +49,43 @@ function seedExpandableSession(sessionId: string, rounds = 30) {
 		});
 		push({
 			role: "assistant",
+			// 正文与工具调用交替：折叠态只显示最后一段正文，展开态全量渲染——
+			// 这是展开行显著变高的来源（连续多个 text block 会被合并成一段，没有差异）
 			content: [
-				{ type: "thinking", thinking: `第 ${i + 1} 轮思考：先看代码再看测试，确认行为一致。` },
-				...Array.from({ length: 6 }, (_, k) => ({
-					type: "toolCall",
-					id: `t${i}${k}`,
-					name: k % 2 ? "read" : "bash",
-					arguments: k % 2 ? { path: "src/a.ts" } : { command: "echo hi" },
-				})),
-				...Array.from({ length: 6 }, (_, k) => ({
-					type: "text",
-					text: `第 ${i + 1} 轮第 ${k + 1} 段回答：${"这是一段用于撑高展开后行高的占位正文。".repeat(8)}`,
-				})),
+				{ type: "thinking", thinking: `第 ${i + 1} 轮思考：先看代码再看测试。` },
+				...Array.from({ length: 8 }, (_, k) => [
+					{
+						type: "text",
+						text: `第 ${i + 1} 轮第 ${k + 1} 段：${"这是一段用于撑高展开后行高的占位正文。".repeat(3)}`,
+					},
+					{
+						type: "toolCall",
+						id: `t${i}_${k}`,
+						name: "bash",
+						arguments: { command: `cat log${k}` },
+					},
+				]).flat(),
 			],
 			model: "model-a",
 			stopReason: "end_turn",
 			timestamp: i * 2 + 2,
 		});
 		// 工具结果：让过程卡片真实渲染（无结果的 toolCall 不进 processSegs，展开看不到内容）
-		for (let k = 0; k < 6; k++) {
+		for (let k = 0; k < 8; k++) {
 			push({
 				role: "toolResult",
-				toolCallId: `t${i}${k}`,
-				content: [{ type: "text", text: `工具输出 ${k}：${"占位输出行。".repeat(20)}` }],
+				toolCallId: `t${i}_${k}`,
+				content: [{ type: "text", text: `工具输出 ${k}：${"占位输出行。".repeat(10)}` }],
 				timestamp: i * 2 + 3,
 			});
 		}
+		// 工具结果：让过程卡片真实渲染（无结果的 toolCall 不进 processSegs，展开看不到内容）
+		push({
+			role: "toolResult",
+			toolCallId: `t${i}`,
+			content: [{ type: "text", text: `工具输出 ${i}：${"占位输出行。".repeat(20)}` }],
+			timestamp: i * 2 + 3,
+		});
 	}
 	writeFileSync(
 		join(E2E_WA_PI_DIR, "sessions", `${sessionId}.jsonl`),
@@ -108,7 +122,7 @@ const snap = (page: import("@playwright/test").Page) =>
 		};
 	});
 
-test("展开一轮 → 点滚动到底部 → 上翻不被拽走、展开态保持", async ({ page }) => {
+test("展开一轮 → 点滚动到底部 → 行高重算 → 上翻不被拽走", async ({ page }) => {
 	test.setTimeout(180_000);
 	const sid = "s-e2e-expand-keep";
 	await setUiPrefs(page, "zh");
@@ -170,9 +184,10 @@ test("展开一轮 → 点滚动到底部 → 上翻不被拽走、展开态保�
 	await page.waitForTimeout(800);
 	const afterBottom = await snap(page);
 	await backToCenter();
-	// 关键：展开态仍在列表层 → 总高不应塌缩（修复前 sh 从 8264 掉到 5987）
-	expect(afterBottom.sh).toBeGreaterThan(expanded.sh - 20);
-
+	// 关键：「回到最新」必须重算行高——展开行已随重挂载归位成折叠态，总高回到折叠量级
+	// （修复前缓存仍是展开高度、真实 DOM 已是折叠态，两者错位 2277px）。
+	expect(afterBottom.sh).toBeLessThan(expanded.sh - 200);
+	expect(afterBottom.sh).toBeGreaterThan(before.sh - 200);
 	// 上翻 10 格：每格都应真实上移约 120px，不出现被拽回/跳顶
 	const seq: number[] = [];
 	const distSeq: number[] = [];
@@ -188,11 +203,12 @@ test("展开一轮 → 点滚动到底部 → 上翻不被拽走、展开态保�
 		expect(delta, `第 ${i} 格上翻距离（st ${seq[i - 1]} → ${seq[i]}）`).toBeGreaterThan(70);
 		expect(delta).toBeLessThan(400);
 	}
-	// 总高全程稳定（修复前会骤减 2000+px）
+	// 上翻全程总高不变（行高已在点浮钮时重算过，不再出现「边滚边塔」）
 	const last = await snap(page);
-	expect(last.sh).toBeGreaterThan(expanded.sh - 20);
+	expect(last.sh).toBeGreaterThan(afterBottom.sh - 120);
+	expect(last.sh).toBeLessThan(afterBottom.sh + 120);
 
-	// 展开的行重新回到视口时，aria-expanded 仍为 true
+	// 展开的行被收起（行内临时状态随重挂载归位）——这是「跳到末尾」的既有视觉结果
 	const reopened = await page.evaluate((idx) => {
 		const el = document.querySelector('[data-testid="message-list"]') as HTMLElement;
 		const rowEl = el.querySelector(`[data-index="${idx}"]`);
@@ -200,5 +216,5 @@ test("展开一轮 → 点滚动到底部 → 上翻不被拽走、展开态保�
 		const b = rowEl.querySelector('[data-testid="turn-summary"]');
 		return b?.getAttribute("aria-expanded") ?? null;
 	}, expandedIdx);
-	expect(reopened === null || reopened === "true").toBe(true);
+	expect(reopened === null || reopened === "false").toBe(true);
 });

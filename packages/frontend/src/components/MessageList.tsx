@@ -177,12 +177,6 @@ export type VirtuosoRow =
 	| { kind: "message"; key: string; row: RenderedRow; index: number }
 	| { kind: "streaming"; key: string; streaming: SessionMessage };
 
-/** 行内展开态（本轮过程 / 过程输出）：由 MessageList 按行 key 保存，跨虚拟化卸载保持。 */
-export interface RowExpandState {
-	proc?: boolean;
-	outputs?: boolean;
-}
-
 // 行高估算常量：按实测校准。
 // heightEstimates 不需要精确，但**宁低勿高**：用户向上滚动时，未测量行逐个被真实测量，
 // 总高度=估算与实际混合值。高估会让总高骤减，浏览器把 scrollTop 钳到新的最大值（贴底），
@@ -606,23 +600,6 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	// stickBottom：用户是否「停在底部」。用户向上翻阅即置 false——此时即便 AI 在回复，
 	// 也不抢滚动（不阻碍用户阅读历史）；用户回到底部或点浮动按钮再置 true。
 	const [stickBottom, setStickBottom] = useState(true);
-	// 行展开态（本轮过程 / 过程输出）提升到列表层，按行 key 保存。
-	// 原本是 MessageRow 的行内 state，但行滚出渲染范围会被 Virtuoso unmount → 展开态
-	// 丢失、行折回折叠态，而行高缓存仍是展开时的高度；缓存与 DOM 不一致期间列表总高
-	// 虚高、滚动被吞（实测：展开一轮 → 点「滚动到底部」→ 往上滚滚不动，再触发跳顶）。
-	// 存在列表层后，行重新挂载仍是展开态，高度与缓存一致，不会出现这个窗口。
-	const [expandedByRow, setExpandedByRow] = useState<Record<string, RowExpandState>>(
-		{},
-	);
-	const handleExpandChange = useCallback(
-		(rowKey: string, patch: RowExpandState) => {
-			setExpandedByRow((prev) => ({
-				...prev,
-				[rowKey]: { ...prev[rowKey], ...patch },
-			}));
-		},
-		[],
-	);
 	// ref 供回调/定时读取最新值（闭包不随渲染刷新）
 	const stickBottomRef = useRef(stickBottom);
 	stickBottomRef.current = stickBottom;
@@ -682,10 +659,16 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	const autoScrollActiveRef = useRef(autoScrollActive);
 	autoScrollActiveRef.current = autoScrollActive;
 
-	// 切换会话：重置停留状态为新会话「在底部」，并清掉上一个会话的行展开态。
+	// 行高重算代数：+1 让 Virtuoso 换 key 重新挂载，从而清空行高缓存（sizeTree）并按
+	// heightEstimates + 实测重建。Virtuoso 没有 resetSizes 之类的接口，重挂载是唯一途径。
+	// 为什么需要：行被卸载后缓存保留的是「卸载那一刻的高度」。用户展开某轮后点「回到最新」，
+	// 展开行被卸载，再上滚时它重新挂载成折叠态、实测高度远小于缓存 → 列表总高骤减
+	// （实测 8264→5987，塔 2277px）→ 视口被 clamp 到贴底 / 重置到列表头。
+	const [listEpoch, setListEpoch] = useState(0);
+	// 会话切换：停留状态归位、行高重算代数归零（避免无用重建）。
 	useEffect(() => {
 		setStickBottom(true);
-		setExpandedByRow({});
+		setListEpoch(0);
 		everAtBottomRef.current = false;
 	}, [sessionId]);
 
@@ -752,19 +735,21 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [displayRows, streaming, mergeStreamingIntoLast]);
 
+	// 列表重挂载的 key：会话 + 高度重算代数
+	const listKey = `${sessionId}:${listEpoch}`;
 	// 行高估算（见 estimateRowHeight）：作为 Virtuoso heightEstimates 的初值。
-	// 只在 Virtuoso 首次挂载（历史就绪、listRows 即全量历史）时构建一次——
+	// 只在列表首次挂载（历史就绪、listRows 即全量历史）时构建一次——
 	// heightEstimates 是库的输入信号，流式期间每 token 重算会反复重建 sizeTree，
-	// 反而引入跳动。会话切换时重建（Virtuoso 以 sessionId 为 key 重挂载）。
-	const rowEstimatesRef = useRef<{ sessionId: string; values: number[] } | null>(
+	// 反而引入跳动。换会话或重算代数变化（整列重挂载）时重建。
+	const rowEstimatesRef = useRef<{ key: string; values: number[] } | null>(
 		null,
 	);
-	if (rowEstimatesRef.current && rowEstimatesRef.current.sessionId !== sessionId) {
+	if (rowEstimatesRef.current && rowEstimatesRef.current.key !== listKey) {
 		rowEstimatesRef.current = null;
 	}
 	if (!rowEstimatesRef.current && !showHistoryLoading && listRows.length > 0) {
 		rowEstimatesRef.current = {
-			sessionId,
+			key: listKey,
 			values: listRows.map(estimateRowHeight),
 		};
 	}
@@ -831,11 +816,19 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	// scrollToEnd 可能持有过期 listRows.length（行数减少时 end index 越界）。
 	const scrollToEndRef = useRef(scrollToEnd);
 	scrollToEndRef.current = scrollToEnd;
+	// 「回到最新」：先按当前形态重算行高，再贴底。
+	// 背景：行卸载后 Virtuoso 缓存的是卸载那一刻的高度；若行在视口外、状态已经变了
+	// （如展开的行被收起），上滚时重新挂载会当场改高度 → 总高塔缩 → 视口被拽走。
+	// 跳到尾部的瞬间所有行都会经历卸载/重挂，是校正缓存的正确时机：
+	// 换 key 重挂 → 缓存清空 → 只有折叠形态的高度（与用户此刻看到的一致）→ 上滚不再变。
+	// 代价：所有行内临时状态（本轮过程/过程输出展开态）随之归位——与直接跳到末尾的
+	// 视觉效果一致，用户不会看到额外变化。
 	const handleScrollToBottom = useCallback(() => {
 		fakeAtBottomRef.current = false;
-		scrollToEnd();
+		userScrolledAwayRef.current = false;
 		setStickBottom(true);
-	}, [scrollToEnd]);
+		setListEpoch((e) => e + 1);
+	}, []);
 
 	// 发送消息恢复贴底跟随。
 	// 背景：进入会话定位到底存在竞态（scrollToEnd 与 Virtuoso 数据就绪竞争）——偶发定位
@@ -855,14 +848,24 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	}, [displayRows]);
 	const prevUserTsRef = useRef<number | undefined>(undefined);
 	useEffect(() => {
-		if (
-			didInitScrollRef.current === sessionId &&
-			lastUserTs !== undefined &&
-			lastUserTs !== prevUserTsRef.current
-		) {
+		if (!didInitScrollRef.current?.startsWith(`${sessionId}:`)) return;
+		if (lastUserTs === undefined) return;
+		// 历史首次就绪：只记录基线，不当成「用户新发送」触发重算/重建
+		// （否则每次进会话都白重建一次列表，历史行 Markdown 要多解析一遍）
+		if (prevUserTsRef.current === undefined) {
 			prevUserTsRef.current = lastUserTs;
 			lastSendAtRef.current = Date.now();
 			setStickBottom(true);
+			return;
+		}
+		if (lastUserTs !== prevUserTsRef.current) {
+			prevUserTsRef.current = lastUserTs;
+			lastSendAtRef.current = Date.now();
+			setStickBottom(true);
+			// 发送 = 明确的「回到最新」意图，与浮钮同语义：重算行高再贴底。
+			// 否则用户上翻很远后直接发消息，上方未挂载行的旧高度仍留在缓存里，
+			// 下次上滚依旧会塌（与浮钮同一根因）。
+			setListEpoch((e) => e + 1);
 		}
 	}, [lastUserTs, sessionId]);
 
@@ -886,10 +889,10 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 			useSessionStore.getState().jumpTarget?.sessionId === sessionId;
 		if (
 			listRows.length > 0 &&
-			didInitScrollRef.current !== sessionId &&
+			didInitScrollRef.current !== listKey &&
 			!hasPendingJump
 		) {
-			didInitScrollRef.current = sessionId;
+			didInitScrollRef.current = listKey;
 			// paint 前同步贴底：直接置 scrollTop（不等 virtuoso scrollToIndex 的异步
 			// 调度——那是「首屏（顶部）→跳底」闪烁的最后一块）。估算高度下先贴到估算
 			// 底部，测量收敛后仍在底部附近；随后 scrollToIndex 精确校正 + 200ms 收敛兜底。
@@ -925,7 +928,7 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 				return () => clearInterval(converge);
 			}
 		}
-	}, [sessionId, listRows.length, scrollToEnd]);
+	}, [listKey, listRows.length, scrollToEnd]);
 
 	// 压缩状态消息（compaction_start 插入「正在压缩…」/ compaction_end 替换「已压缩…」）
 	// 是 idle 状态下的内容增长——三条自动滚动路径（followOutput / 强制贴底 effect / 200ms interval）
@@ -1264,7 +1267,7 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 			    挂载条件只看 showHistoryLoading（skeletonShown 由撤除逻辑独立控制）。 */}
 			{!showHistoryLoading && (
 			<Virtuoso
-				key={sessionId}
+				key={listKey}
 				ref={virtuosoRef}
 				scrollerRef={attachScroller}
 				data-testid="message-list"
@@ -1316,9 +1319,6 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 							<MessageRow
 								row={row}
 								sessionId={sessionId}
-								rowKey={vr.key}
-								expand={expandedByRow[vr.key]}
-								onExpandChange={handleExpandChange}
 								showResend={showResend}
 								onResend={
 									showResend
@@ -1787,9 +1787,6 @@ export const MessageRow = memo(function MessageRow({
 	isStreaming,
 	isActiveTurnRow,
 	isLastMessage,
-	rowKey,
-	expand,
-	onExpandChange,
 }: {
 	row: RenderedRow;
 	sessionId: string;
@@ -1798,11 +1795,6 @@ export const MessageRow = memo(function MessageRow({
 	isStreaming?: boolean;
 	isActiveTurnRow?: boolean;
 	isLastMessage?: boolean;
-	/** 行稳定 key（VirtuosoRow.key）：展开态存在列表层时用来回写 */
-	rowKey?: string;
-	/** 受控展开态（列表层保存，跨虚拟化卸载保持）；不传时退化为行内 state */
-	expand?: RowExpandState;
-	onExpandChange?: (rowKey: string, patch: RowExpandState) => void;
 }) {
 	const m = row.main.message as any;
 	const fileChanges =
@@ -1812,23 +1804,9 @@ export const MessageRow = memo(function MessageRow({
 	const { t } = useTranslation();
 	// 回复显示模式：concise 只显示本轮最后一条（默认）；full 把正式输出合并成一张卡片
 	const replyDisplayMode = useUiPrefsStore((s) => s.replyDisplayMode);
-	// 「过程输出」入口与「本轮过程」的展开态：缺省是行内 state，但会被列表层的受控态
-	// 覆盖（见 MessageList.expandedByRow）。原因：行滚出渲染范围会被 Virtuoso unmount，
-	// 行内 state 随之丢失、行折回折叠态，而行高缓存仍是展开时的高度——缓存与 DOM 不一致
-	// 的窗口内列表总高虚高、滚动被吞（实测：展开一轮 → 点「滚动到底部」→ 往上滚不动，
-	// 进一步触发视口跳到列表头）。
-	const [localOutputsOpen, setLocalOutputsOpen] = useState(false);
-	const [localProcOpen, setLocalProcOpen] = useState(false);
-	const outputsOpen = expand?.outputs ?? localOutputsOpen;
-	const procOpen = expand?.proc ?? localProcOpen;
-	const setOutputsOpen = (v: boolean) => {
-		if (onExpandChange && rowKey) onExpandChange(rowKey, { outputs: v });
-		else setLocalOutputsOpen(v);
-	};
-	const setProcOpen = (v: boolean) => {
-		if (onExpandChange && rowKey) onExpandChange(rowKey, { proc: v });
-		else setLocalProcOpen(v);
-	};
+	// 「过程输出」入口与「本轮过程」的展开态都是行内临时状态（同 TurnSummary），不持久化
+	const [outputsOpen, setOutputsOpen] = useState(false);
+	const [procOpen, setProcOpen] = useState(false);
 	// 过程输出是第三个可展开控件：与 TurnSummary/ProcessCard 一致，切换时用锚点保持视口位置
 	const outputsTabRef = useRef<HTMLButtonElement | null>(null);
 	// 最终回复气泡的 DOM 引用：展开/收起过程输出时以它自身为视口锚点
@@ -1837,7 +1815,7 @@ export const MessageRow = memo(function MessageRow({
 	const toggleOutputs = () => {
 		// 锚点优先用最终回复气泡本身：用户正在读的是它，凸起标签在其上方 17px 且会翻转箭头
 		const el = finalBubbleRef.current ?? outputsTabRef.current;
-		const apply = () => setOutputsOpen(!outputsOpen);
+		const apply = () => setOutputsOpen((v) => !v);
 		if (el) togglePreservingViewport(el, apply);
 		else apply();
 	};
@@ -2253,7 +2231,7 @@ export const MessageRow = memo(function MessageRow({
 								steps={processSteps}
 								elapsedMs={m.turnElapsedMs}
 								open={procOpen}
-								onToggle={() => setProcOpen(!procOpen)}
+								onToggle={() => setProcOpen((v) => !v)}
 							>
 								{/* 展开态必须按原始顺序渲染「全部段」（含最后一条正文）：
 								    否则它会被补到时间线末尾，与真实执行顺序不符
@@ -2282,7 +2260,7 @@ export const MessageRow = memo(function MessageRow({
 								steps={processSteps}
 								elapsedMs={m.turnElapsedMs}
 								open={procOpen}
-								onToggle={() => setProcOpen(!procOpen)}
+								onToggle={() => setProcOpen((v) => !v)}
 							>
 								{/* 展开态必须按原始顺序渲染「全部段」（含最后一条正文）：
 								    否则最后那条正文会被挪到时间线末尾，与真实执行顺序不符
