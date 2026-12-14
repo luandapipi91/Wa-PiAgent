@@ -203,20 +203,20 @@ test("exposure 下拉包含官方四个取值（顺序固定）", () => {
   ]);
 });
 
-test("新建服务器默认 exposure 为 direct（规格 §4.2 产品决策）", () => {
+test("新建服务器默认 exposure 为 codemode（2026-12-14 裁决，取代规格 §4.2 旧默认 direct）", () => {
   render(<McpForm onSave={mock()} onCancel={mock()} />);
   expect((screen.getByTestId("mcp-form-exposure") as HTMLSelectElement).value).toBe(
-    "direct",
+    "codemode",
   );
 });
 
-test("新建服务器保存时写入 exposure=direct", () => {
+test("新建服务器保存时写入 exposure=codemode", () => {
   const onSave = mock();
   render(<McpForm onSave={onSave} onCancel={mock()} />);
   fireEvent.change(screen.getByTestId("mcp-form-name"), { target: { value: "srv" } });
   fireEvent.change(screen.getByTestId("mcp-form-command"), { target: { value: "npx" } });
   fireEvent.click(screen.getByTestId("mcp-form-save"));
-  expect((onSave.mock.calls[0][0] as McpServerConfig).exposure).toBe("direct");
+  expect((onSave.mock.calls[0][0] as McpServerConfig).exposure).toBe("codemode");
 });
 
 test("编辑已有 exposure 时预填，且切换档位后说明文案跟随", () => {

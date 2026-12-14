@@ -19,10 +19,11 @@ export const MCP_EXPOSURES: readonly McpExposure[] = [
 /**
  * 新建服务器的默认暴露方式。
  *
- * 产品决策（规格 §4.2）：取 direct 而不是 pi 的官方默认 codemode ——
- * 保持 Wa-Pi 既有「工具可见、可勾选」的交互；codemode 会改变模型可见的工具集。
+ * 用户裁决（2026-12-14）：默认 codemode，取代规格 §4.2 的旧默认 direct ——
+ * direct 会让所有 MCP 工具的 schema 全量占上下文；codemode 一台服务器只占一个入口槽位。
+ * 存量 direct 配置不迁移、保持原样。
  */
-export const DEFAULT_MCP_EXPOSURE: McpExposure = "direct";
+export const DEFAULT_MCP_EXPOSURE: McpExposure = "codemode";
 
 /** i18n 键的驼峰段 */
 function camel(exposure: McpExposure): string {

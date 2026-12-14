@@ -5,6 +5,14 @@
 import { describe, expect, test } from "bun:test";
 import { migrateServerEntry } from "../src/mcp-migrate";
 
+describe("migrateServerEntry 缺省补值", () => {
+	test("无 exposure / directTools 的缺省条目补值为 codemode（新裁决取代规格 §4.2 默认 direct）", () => {
+		const out = migrateServerEntry({ command: "npx", requestTimeoutMs: 30000 });
+		expect(out.exposure).toBe("codemode");
+		expect(out.timeout).toBe(30);
+	});
+});
+
 describe("migrateServerEntry 曝光档归一化（pi 1.2.0 alias）", () => {
 	test("旧档 exposure / toolExposure 归一化为 codemode", () => {
 		const out = migrateServerEntry({

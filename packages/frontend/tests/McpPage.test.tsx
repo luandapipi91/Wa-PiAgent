@@ -112,10 +112,10 @@ test("点击 + 手动添加 在模态弹窗中打开空表单", () => {
   expect((screen.getByTestId("mcp-form-name") as HTMLInputElement).value).toBe(
     "",
   );
-  // 新 server 默认「直接可用」（规格 §4.2 产品决策）
+  // 新 server 默认「脚本调用」（2026-12-14 裁决，取代规格 §4.2 旧默认 direct）
   expect(
     (screen.getByTestId("mcp-form-exposure") as HTMLSelectElement).value,
-  ).toBe("direct");
+  ).toBe("codemode");
 });
 
 test("点击编辑在模态弹窗中打开表单并预填服务器配置", () => {

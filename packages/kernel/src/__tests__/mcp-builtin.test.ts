@@ -19,7 +19,7 @@ test("缺失时写入内置条目（含 description 与 env 模板）", async ()
   expect(raw.mcpServers["agent-browser"]).toMatchObject({
     command: "/abs/agent-browser",
     args: ["mcp"],
-    exposure: "direct",
+    exposure: "codemode",
     description: "浏览器自动化（agent-browser）",
     env: { AGENT_BROWSER_SESSION: "${WA_PI_BROWSER_SESSION}", AGENT_BROWSER_IDLE_TIMEOUT_MS: "600000" },
   });

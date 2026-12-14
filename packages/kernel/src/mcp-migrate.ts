@@ -62,8 +62,9 @@ export function migrateServerEntry(
 		out.exposure = "codemode";
 		for (const name of direct) if (typeof name === "string") toolExposure[name] = "direct";
 	} else if (out.exposure === undefined) {
-		// 规格 §4.2：新加服务器默认 direct，保持 Wa-Pi 现有交互
-		out.exposure = "direct";
+		// 用户裁决（2026-12-14）：新加服务器默认 codemode，取代规格 §4.2 的旧默认 direct ——
+		// codemode 只占一个入口槽位，避免工具 schema 全量占上下文
+		out.exposure = "codemode";
 	}
 	delete out.directTools;
 

@@ -16,7 +16,7 @@ export function builtinAgentBrowserEntry(
     type: "stdio",
     command,
     args: ["mcp"],
-    exposure: "direct",
+    exposure: "codemode",
     env: {
       // pi 在启动 MCP 子进程时按自身 process.env 展开；kernel spawn pi 时写入该变量
       AGENT_BROWSER_SESSION: "${WA_PI_BROWSER_SESSION}",

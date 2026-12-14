@@ -70,8 +70,8 @@ describe("adapter → 内置 schema 映射（规格 §4.2）", () => {
 		expect(out).not.toHaveProperty("exposeResources");
 	});
 
-	test("无 directTools 时默认写 direct（规格 §4.2 产品决策）", () => {
-		expect(migrateServerEntry({ command: "x" }).exposure).toBe("direct");
+	test("无 directTools 时默认写 codemode（2026-12-14 裁决，取代规格 §4.2 旧默认 direct）", () => {
+		expect(migrateServerEntry({ command: "x" }).exposure).toBe("codemode");
 	});
 
 	test("已有 exposure 的条目不被默认值覆盖，其余字段原样保留", () => {
@@ -334,7 +334,7 @@ describe("全局 mcp.json 加法迁移（共享文件：只补写、不破坏性
 		expect(written.mcpServers.s2.toolExposure).not.toHaveProperty("t1");
 	});
 
-	test("仅带 requestTimeoutMs 的全局条目：补 timeout（并按规格默认 direct），旧字段保留", async () => {
+	test("仅带 requestTimeoutMs 的全局条目：补 timeout（并按 2026-12-14 裁决默认 codemode），旧字段保留", async () => {
 		const waPiDir = await setupGlobal({
 			mcpServers: { a: { command: "x", requestTimeoutMs: 1500 } },
 		});
@@ -342,7 +342,7 @@ describe("全局 mcp.json 加法迁移（共享文件：只补写、不破坏性
 
 		const written = await readGlobal(waPiDir);
 		expect(written.mcpServers.a.timeout).toBe(2);
-		expect(written.mcpServers.a.exposure).toBe("direct");
+		expect(written.mcpServers.a.exposure).toBe("codemode");
 		expect(written.mcpServers.a.requestTimeoutMs).toBe(1500);
 	});
 
