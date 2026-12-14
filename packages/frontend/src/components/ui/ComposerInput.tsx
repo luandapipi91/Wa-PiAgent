@@ -304,9 +304,15 @@ export function ComposerInput({
 	);
 
 	// @ 触发被内容阻断：末尾是 @查询词但触发未生效（@ 前有文字，或有附件）。
-	// 满额态 @ 不触发选择器，也不显示 blocked 提示（满额不展示任何文字提示）
+	// 满额态 @ 不触发选择器，也不显示 blocked 提示（满额不展示任何文字提示）。
+	// 函数式 chip token（@use-mcp(...) / @im-push-to(...)）是程序插入的点名标记，
+	// 不是用户的 @ 委派意图——判定前先移除，否则 token 尾部无空格时（contenteditable
+	// 还原会吞尾部空格）会被误判为「末尾 @查询词」而误报提示
 	const agentTriggerBlocked = useMemo(() => {
-		if (!/@\S*$/.test(text)) return false;
+		const withoutFnTokens = text
+			.replace(/@use-mcp\([^)]*\)/g, " ")
+			.replace(/@im-push-to\([^)]*\)/g, " ");
+		if (!/@\S*$/.test(withoutFnTokens)) return false;
 		return trigger?.type !== "agent";
 	}, [text, trigger]);
 	// 触发类型

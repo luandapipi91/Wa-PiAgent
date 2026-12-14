@@ -1,4 +1,5 @@
 ## 2026-12-14
+- fix(frontend): 连接器 chip 尾部无空格时仍误报「请点左侧「派遣」按钮」——上轮只修了 detectTrigger，提示判定 agentTriggerBlocked 仍在原始 text 上跑 @\S*$ 正则，token 串尾无空格（contenteditable 还原吞尾部空格）必命中；判定前先移除函数式 token，chip 后真实输入 @ 的既有阻断规则保留（构造用户实测 text 形态的用例，先红后绿）
 - fix(frontend): 函数式 chip token（@use-mcp(...) / @im-push-to(ch,ct)）不再被误判为「@ 智能体查询词」——detectTrigger 的 cleaned 阶段原先只移除方括号形态旧 chip（@[...]），chip 尾空格被删/编辑后末尾的 @... 会误弹智能体面板；cleaned 补移除两类函数式 token，chip 后真实输入 @ 仍照常弹出委派选择器（trigger.test 7 例新增）
 - fix(frontend): 连接器弹窗新会话误报「暂无已连接」——useMcpStore.load 只在设置页挂载时触发，新会话打开弹窗时 store 为空；且过滤 state==="connected" 会把未探测条目全部滤掉。改为：打开即触发一次 load 预热（幂等，seq 防过期），列表改为列出全部已启用服务器——已连接可选、未探测灰显「探测中…」禁选、失败显「暂不可用」，probe SSE 逐台到达后自动变可选（组件测试重写 9 例：三分列表/禁选点击不选中/load 触发一次/加载态/probe 变可选）
 - chore(frontend): / 菜单「连接器」置顶第一位（用户反馈：原排 send-im 之后），send-im 紧随其后；排序断言同步反转

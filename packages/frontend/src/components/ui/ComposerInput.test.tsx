@@ -2,6 +2,7 @@
 // 1. Electron 下点击 📎 走系统文件选择对话框（waPiApp.showOpenFileDialog），不打开内置 FilePicker
 // 2. 非 Electron 环境回退到内置 FilePicker
 import { test, expect, beforeEach, afterEach, mock } from "bun:test";
+import { useState } from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 
 const getMock = mock();
@@ -162,6 +163,41 @@ function seedImStores() {
 	useContactsStore.setState({ contacts: [e2eContact, e2eContact2] } as any);
 	useChannelsStore.setState({ bots: [{ id: "ch_ui1", name: "企微机器人" }] } as any);
 }
+
+test("函数式 token 尾部无空格时（contenteditable 吞尾部空格形态）不误报委派阻断提示", () => {
+	// 直接构造 text：多台 token 无尾空格（用户实测形态，c28c2579 修复后仍误报的场景）
+	function TokenComposer({ initial }: { initial: string }) {
+		const [text, setText] = useState(initial);
+		return (
+			<ComposerInput
+				text={text}
+				setText={setText}
+				model={null}
+				setModel={() => {}}
+				thinking="high"
+				setThinking={() => {}}
+				attachments={[]}
+				setAttachments={() => {}}
+				projectId="proj-1"
+				sessionId="s1"
+				onSend={() => {}}
+			/>
+		);
+	}
+	const { unmount: u1 } = render(
+		<TokenComposer initial="@use-mcp(a) @use-mcp(b) @use-mcp(c) @use-mcp(d)" />,
+	);
+	// 只有 token 无用户输入的 @ → 不显示阻断提示
+	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
+	u1();
+
+	// token 后用户真输入 @ → 既有规则保留：显示阻断提示（请点派遣按钮）
+	const { unmount: u2 } = render(
+		<TokenComposer initial="@use-mcp(a) @use-mcp(b) @" />,
+	);
+	expect(screen.getByTestId("delegate-blocked-hint")).toBeTruthy();
+	u2();
+});
 
 function ControlledComposer() {
 	const [text, setText] = useState("/");
