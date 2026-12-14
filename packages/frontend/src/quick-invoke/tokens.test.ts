@@ -144,6 +144,51 @@ test("textToSegments：定位文本还原为 element segment", () => {
 	]);
 });
 
+// ── MCP 连接器点名 token（@use-mcp(serverName)）──
+
+// 语义：用户点名某 MCP 连接器供本任务使用；expandTokens 不展开（原样发给 kernel），
+// 由 system prompt 常驻段教会 agent 解析（规格 2026-12-14 §5）。
+
+test("textToSegments 把 @use-mcp 标记解析为 mcp-server 段并捕获服务器名", () => {
+	const segs = textToSegments("看看 @use-mcp(yunxiao) 的工具");
+	expect(segs).toEqual([
+		{ type: "text", value: "看看 " },
+		{ type: "mcp-server", value: "yunxiao" },
+		{ type: "text", value: " 的工具" },
+	]);
+});
+
+test("textToHtml 渲染 chip-mcp（不可编辑 span，data-token 保留原文）", () => {
+	const html = textToHtml("@use-mcp(dbx)");
+	expect(html).toContain("chip chip-mcp");
+	expect(html).toContain('contenteditable="false"');
+	expect(html).toContain('data-token="@use-mcp(dbx)"');
+	expect(html).toContain("dbx");
+});
+
+test("expandTokens 不展开 @use-mcp（原样保留给 kernel）", () => {
+	const text = "用 @use-mcp(yunxiao) 完成构建";
+	expect(expandTokens(text)).toBe(text);
+});
+
+test("segmentsToText 往返还原 mcp-server token", () => {
+	const text = "看看 @use-mcp(yunxiao) 的工具";
+	expect(segmentsToText(textToSegments(text))).toBe(text);
+});
+
+test("混排：@[agent] / @use-mcp / @im-push-to 三种 token 互不误吞", () => {
+	const text = "@[Explore] 和 @use-mcp(dbx) 以及 @im-push-to(ch_1,ct_2)";
+	expect(textToSegments(text)).toEqual([
+		{ type: "agent", value: "Explore" },
+		{ type: "text", value: " 和 " },
+		{ type: "mcp-server", value: "dbx" },
+		{ type: "text", value: " 以及 " },
+		{ type: "im", value: "@im-push-to(ch_1,ct_2)" },
+	]);
+	// 三种 token 均不展开：混排后原样保留
+	expect(expandTokens(text)).toBe(text);
+});
+
 // 回归：chip 必须是不可分割的整体。用户气泡容器带 overflow-wrap:anywhere（防超长 URL
 // 撑破气泡），该属性会穿透进 chip 内部，把 #wiring-diagram.html 在连字符处断成两行
 // （用户反馈：文件 chip 标签换行了）。.chip 必须显式关掉内部折行。

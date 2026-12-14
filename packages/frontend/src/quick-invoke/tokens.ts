@@ -29,6 +29,12 @@ const ELEMENT_LOCATOR_RE = /^(\S+)(?: \[line: (\d+-\d+)\])? \[el: ([^\]]+)\]$/;
  *  不带 g 标志：供 textToSegments 的 .test() 用；split 正则另行内联。 */
 const IM_PUSH_TOKEN_RE = /@im-push-to\(ch_[a-zA-Z0-9_-]+,ct_[a-zA-Z0-9_-]+\)/;
 
+/** MCP 连接器点名 token 正则：匹配 @use-mcp(serverName)，serverName 仅 [A-Za-z0-9_-]+。
+ *  语义：用户点名某 MCP 连接器供本任务使用；expandTokens 不展开（原样发给 kernel），
+ *  由 system prompt 常驻段教会 agent 解析（规格 2026-12-14 §5）。
+ *  不带 g 标志：供 textToSegments 的 .test() 用；split 正则另行内联。 */
+const USE_MCP_TOKEN_RE = /@use-mcp\(([A-Za-z0-9_-]+)\)/;
+
 /**
  * 全角触发符符号 → 半角映射表。
  *
@@ -68,7 +74,8 @@ export type Segment =
   | { type: "skill"; value: string }
   | { type: "command"; value: string }
   | { type: "element"; value: string }
-  | { type: "im"; value: string };
+  | { type: "im"; value: string }
+  | { type: "mcp-server"; value: string };
 
 // ── 元素 token（预览 inspect 选中元素）──
 // payload 格式：路径|起-止行|标签（行号缺省时空串：路径||标签）。
@@ -269,6 +276,11 @@ export function ensureChipStyles() {
       opacity: 0.6;
       text-decoration: line-through;
     }
+    .chip-mcp {
+      background-color: var(--danger-soft);
+      color: var(--danger);
+      border: 1px solid var(--danger-soft);
+    }
     [contenteditable][data-placeholder]:empty::before {
       content: attr(data-placeholder);
       color: var(--text-tertiary, #A1A1A6);
@@ -296,20 +308,25 @@ export function escapeHtml(str: string): string {
  * 也插入结果数组，破坏 segment 划分。
  */
 export function textToSegments(text: string): Segment[] {
-  // 快速路径：文本不含任何 token 特征（@im-push-to( / @[ / #[ / $[ / ¥[ / ![ / /[ / [el: ）
+  // 快速路径：文本不含任何 token 特征（@im-push-to( / @use-mcp( / @[ / #[ / $[ / ¥[ / ![ / /[ / [el: ）
   // 时不可能切出非 text 段，直接返回单段。
   // 必要性：combined 的 element 分支含无界薾心量词 \\S+，对无空格超长串（如 base64）
   // 会灾难性回溯——实测 54 万字符耗时 115s（O(n²)），前端主线程被完全卡死。
-  if (!/@im-push-to\(|@\[|#\[|[$¥]\[|\/\[|!\[|\[el: /.test(text)) {
+  if (!/@im-push-to\(|@use-mcp\(|@\[|#\[|[$¥]\[|\/\[|!\[|\[el: /.test(text)) {
     return [{ type: "text", value: text }];
   }
   const combined =
-    /(@im-push-to\(ch_[a-zA-Z0-9_-]+,ct_[a-zA-Z0-9_-]+\)|@\[[^\]]+\]|#\[[^\]]+\]|[$¥]\[[^\]]+\]|\/\[[^\]]+\]|!\[[^\]]+\]|\S+ (?:\[line: \d+-\d+\] )?\[el: [^\]]+\])/g;
+    /(@im-push-to\(ch_[a-zA-Z0-9_-]+,ct_[a-zA-Z0-9_-]+\)|@use-mcp\([A-Za-z0-9_-]+\)|@\[[^\]]+\]|#\[[^\]]+\]|[$¥]\[[^\]]+\]|\/\[[^\]]+\]|!\[[^\]]+\]|\S+ (?:\[line: \d+-\d+\] )?\[el: [^\]]+\])/g;
   const parts = text.split(combined).filter((p) => p !== "");
   const segs: Segment[] = [];
   for (const part of parts) {
     if (IM_PUSH_TOKEN_RE.test(part)) {
       segs.push({ type: "im", value: part });
+      continue;
+    }
+    const useMcpMatch = part.match(USE_MCP_TOKEN_RE);
+    if (useMcpMatch) {
+      segs.push({ type: "mcp-server", value: useMcpMatch[1] });
       continue;
     }
     const elementMatch = part.match(/^!\[([^\]]+)\]$/);
@@ -356,6 +373,7 @@ export function segmentsToText(segs: Segment[]): string {
   return segs
     .map((s) => {
       if (s.type === "im") return s.value;
+      if (s.type === "mcp-server") return `@use-mcp(${s.value})`;
       if (s.type === "agent") return `@[${s.value}]`;
       if (s.type === "file") return `#[${s.value}]`;
       if (s.type === "skill") return `$[${s.value}]`;
@@ -403,6 +421,11 @@ export function textToHtml(
         // 未注册（联系人已删除/未加载）时灰化显示 contactId 原文
         const label = meta?.label ?? contactId;
         return `<span class="${cls}" contenteditable="false" data-token="${escapeHtml(token)}">${icon} ${escapeHtml(i18n.t("sendIm.sendTo"))}${escapeHtml(label)}</span>`;
+      }
+      if (s.type === "mcp-server") {
+        // MCP 连接器点名 chip：plug 图标 + 服务器名，红系描边（与 chip-im 同构）
+        const token = `@use-mcp(${s.value})`;
+        return `<span class="chip chip-mcp" contenteditable="false" data-token="${escapeHtml(token)}">${iconSvg("plug")} ${escapeHtml(s.value)}</span>`;
       }
       if (s.type === "agent") {
         const token = `@[${s.value}]`;
