@@ -3,7 +3,7 @@
 // 2. 非 Electron 环境回退到内置 FilePicker
 import { test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { useState } from "react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 
 const getMock = mock();
 const postMock = mock();
@@ -294,6 +294,8 @@ test("/ 命令菜单含「发送给 IM 联系人」；选中 → 弹窗多选 �
 
 // 弹窗数据源（useMcpStore 缓存）：两台已连接可选用 + 一台 failed（弹窗不列）
 function seedMcpStores() {
+	// 弹窗新语义：每次挂载都 load（与管理页对齐）。seed 即「清单已就绪」假设，
+	// stub load 阻止预热请求用空回包覆盖 seed 数据
 	useMcpStore.setState({
 		servers: [
 			{
@@ -319,10 +321,11 @@ function seedMcpStores() {
 			},
 		] as any,
 		toolCounts: { yunxiao: 203 } as Record<string, number>,
+		load: () => {},
 	} as any);
 }
 
-test("/ 命令菜单含「连接器」（带内置标签）且排在「发送给 IM 联系人」之后", async () => {
+test("/ 命令菜单含「连接器」（带内置标签），连接器置顶、send-im 紧随其后", async () => {
 	seedMcpStores();
 	unmounts.push(render(<ControlledComposer />).unmount);
 
@@ -457,4 +460,25 @@ test("value 为空时 main-selector 的自动选择经 ComposerInput 的 setMode
 	const setModel = mock(() => {});
 	renderComposer({ model: null, setModel });
 	expect(setModel).toHaveBeenCalledWith("prov/m1");
+});
+
+// cmd+k 全局命令面板联动：面板 dispatch window 事件 → ComposerInput 开对应弹窗
+// （弹窗 onPick 依赖输入框插入逻辑，故弹窗留在本组件，面板仅发事件）。
+// 原生事件触发的 setState 走 React 调度器，需 act 包裹 flush 后 DOM 才更新
+test("cmd+k 面板联动：wa-pi:open-mcp-picker 事件打开连接器弹窗", () => {
+	renderComposer();
+	expect(screen.queryByTestId("mcp-picker-dialog")).toBeNull();
+	act(() => {
+		window.dispatchEvent(new CustomEvent("wa-pi:open-mcp-picker"));
+	});
+	expect(screen.queryByTestId("mcp-picker-dialog")).not.toBeNull();
+});
+
+test("cmd+k 面板联动：wa-pi:open-send-im 事件打开 IM 联系人弹窗", () => {
+	renderComposer();
+	expect(screen.queryByTestId("contact-picker-dialog")).toBeNull();
+	act(() => {
+		window.dispatchEvent(new CustomEvent("wa-pi:open-send-im"));
+	});
+	expect(screen.queryByTestId("contact-picker-dialog")).not.toBeNull();
 });

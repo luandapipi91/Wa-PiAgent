@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionEntity, SessionSearchHit, SkillInfo } from "@wa-pi/shared";
 import { selectAvailableSkillsForProject, skillKeyOf, useSkillsStore } from "../store/skills";
 import { useProjectsStore } from "../store/projects";
+import { useSessionStore } from "../store/session";
 import { useSettingsStore } from "../store/settings";
 import { useTranslation } from "../i18n/useTranslation";
 import { searchFilesStream, type SearchMatch } from "../fs-client";
@@ -32,6 +33,8 @@ interface PaletteItem {
   snippet?: string;
   /** 正文命中的 JSONL 条目 id（回车跳转到该消息） */
   entryId?: string;
+  /** 禁用态（如运行中禁用的内置命令）：灰显不可点击/回车执行，与 / 菜单同规则 */
+  disabled?: boolean;
   run: () => void;
 }
 
@@ -104,6 +107,13 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
   );
   const sessions = useProjectsStore(s => s.sessions);
   const projects = useProjectsStore(s => s.projects);
+  // 当前会话运行中（thinking）→ 运行相关内置命令禁用，与 / 菜单同规则
+  const paletteCurrentSessionId = useProjectsStore(s => s.currentSessionId);
+  const isSessionRunning = useSessionStore(s =>
+    paletteCurrentSessionId
+      ? s.statusBySession[paletteCurrentSessionId] === "thinking"
+      : false,
+  );
 
   // files 模式下命令与技能不参与搜索
   const allMode = mode === "all";
@@ -112,6 +122,27 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
   const commandItems = useMemo<PaletteItem[]>(() => {
     if (!allMode) return [];
     return [
+      {
+        // 与 / 菜单同序：「连接器」置顶、「发送给 IM 联系人」紧随其后（用户裁决 2026-12-14）
+        id: "cmd-mcp",
+        group: "commands",
+        title: t("composer.cmdMcp"),
+        hint: t("composer.cmdMcpDesc"),
+        keywords: ["mcp", "MCP", "连接器", "connector"],
+        // 与 / 菜单同款：仅运行中禁用，避免运行中插入命令干扰
+        disabled: isSessionRunning,
+        run: () => { onClose(); window.dispatchEvent(new CustomEvent("wa-pi:open-mcp-picker")); },
+      },
+      {
+        id: "cmd-send-im",
+        group: "commands",
+        title: t("composer.cmdSendIm"),
+        hint: t("composer.cmdSendImDesc"),
+        keywords: ["im", "IM", "联系人", "推送", "contact"],
+        // 新建会话也可用（同 / 菜单注释）：仅运行中禁用
+        disabled: isSessionRunning,
+        run: () => { onClose(); window.dispatchEvent(new CustomEvent("wa-pi:open-send-im")); },
+      },
       {
         id: "cmd-settings",
         group: "commands",
@@ -393,7 +424,8 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
       if (e.key === "Enter") {
         e.preventDefault();
         const item = flat.find(entry => entry.id === activeId);
-        if (item) item.run();
+        // 禁用项（运行中命令等）不可回车执行，与点击一致
+        if (item && !item.disabled) item.run();
         return;
       }
     };
@@ -494,11 +526,13 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
                     type="button"
                     role="option"
                     aria-selected={isActive ? "true" : "false"}
+                    disabled={item.disabled}
                     className={`w-full text-left px-4 py-2 flex items-center gap-3 transition-colors ${
-                      isActive ? "bg-surface-hover" : "hover:bg-surface-hover/50"
-                    }`}
-                    onMouseEnter={() => setActiveId(item.id)}
+                      isActive && !item.disabled ? "bg-surface-hover" : item.disabled ? "" : "hover:bg-surface-hover/50"
+                    } ${item.disabled ? "opacity-40 cursor-not-allowed" : ""}`}
+                    onMouseEnter={() => { if (!item.disabled) setActiveId(item.id); }}
                     onClick={() => {
+                      if (item.disabled) return;
                       item.run();
                     }}
                   >

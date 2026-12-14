@@ -289,6 +289,21 @@ export const useMcpStore = create<McpState>((set, get) => ({
     if (owner !== (s.selectedProjectId ?? null)) return;
     appliedListSeq = seq;
     const payload = data as McpListPayload;
+    // 骨架清单（stale=true，state 逐台缺省）：按 serverName 保留旧 state 展示——重探期间
+    // 已 connected 的台不闪回「探测中」灰显，确实无 state 的台照常灰显，probe SSE
+    // （applyProbe）逐台到达后覆盖为新结论。仅骨架合并：终局清单（stale=false）是本轮
+    // 重探的权威结论，直接覆盖不合并（否则旧探测结论永远刷不掉，违背重探初衷）。
+    const prevStateByName =
+      payload.stale === true
+        ? new Map(s.servers.map((sv) => [sv.name, sv.state]))
+        : null;
+    const servers = prevStateByName
+      ? (payload.servers ?? []).map((sv) => {
+          const prev =
+            sv.state === undefined ? prevStateByName.get(sv.name) : undefined;
+          return prev !== undefined ? { ...sv, state: prev } : sv;
+        })
+      : (payload.servers ?? []);
     // 元信息（stale/note）的来源分两类，缺字段的含义不同：
     //   · REST 清单回包（无 type，由 kernel 的 listWithState 产出）**恒带**完整元信息
     //     → 缺 note 就是「没有 note」（项目转为受信后横幅必须跟着消失）；
@@ -299,7 +314,7 @@ export const useMcpStore = create<McpState>((set, get) => ({
       typeof (payload as { type?: unknown }).type !== "string" ||
       Object.prototype.hasOwnProperty.call(payload, k);
     set({
-      servers: payload.servers ?? [],
+      servers,
       // 状态读不到时（stale）不把可能过期的连接态当成最新
       stale: has("stale") ? payload.stale === true : s.stale,
       // 骨架（stale=true）到收尾帧（stale=false）之间是正常的探测过程，不算「状态未知」

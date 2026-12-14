@@ -632,6 +632,26 @@ export function ComposerInput({
 			);
 	}, [text, setText]);
 
+	// cmd+k 全局命令面板联动：面板里的「连接器」/「发送给 IM 联系人」命令经 window
+	// 事件打开本组件的弹窗（弹窗 onPick 依赖输入框插入逻辑，无法搬到面板）。
+	// 收到事件时若 / 菜单已开先关闭（setDismissed），再打开对应弹窗。
+	useEffect(() => {
+		const openMcpPicker = () => {
+			setDismissed(true);
+			setMcpPickerOpen(true);
+		};
+		const openSendIm = () => {
+			setDismissed(true);
+			setSendImOpen(true);
+		};
+		window.addEventListener("wa-pi:open-mcp-picker", openMcpPicker);
+		window.addEventListener("wa-pi:open-send-im", openSendIm);
+		return () => {
+			window.removeEventListener("wa-pi:open-mcp-picker", openMcpPicker);
+			window.removeEventListener("wa-pi:open-send-im", openSendIm);
+		};
+	}, []);
+
 	// 粘贴入口：文件 / 超 30 行长文本由 hook 的 handlePaste 处理（返回 true = 已处理，
 	// 内部已 preventDefault），跳过文本粘贴逻辑；富文本粘贴净化仍留在此处——
 	// 它要把 textToHtml 产物插到编辑器光标处，依赖组件内光标状态，无法搬进 hook。

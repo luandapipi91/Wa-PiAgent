@@ -3,6 +3,7 @@
 // ② 行内容（名称/状态徽章/工具数/暴露档位） ③ 搜索过滤 ④ 多选确认只含可选项
 // ⑤ 打开时 store 为空则触发一次 load（新会话场景），且除 store.load 外零网络请求
 // ⑥ 取消/关闭回调 ⑦ 空态与加载态文案 ⑧ probe 到达后（state 变 connected）条目变为可选
+// ⑤b 重开（重新挂载）即触发 load（重开重探，不沿用旧探测结论）
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import {
 	act,
@@ -162,9 +163,16 @@ test("⑤打开时 store 为空 → 触发一次 load；除 load 外零网络请
 	expect(screen.getByText(/正在加载/)).toBeTruthy();
 });
 
-test("⑤b store 已有数据时不触发 load", () => {
+test("⑤b 重开（重新挂载）即触发 load：已有数据也重探，不沿用旧探测结论", () => {
+	// 第一次打开：已有数据也 load（重开重探语义，2026-12-14）
+	const first = render(
+		<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />,
+	);
+	expect(loadSpy.mock.calls.length).toBe(1);
+	first.unmount();
+	// 关闭后重新打开：再次 load 重探（首次 failed/needs-auth 的台可被刷新）
 	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
-	expect(loadSpy.mock.calls.length).toBe(0);
+	expect(loadSpy.mock.calls.length).toBe(2);
 });
 
 test("⑥取消回调", () => {

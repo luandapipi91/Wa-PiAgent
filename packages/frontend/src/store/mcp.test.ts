@@ -71,6 +71,61 @@ test("applyProbe 丢弃作用域不符的进度", () => {
   expect(useMcpStore.getState().servers.find((s) => s.name === "dbx")?.state).toBeUndefined();
 });
 
+test("骨架清单（stale）按 serverName 保留旧 state 展示；probe 逐台覆盖；终局清单直接覆盖", () => {
+  // 前置：清单已有上轮探测结论（dbx connected / hlk 无 state）
+  useMcpStore.setState({
+    servers: [
+      { name: "dbx", type: "stdio", command: "/x", state: "connected" },
+      { name: "hlk", type: "http", url: "http://127.0.0.1:1/mcp" },
+    ] as any,
+    selectedProjectId: null,
+    stale: false,
+  });
+
+  // 重开弹窗/管理页 → GET 回骨架（stale=true，state 全缺省）：
+  // 已 connected 的 dbx 保留旧 state（重探期间不闪灰显），hlk 仍无 state（「探测中」）
+  useMcpStore.getState().setServers(
+    {
+      servers: [
+        { name: "dbx", type: "stdio", command: "/x" },
+        { name: "hlk", type: "http", url: "http://127.0.0.1:1/mcp" },
+      ],
+      stale: true,
+    } as any,
+    null,
+  );
+  let servers = useMcpStore.getState().servers;
+  expect(servers.find((s) => s.name === "dbx")?.state).toBe("connected");
+  expect(servers.find((s) => s.name === "hlk")?.state).toBeUndefined();
+  expect(useMcpStore.getState().stale).toBe(true);
+
+  // probe SSE 逐台到达：覆盖为新结论（此前 failed/未探的台重探后的刷新链路）
+  useMcpStore.getState().applyProbe({
+    type: "mcp:probe",
+    serverName: "hlk",
+    state: "connected",
+    tools: ["t1"],
+  } as any);
+  servers = useMcpStore.getState().servers;
+  expect(servers.find((s) => s.name === "hlk")?.state).toBe("connected");
+
+  // 终局清单（stale=false，本轮重探权威结论）直接覆盖：不合并旧 state，
+  // 否则旧探测结论永远刷不掉、违背重探初衷
+  useMcpStore.getState().setServers(
+    {
+      servers: [
+        { name: "dbx", type: "stdio", command: "/x" },
+        { name: "hlk", type: "http", url: "http://127.0.0.1:1/mcp" },
+      ],
+      stale: false,
+    } as any,
+    null,
+  );
+  servers = useMcpStore.getState().servers;
+  expect(servers.find((s) => s.name === "dbx")?.state).toBeUndefined();
+  expect(useMcpStore.getState().stale).toBe(false);
+});
+
 test("看门狗：结果永不到达时，「测试中」到点强制复位并提示超时", () => {
   useMcpStore.getState().testConnection("dbx", undefined);
   expect(useMcpStore.getState().testingServers["dbx"]).toBe(true);

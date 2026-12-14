@@ -16,9 +16,10 @@ interface Props {
 }
 
 /** 选择 MCP 连接器弹窗：列出全部已启用服务器——已连接可选，未探测/失败灰显禁选，enabled=false 不列。
- *  数据来自 useMcpStore 缓存；store 为空（新会话场景）时打开即触发一次 load 后台预热，
- *  清单骨架先上屏（未探测条目灰显「探测中」），probe SSE 逐台到达后自动变为可选——
- *  除这次预热 load 外弹窗不发任何其他网络请求。 */
+ *  每次挂载（重开）都触发一次 load 重探（与管理页 McpPage 同行为）：首次探测暂不可用
+ *  （failed/needs-auth 等）的台，重开时经全量重探 + probe SSE 刷新，不沿用旧探测结论。
+ *  重探期间骨架清单由 store 按 serverName 保留旧 state 展示（已连接台不闪灰显），
+ *  probe 逐台到达后覆盖为新结论；除这次 load 外弹窗不发任何其他网络请求。 */
 export function McpConnectorPickerDialog({ onPick, onCancel }: Props) {
 	const { t } = useTranslation();
 	const servers = useMcpStore((s) => s.servers);
@@ -27,12 +28,12 @@ export function McpConnectorPickerDialog({ onPick, onCancel }: Props) {
 	const [query, setQuery] = useState("");
 	const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
 
-	// 新会话场景：store 清单还没拉过 → 打开即预热一次（load 幂等、seq 防过期，冷路径不阻塞 UI，
-	// 列表随后台探测渐进填充）。已有数据 / 正在加载时不重复触发。
+	// 重开即重探：每次挂载都 load（幂等、seq 防过期；!loading 防并发重复触发）。
+	// 首次探测暂不可用的台重开后重新探测，新结论经 probe SSE 逐台覆盖。
 	useEffect(() => {
 		const s = useMcpStore.getState();
-		if (s.servers.length === 0 && !s.loading) s.load();
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅打开时判断一次
+		if (!s.loading) s.load();
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅挂载时触发一次
 	}, []);
 
 	// 列出全部已启用服务器（enabled 用「非 false」判定：盘上语义「无键 = 启用」，与 McpCard 同口径）。

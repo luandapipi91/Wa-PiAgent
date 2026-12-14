@@ -43,6 +43,7 @@ mock.module("../src/session-search-client", () => ({
 
 import { CommandPalette } from "../src/components/CommandPalette";
 import { useProjectsStore } from "../src/store/projects";
+import { useSessionStore } from "../src/store/session";
 import { useSkillsStore } from "../src/store/skills";
 import { useAgentsStore } from "../src/store/agents";
 
@@ -238,11 +239,14 @@ test("异步结果到达不改变当前高亮（高亮跟随条目 id，不跟�
 
 	// 会话行排在最前：先 ↓ 把高亮移到命令行（不是第 0 行），
 	// 这样「按序号」的实现一旦在中间插入文件行就会把高亮让给文件行。
+	// 搜 "mcp" 时命令组第一条是「连接器」（keywords 命中且置顶，用户裁决 2026-12-14），
+	// 「系统设置」靠 hint「…MCP 连接器」命中、排在其后；^ 锚定避免 hint 含
+	// 「连接器」的「系统设置」行被一起匹配（found multiple elements）。
 	await screen.findByRole("option", { name: /讨论 mcp 接入/ });
-	await screen.findByRole("option", { name: /系统设置/ });
+	await screen.findByRole("option", { name: /^连接器/ });
 	fireEvent.keyDown(document, { key: "ArrowDown" });
 	await waitFor(() =>
-		expect(screen.getByRole("option", { name: /系统设置/ }).getAttribute("aria-selected")).toBe("true"),
+		expect(screen.getByRole("option", { name: /^连接器/ }).getAttribute("aria-selected")).toBe("true"),
 	);
 
 	// 文件结果到达并插到会话行与命令行之间
@@ -252,10 +256,28 @@ test("异步结果到达不改变当前高亮（高亮跟随条目 id，不跟�
 	);
 	await waitFor(() => expect(screen.getByText("mcp.ts")).toBeTruthy());
 
-	expect(screen.getByRole("option", { name: /系统设置/ }).getAttribute("aria-selected")).toBe("true");
+	expect(screen.getByRole("option", { name: /^连接器/ }).getAttribute("aria-selected")).toBe("true");
 	expect(
 		screen.getByRole("option", { name: /讨论 mcp 接入/ }).getAttribute("aria-selected"),
 	).toBe("false");
+});
+
+test("当前会话运行中：连接器/发送给 IM 联系人禁用（与 / 菜单同规则），回车不执行、面板不关", () => {
+	// 面板按当前会话的 statusBySession 判运行态（同 SessionView 的 isRunning 口径）
+	useProjectsStore.setState({ currentSessionId: "s1" } as any);
+	useSessionStore.setState({ statusBySession: { s1: "thinking" } });
+	renderPalette();
+
+	const mcp = screen.getByRole("option", { name: /^连接器/ }) as HTMLButtonElement;
+	expect(mcp.disabled).toBe(true);
+	const sendIm = screen.getByRole("option", { name: /^发送给 IM 联系人/ }) as HTMLButtonElement;
+	expect(sendIm.disabled).toBe(true);
+	// 系统设置不受运行态影响（/ 菜单同规则）
+	expect((screen.getByRole("option", { name: /^系统设置/ }) as HTMLButtonElement).disabled).toBe(false);
+
+	// 空查询时 flat[0] 即命令组第一条（连接器，disabled）→ 回车被拦截，面板不关
+	fireEvent.keyDown(document, { key: "Enter" });
+	expect(screen.getByRole("option", { name: /^连接器/ })).toBeTruthy();
 });
 
 test("files 模式且 fileRoot 为空 → 显示没有可搜索的项目目录", () => {
