@@ -2405,10 +2405,11 @@ test("系统提示词含 @use-mcp 常驻段（标记语义 / 三档指引 / 防�
 	await am.ensureStarted(project.id, "dev", session.id);
 
 	const prompt = readSysprompt(session.id);
-	// ① 声明标记可能出现 + ② 语义：显式指定用该 MCP 服务器，优先调用其工具（工具名形态）
+	// ① 声明标记可能出现 + ② 语义：显式指定用该 MCP 服务器，优先调用其工具（工具名形态；连字符会被 sanitize 为下划线）
 	expect(prompt).toContain("@use-mcp");
 	expect(prompt).toContain("优先调用");
 	expect(prompt).toContain("mcp__<serverName>__<tool>");
+	expect(prompt).toContain("替换为下划线");
 	// ③ 三档暴露方式调用指引（默认档 codemode 脚本调；deferred 先 tool_search）
 	expect(prompt).toContain("codemode");
 	expect(prompt).toContain("tool_search");

@@ -389,7 +389,7 @@ export const USE_MCP_SEGMENT_ID = "use-mcp";
  * 三档暴露方式的行为差异（任务 1 后默认档为 codemode）与不可达兜底缺一不可。
  */
 export const DEFAULT_USE_MCP_PROMPT =
-	"用户消息中可能出现 @use-mcp(serverName) 标记，它表示用户显式指定用该 MCP 服务器完成本任务，应优先调用该服务器的工具（工具名形态 mcp__<serverName>__<tool>）。" +
+	"用户消息中可能出现 @use-mcp(serverName) 标记，它表示用户显式指定用该 MCP 服务器完成本任务，应优先调用该服务器的工具（工具名形态 mcp__<serverName>__<tool>；服务器名中的连字符等字符在工具名中会被替换为下划线，以实际注册的工具名为准）。" +
 	"该标记不是智能体引用，不要对其调用 delegate。" +
 	"按该服务器的暴露方式调用：直接可用档的工具已直接注册，直接调用；" +
 	"脚本调用档（codemode，默认档）在 codemode 脚本中以 tools.mcp__<serverName>__<tool>(...) 形式调用；" +
