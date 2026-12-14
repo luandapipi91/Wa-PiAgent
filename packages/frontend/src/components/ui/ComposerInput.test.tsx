@@ -135,7 +135,6 @@ test("附件按钮渲染 SVG 图标而非 emoji", () => {
 
 // ===== /发送给 IM 联系人 命令 → 弹窗 → 插入 chip token =====
 
-import { useState } from "react";
 import { useContactsStore } from "../../store/contacts";
 import { useChannelsStore } from "../../store/channels";
 import { useMcpStore } from "../../store/mcp";
