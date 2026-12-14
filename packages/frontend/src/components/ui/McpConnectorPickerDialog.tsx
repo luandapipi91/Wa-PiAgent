@@ -25,9 +25,11 @@ export function McpConnectorPickerDialog({ onPick, onCancel }: Props) {
 	const [query, setQuery] = useState("");
 	const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
 
-	// 只列已启用且已连接的服务器（store 缓存的 pi 运行时状态）
+	// 只列已启用且已连接的服务器（store 缓存的 pi 运行时状态）。
+	// enabled 用「非 false」判定：盘上语义是「无键 = 启用」（setEnabled(true) 时 delete enabled），
+	// API 直建 / 开关反复切换后的条目可以合法地没有该键，缺省必须视为启用（与 McpCard 同口径）
 	const connected = useMemo(
-		() => servers.filter((s) => s.enabled && s.state === "connected"),
+		() => servers.filter((s) => s.enabled !== false && s.state === "connected"),
 		[servers],
 	);
 

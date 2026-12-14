@@ -1,3 +1,7 @@
+## 2026-12-14
+- fix(mcp): 连接器弹窗漏列「无 enabled 键」的已连接服务器——盘上语义是「无键=启用」（setEnabled(true) 时 delete enabled），弹窗过滤 `s.enabled && ...` 与 McpCard 的 `enabled !== false` 口径不一致，API 直建/开关切换后的条目在弹窗里消失（E2E 先红复现）；过滤改对齐 `enabled !== false`，组件测试 mock 改为缺省启用形态锁定
+- test(e2e): 连接器命令全流程（mcp-connector-command.spec.ts）——fixture MCP 服务器（bun stdio，codemode 曝光）经 REST 注入隔离 kernel → 设置页等 probe 亮 connected → / 菜单「连接器」弹窗列出并勾选 → 输入框 @use-mcp chip → 发送后回显 chip + REST 断言落盘消息原文含完整 token（kernel 不改写）；文件名偏离计划：原定 mcp-connector.spec.ts 已被既有内置 MCP E2E 占用，改用 -command 后缀
+
 ## 2026-12-13
 - chore(release): 0.13.4 发版（只改尾号）——收入消息列表「回到最新」后上翻被拽走/跳顶的根因修复（5b9a46be + 868c4d61，改为回到最新时按当前形态重算行高）；发布说明按实际改动写（修复 1）；产物：win exe 199182104、mac x64 dmg 224063349 / zip 224960983、arm64 dmg 215564360 / zip 216184057
 - fix(frontend): 消息列表「回到最新」后上翻被拽走/跳顶——根因是行被虚拟化卸载时，行高缓存保留的是卸载那一刻的高度，行重新挂载时形态已变（如展开的行折回折叠态），两者错位后上翻会逐个被真实测量、总高骤减（真实会话实测 8264→5987 塌 2277px，一次上翻被拽回 2040px）→ 视口被 clamp 到贴底/重置到列表头；修复改为**跳到底部时重算行高**（Virtuoso 无 resetSizes，唯一途径是换 key 重挂载以清空 sizeTree、按折叠形态 + heightEstimates 重建），浮钮与「发送消息」两个「回到最新」入口统一走 setListEpoch，重挂后由 layout effect 同步贴底，展开态随之归位（与直接跳到末尾的视觉结果一致）；首帧历史就绪不算新发送（只记基线，避免进会话白重建、历史行重复解析）；修后真实会话点浮钮总高 8287→6301（重算为折叠量级）、上翻 10 格总高稳定在 6179~6301；E2E 新增 expand-scroll-bottom-recalc（先红后绿：HEAD 版红在「点浮钮后总高未重算」，修后绿：总高重算到折叠量级、上翻 10 格每格 70~400px、展开行随之收起），MessageList/MessageRow 系列 200 pass，E2E 17 例（send-scroll / scroll-up-long-first-message / collapse-viewport / expand-toolcard / reply-display-mode / long-token / bubble-render）+ 14 例（lag-fix-smoke / streaming-render-perf / at-delegation，含「点上滑浮钮回底」）全过，typecheck 干净

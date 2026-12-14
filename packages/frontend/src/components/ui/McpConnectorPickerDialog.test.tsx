@@ -25,11 +25,11 @@ mock.module("../../api-client", () => ({
 	formatKernelError: (e: unknown) => String(e),
 }));
 
-// store mock：3 台 —— connected+enabled / connected+disabled / failed（只有第 1 台合格）
+// store mock：3 台 —— connected+缺省启用（无 enabled 键，盘上「无键=启用」形态）/
+// connected+enabled=false / failed（只有第 1 台合格）
 const baseServers = () => [
 	{
 		name: "yunxiao",
-		enabled: true,
 		state: "connected",
 		exposure: "codemode",
 		tools: ["t1", "t2", "t3"],
@@ -88,8 +88,9 @@ const withAgentBrowser = () => [
 	},
 ];
 
-test("① 只列已启用且已连接的服务器", () => {
+test("① 只列已启用且已连接的服务器（无 enabled 键视为启用）", () => {
 	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
+	// 无 enabled 键（缺省启用）+ connected：必须列出（E2E 曾因此漏列 API 直建的服务器）
 	expect(screen.getByTestId("mcp-picker-item-yunxiao")).toBeTruthy();
 	// connected 但 enabled=false：不列
 	expect(screen.queryByTestId("mcp-picker-item-dbx")).toBeNull();
