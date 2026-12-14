@@ -1,4 +1,5 @@
 ## 2026-12-14
+- docs(release): 修正 0.13.5 发布说明中「已有配置启动时自动纠正」的表述——实际语义是内置连接器启动自动切 codemode、显式配置过的用户服务器不动、仅从未设置过的按新默认补值（随 mcp-migrate.ts ensureBuiltin 语义核对）；线上 version-history 与 GitHub Release 文案同步更正
 - chore(release): 0.13.5 发版（只改尾号）——收入 MCP 连接器命令体系（/ 菜单连接器弹窗 + @use-mcp 点名 token + 常驻提示词 + 默认暴露改 codemode）、cmd+k 补齐连接器/发送给 IM、pi 1.10.0 升级及连接器弹窗与 chip 判定系列修复，共 18 个提交；发布说明按实际改动写（新增 4 / 改进 1 / 修复 3）；产物：win exe 199183744、mac x64 dmg 224080742 / zip 224964296、arm64 dmg 215564354 / zip 216187706
 - fix(frontend): cmd+k 面板键盘导航与默认高亮跳过 disabled 项（复审补漏）——运行中 flat[0]=被禁用的连接器，原兜底无条件落 flat[0] + moveActive 纯索引循环会停在 disabled 项，组合效果是打开面板直接回车无反应；新增 nextEnabledId 环形找第一个非 disabled 项（全部 disabled 维持现状防死循环），兜底/moveActive 均走它，渲染高亮简化回 isActive（aria 与视觉必然一致）；无 disabled 项时行为与原实现等价；测试补「运行中默认高亮落系统设置 + 回车执行生效」断言
 - fix(frontend): 连接器弹窗重开即重探，不再沿用首次探测旧结论——弹窗挂载守卫 servers.length===0 使首次预热后重开永不发请求（store 模块级单例），改为每次挂载都 load（与管理页 McpPage 对齐，保留 !loading 防并发，零 kernel 改动）；store setServers 骨架（stale=true）按 serverName 保留旧 state 展示（重探期间已连接台不闪灰显），probe SSE 逐台覆盖，终局清单（stale=false）直接覆盖不合并；组件测试 ⑤b 改重开即 load + store 新增骨架合并/probe 覆盖/终局覆盖断言，E2E mcp-picker-reprobe（网络监听第二次打开重发 GET /api/mcp + fixture 结论可选）全过
