@@ -50,6 +50,8 @@ export interface SystemPromptContext {
 	imChannelContext?: string;
 	/** IM 推送目标提示词（定时任务 @im-push-to 标记）：无标记为 undefined/""，段自动消失 */
 	imPushContext?: string;
+	/** @use-mcp 连接器点名语义提示词（常驻）：所有会话固定注入 DEFAULT_USE_MCP_PROMPT */
+	useMcpContext?: string;
 	/** 定时任务管理引导提示词：由调用方构造（含路径/CLI 指引），经 ctx 传入，避免在渲染层写死
 	 *  （与 buildImPushSystemPrompt 同模式）。未提供则为 undefined/""，段自动不出现。 */
 	scheduledTasksContext?: string;
@@ -74,6 +76,7 @@ export const DYNAMIC_SEGMENT_IDS = new Set([
 	"env-constraints",
 	"im-channel",
 	"im-push",
+	"use-mcp",
 	"scheduled-tasks",
 	"memory-snapshot",
 	"memory-policy",
@@ -262,6 +265,7 @@ export const DEFAULT_PROMPT_SEGMENTS: PromptSegment[] = [
 	{ id: "env-constraints" }, // 动态：<skill_directories> 块（builtin + 可选 project）+ ENV_CONSTRAINTS_SUFFIX
 	{ id: "im-channel" }, // 动态：IM 渠道附加提示词（仅渠道会话出现，固定在记忆段之前）
 	{ id: "im-push" }, // 动态：定时任务 IM 推送目标引导（仅带 @im-push-to 标记的任务会话出现）
+	{ id: "use-mcp" }, // 动态：@use-mcp 连接器点名语义（常驻，所有会话注入）
 	{ id: "scheduled-tasks" }, // 动态：定时任务管理引导（全局化后始终注入）
 	{ id: "memory-policy" }, // 动态：memoryPolicy（写入策略引导）
 	{ id: "memory-snapshot" }, // 动态：memorySnapshot
@@ -289,6 +293,9 @@ function renderSegment(seg: PromptSegment, ctx: SystemPromptContext): string {
 	if (seg.id === IM_CHANNEL_SEGMENT_ID) return ctx.imChannelContext ?? "";
 	// im-push 同为运行时注入段（定时任务推送目标引导）：始终取上下文值
 	if (seg.id === IM_PUSH_SEGMENT_ID) return ctx.imPushContext ?? "";
+	// use-mcp 同为运行时注入段（@use-mcp 连接器点名语义）：始终取上下文值
+	// （agent-manager 对所有会话固定传 DEFAULT_USE_MCP_PROMPT，常驻）
+	if (seg.id === USE_MCP_SEGMENT_ID) return ctx.useMcpContext ?? "";
 	// scheduled-tasks 同为运行时注入段（定时任务管理引导）：始终取上下文值（文案由调用方构造）
 	if (seg.id === SCHEDULED_TASKS_SEGMENT_ID)
 		return ctx.scheduledTasksContext ?? "";
@@ -361,14 +368,33 @@ export function composePrompt(
  *       旧文件里写死端口的 content 随迁移清理。
  *  v29：delegate-mechanism 旧「通用优先」判据（多步带写→general-purpose 等）迁移为
  *       专项优先路由——内容命中旧指纹才逐句替换，用户自定义内容无指纹不触碰。
- *  v30：新增 knowledge-bases 段（绑定知识库清单，纯运行时注入不落盘）。 */
-export const PROMPTS_SCHEMA_VERSION = 30;
+ *  v30：新增 knowledge-bases 段（绑定知识库清单，纯运行时注入不落盘）。
+ *  v31：新增 use-mcp 段（@use-mcp 连接器点名语义，同样纯运行时注入不落盘）。 */
+export const PROMPTS_SCHEMA_VERSION = 31;
 
 /** im-channel 段 id：IM 渠道附加提示词，运行时注入段——不持久化到 prompts.json */
 export const IM_CHANNEL_SEGMENT_ID = "im-channel";
 
 /** im-push 段 id：定时任务推送目标引导，运行时注入段——不持久化到 prompts.json */
 export const IM_PUSH_SEGMENT_ID = "im-push";
+
+/** use-mcp 段 id：@use-mcp 连接器点名语义，运行时注入段——不持久化到 prompts.json */
+export const USE_MCP_SEGMENT_ID = "use-mcp";
+
+/**
+ * @use-mcp 连接器点名语义（注入所有会话 system prompt 的 use-mcp 段，常驻）。
+ * 背景：前端「连接器」命令插入 @use-mcp(serverName) 标记随消息发给 agent；
+ * kernel 不解析/改写消息（与 @im-push-to 同构），语义全靠本常驻段教会 LLM。
+ * 措辞风格仿 GENERIC_IM_PUSH_PROMPT：声明标记可能出现 → 声明语义 → 教行为 → 防误判。
+ * 三档暴露方式的行为差异（任务 1 后默认档为 codemode）与不可达兜底缺一不可。
+ */
+export const DEFAULT_USE_MCP_PROMPT =
+	"用户消息中可能出现 @use-mcp(serverName) 标记，它表示用户显式指定用该 MCP 服务器完成本任务，应优先调用该服务器的工具（工具名形态 mcp__<serverName>__<tool>）。" +
+	"该标记不是智能体引用，不要对其调用 delegate。" +
+	"按该服务器的暴露方式调用：直接可用档的工具已直接注册，直接调用；" +
+	"脚本调用档（codemode，默认档）在 codemode 脚本中以 tools.mcp__<serverName>__<tool>(...) 形式调用；" +
+	"按需加载档先用 tool_search 加载该服务器的工具再调用。" +
+	"该服务器不可达或工具调用不到时，明确告知用户，不要静默跳过或改用其他途径。";
 
 /** scheduled-tasks 段 id：定时任务管理引导，运行时注入段——不持久化到 prompts.json */
 export const SCHEDULED_TASKS_SEGMENT_ID = "scheduled-tasks";
@@ -418,6 +444,28 @@ export function ensureImPushSegment(
 		return next;
 	}
 	const seg: PromptSegment = { id: IM_PUSH_SEGMENT_ID };
+	const memIdx = segments.findIndex((s) => s.id === "memory-policy");
+	if (memIdx < 0) return [...segments, seg];
+	return [...segments.slice(0, memIdx), seg, ...segments.slice(memIdx)];
+}
+
+/**
+ * 确保段列表含 use-mcp 占位段（无 content，运行时由 ctx.useMcpContext 填充）。
+ * 该段不写入 prompts.json（savePromptSegments 剔除），运行时加载段列表后需用本函数补回；
+ * 位置固定在 memory-policy 之前（im-push 亦在 memory-policy 前，两者顺序由段数组自然决定）。
+ * 已存在（旧版文件残留）则剥掉持久化的 content。
+ */
+export function ensureUseMcpSegment(
+	segments: PromptSegment[],
+): PromptSegment[] {
+	const idx = segments.findIndex((s) => s.id === USE_MCP_SEGMENT_ID);
+	if (idx >= 0) {
+		if (!segments[idx].content) return segments;
+		const next = segments.slice();
+		next[idx] = { id: USE_MCP_SEGMENT_ID };
+		return next;
+	}
+	const seg: PromptSegment = { id: USE_MCP_SEGMENT_ID };
 	const memIdx = segments.findIndex((s) => s.id === "memory-policy");
 	if (memIdx < 0) return [...segments, seg];
 	return [...segments.slice(0, memIdx), seg, ...segments.slice(memIdx)];
@@ -522,7 +570,7 @@ async function loadPromptsRawVersion(filePath: string): Promise<number> {
 
 /**
  * 保存段落配置到 prompts.json（写入当前 schemaVersion）。
- * im-channel / im-push / scheduled-tasks / self-protection / knowledge-bases 为运行时注入段，
+ * im-channel / im-push / use-mcp / scheduled-tasks / self-protection / knowledge-bases 为运行时注入段，
  * 一律剔除不落盘（spec：这些段不写入 prompts.json），避免旧写死文案（如 self-protection 的
  * 端口号）被持久化；运行时由 ensure* 函数补回占位段。
  */
@@ -536,6 +584,7 @@ export async function savePromptSegments(
 		(s) =>
 			s.id !== IM_CHANNEL_SEGMENT_ID &&
 			s.id !== IM_PUSH_SEGMENT_ID &&
+			s.id !== USE_MCP_SEGMENT_ID &&
 			s.id !== SCHEDULED_TASKS_SEGMENT_ID &&
 			s.id !== SELF_PROTECTION_SEGMENT_ID &&
 			s.id !== KNOWLEDGE_BASES_SEGMENT_ID,

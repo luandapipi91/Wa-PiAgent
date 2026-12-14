@@ -2400,6 +2400,25 @@ test("系统提示词 env 约束段：默认工作区（系统项目 cwd）的�
 	);
 });
 
+test("系统提示词含 @use-mcp 常驻段（标记语义 / 三档指引 / 防误判 / 不可达兜底）", async () => {
+	const { project, session, am } = await setup();
+	await am.ensureStarted(project.id, "dev", session.id);
+
+	const prompt = readSysprompt(session.id);
+	// ① 声明标记可能出现 + ② 语义：显式指定用该 MCP 服务器，优先调用其工具（工具名形态）
+	expect(prompt).toContain("@use-mcp");
+	expect(prompt).toContain("优先调用");
+	expect(prompt).toContain("mcp__<serverName>__<tool>");
+	// ③ 三档暴露方式调用指引（默认档 codemode 脚本调；deferred 先 tool_search）
+	expect(prompt).toContain("codemode");
+	expect(prompt).toContain("tool_search");
+	// ④ 防误判：不是智能体引用，不要对其 delegate
+	expect(prompt).toContain("不是智能体引用");
+	expect(prompt).toContain("不要对其调用 delegate");
+	// ⑤ 兜底：不可达/调不到时明确告知用户
+	expect(prompt).toContain("明确告知");
+});
+
 /** 往真实记忆库（WA_PI_DIR/memories.db）写一条全局记忆，返回清理函数（快照来源已换成 SQLite） */
 function seedGlobalMemory(content: string): () => void {
 	const dao = new MemoryDao(openMemoryDb(WA_PI_DIR));

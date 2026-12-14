@@ -148,6 +148,7 @@ import {
 	loadPromptSegments,
 	ensureImChannelSegment,
 	ensureImPushSegment,
+	ensureUseMcpSegment,
 	ensureScheduledTasksSegment,
 	ensureSelfProtectionSegment,
 	ensureKnowledgeBasesSegment,
@@ -155,6 +156,7 @@ import {
 	buildSelfProtectionPrompt,
 	DEFAULT_PROMPT_SEGMENTS,
 	DEFAULT_MEMORY_POLICY_PROMPT,
+	DEFAULT_USE_MCP_PROMPT,
 	COMPACT_MEMORY_POLICY_PROMPT,
 	resolveMemoryPolicyPrompt,
 	WA_PI_DEFAULT_BASE_PROMPT,
@@ -587,6 +589,8 @@ export class AgentManager {
 		);
 		// im-push 段同样不落盘，运行时补回（im-channel 之后、memory-policy 之前）
 		this.promptSegments = ensureImPushSegment(this.promptSegments);
+		// use-mcp 段同样不落盘，运行时补回（memory-policy 之前，与 im-push 同侧）
+		this.promptSegments = ensureUseMcpSegment(this.promptSegments);
 		// self-protection 段同样不落盘，运行时补回（base 之后、delegate-mechanism 之前）
 		this.promptSegments = ensureSelfProtectionSegment(this.promptSegments);
 		// scheduled-tasks 段同样不落盘，运行时补回（memory-policy 之前、im-push 之后）
@@ -1729,6 +1733,9 @@ export class AgentManager {
 			imPushContext: imPush?.targets?.length
 				? buildImPushSystemPrompt(imPush.targets)
 				: GENERIC_IM_PUSH_PROMPT,
+			// @use-mcp 连接器点名语义（常驻段）：所有会话固定注入同一份常量文案——
+			// 前端「连接器」命令插入的标记随消息自描述，无需按会话定制（仿 GENERIC_IM_PUSH_PROMPT 模式）
+			useMcpContext: DEFAULT_USE_MCP_PROMPT,
 			// 定时任务管理引导（含路径/CLI 指引）：由构造函数产出经 ctx 注入，不在渲染层写死
 			scheduledTasksContext: buildScheduledTasksSystemPrompt(),
 			// 自身进程保护：按实际启动的 bridge 端口生成（不写死 9778/9776）。
