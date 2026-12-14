@@ -28,12 +28,16 @@ export function detectTrigger(text: string): TriggerResult | null {
   // （Windows 输入法全角模式插入 U+FFE5，而代码匹配 U+00A5）
   const normalized = normalizeTriggerChars(text);
 
-  // 先移除已存在的 chip token，避免 token 内的触发符干扰检测
+  // 先移除已存在的 chip token，避免 token 内的触发符干扰检测。
+  // 函数式 token（@use-mcp(...) / @im-push-to(ch,ct)）同属 chip：若不移除，
+  // chip 尾空格被删/编辑后末尾的 @... 会被误判为「@ 智能体查询词」弹出智能体面板
   const cleaned = normalized
     .replace(/@\[[^\]]+\]/g, " ")
     .replace(/#\[[^\]]+\]/g, " ")
     .replace(/\$\[[^\]]+\]/g, " ")
-    .replace(/¥\[[^\]]+\]/g, " ");
+    .replace(/¥\[[^\]]+\]/g, " ")
+    .replace(/@use-mcp\([^)]*\)/g, " ")
+    .replace(/@im-push-to\([^)]*\)/g, " ");
 
   // 检测 @ 智能体触发
   const atMatch = cleaned.match(/(?:^|\s)@([^\s]*)$/);
