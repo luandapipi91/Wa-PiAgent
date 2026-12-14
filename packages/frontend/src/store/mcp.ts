@@ -84,8 +84,20 @@ export interface McpSaveResult {
   message?: string;
 }
 
+/** 全局作用域在 `serversByScope` / `loadingScopes` 中的键 */
+export const GLOBAL_MCP_SCOPE_KEY = "__global__";
+
+/** 把作用域（null/undefined = 全局，否则 projectId）归一化为缓存键 */
+export function mcpScopeKey(projectId?: string | null): string {
+  return projectId ? projectId : GLOBAL_MCP_SCOPE_KEY;
+}
+
 interface McpState {
   servers: McpServerEntry[];
+  /** 按作用域缓存的清单（键为 GLOBAL_MCP_SCOPE_KEY 或 projectId），供连接器选择器同时展示全局 + 项目 */
+  serversByScope: Record<string, McpServerEntry[]>;
+  /** 按作用域跟踪加载中状态 */
+  loadingScopes: Record<string, boolean>;
   /** 本次清单是否 stale（状态读不到、用的是上一条缓存）→ 全页显示「状态未知」 */
   stale: boolean;
   /**
@@ -128,6 +140,8 @@ interface McpState {
   browserInstallLog: string[];
 
   load(projectId?: string): void;
+  /** 按指定作用域加载清单到 `serversByScope`（不切换 `selectedProjectId`，不干扰 McpPage） */
+  loadScope(projectId: string | null): void;
   /**
    * 装载清单。`scope` 为该清单所属作用域（`null` = 全局）：
    * 与当前选中作用域不符的清单直接丢弃——否则项目级改动会覆盖全局视图
@@ -232,9 +246,27 @@ function dropTestState(
 let listSourceSeq = 0;
 /** 已应用的清单来源序号（见 {@link listSourceSeq}）：序号更小的来源一律丢弃 */
 let appliedListSeq = 0;
+/** 按作用域记录已应用的清单序号，防止多作用域并发加载互相覆盖 */
+const appliedScopeSeq = new Map<string, number>();
+
+/** 骨架清单按 serverName 保留旧 state；终局清单直接覆盖 */
+function mergeSkeletonServers(
+  incoming: McpServerEntry[],
+  prev: McpServerEntry[] | undefined,
+  isSkeleton: boolean,
+): McpServerEntry[] {
+  if (!isSkeleton || !prev || prev.length === 0) return incoming;
+  const prevStateByName = new Map(prev.map((sv) => [sv.name, sv.state]));
+  return incoming.map((sv) => {
+    const oldState = sv.state === undefined ? prevStateByName.get(sv.name) : undefined;
+    return oldState !== undefined ? { ...sv, state: oldState } : sv;
+  });
+}
 
 export const useMcpStore = create<McpState>((set, get) => ({
   servers: [],
+  serversByScope: {},
+  loadingScopes: {},
   stale: false,
   probing: false,
   note: undefined,
@@ -274,36 +306,68 @@ export const useMcpStore = create<McpState>((set, get) => ({
       })
       .catch(() => set({ loading: false }));
   },
+  loadScope: (projectId) => {
+    const scope = projectId ?? null;
+    const key = mcpScopeKey(scope);
+    set((s) => ({
+      loadingScopes: { ...s.loadingScopes, [key]: true },
+    }));
+    const url = scope ? `/api/mcp?projectId=${encodeURIComponent(scope)}` : "/api/mcp";
+    const seq = ++listSourceSeq;
+    api
+      .get(url, MCP_RPC_TIMEOUT_MS)
+      .then((data: any) => {
+        if (!data) {
+          set((s) => ({ loadingScopes: { ...s.loadingScopes, [key]: false } }));
+          return;
+        }
+        get().setServers(data, scope, seq);
+        set((s) => ({ loadingScopes: { ...s.loadingScopes, [key]: false } }));
+      })
+      .catch(() =>
+        set((s) => ({ loadingScopes: { ...s.loadingScopes, [key]: false } })),
+      );
+  },
   setServers: (data, scope, sourceSeq) => {
     // 来源序号：REST 清单由 load 给（请求发出时的号），事件在到达时取号
     const seq = sourceSeq ?? ++listSourceSeq;
-    // 已有更新的来源写入过 → 这份是过期数据。**必须先于作用域守卫**：作用域不符的来源
-    // 不推进 appliedListSeq，否则会把本作用域仍在飞的清单请求一并判死、列表永远刷不出来。
-    if (seq <= appliedListSeq) return;
     const s = get();
     // 作用域过滤：事件自带 projectId（REST 清单则由调用方给 scope），无 projectId 视为全局
     const owner =
       scope !== undefined
         ? scope
         : ((data as { projectId?: string }).projectId ?? null);
-    if (owner !== (s.selectedProjectId ?? null)) return;
-    appliedListSeq = seq;
+    const ownerKey = mcpScopeKey(owner);
     const payload = data as McpListPayload;
-    // 骨架清单（stale=true，state 逐台缺省）：按 serverName 保留旧 state 展示——重探期间
-    // 已 connected 的台不闪回「探测中」灰显，确实无 state 的台照常灰显，probe SSE
-    // （applyProbe）逐台到达后覆盖为新结论。仅骨架合并：终局清单（stale=false）是本轮
-    // 重探的权威结论，直接覆盖不合并（否则旧探测结论永远刷不掉，违背重探初衷）。
-    const prevStateByName =
-      payload.stale === true
-        ? new Map(s.servers.map((sv) => [sv.name, sv.state]))
-        : null;
-    const servers = prevStateByName
-      ? (payload.servers ?? []).map((sv) => {
-          const prev =
-            sv.state === undefined ? prevStateByName.get(sv.name) : undefined;
-          return prev !== undefined ? { ...sv, state: prev } : sv;
-        })
-      : (payload.servers ?? []);
+
+    // 按作用域缓存更新（供连接器选择器同时读取全局 + 项目，不受 selectedProjectId 限制）
+    const prevScopeSeq = appliedScopeSeq.get(ownerKey) ?? 0;
+    let nextServersByScope = s.serversByScope;
+    if (seq > prevScopeSeq) {
+      appliedScopeSeq.set(ownerKey, seq);
+      const mergedForScope = mergeSkeletonServers(
+        payload.servers ?? [],
+        s.serversByScope[ownerKey] ??
+          (owner === (s.selectedProjectId ?? null) ? s.servers : undefined),
+        payload.stale === true,
+      );
+      nextServersByScope = { ...s.serversByScope, [ownerKey]: mergedForScope };
+    }
+
+    // 已有更新的来源写入过 → 这份是过期数据。**必须先于作用域守卫**：作用域不符的来源
+    // 不推进 appliedListSeq，否则会把本作用域仍在飞的清单请求一并判死、列表永远刷不出来。
+    if (seq <= appliedListSeq || owner !== (s.selectedProjectId ?? null)) {
+      if (nextServersByScope !== s.serversByScope) {
+        set({ serversByScope: nextServersByScope });
+      }
+      return;
+    }
+    appliedListSeq = seq;
+    const servers = mergeSkeletonServers(
+      payload.servers ?? [],
+      s.servers,
+      payload.stale === true,
+    );
     // 元信息（stale/note）的来源分两类，缺字段的含义不同：
     //   · REST 清单回包（无 type，由 kernel 的 listWithState 产出）**恒带**完整元信息
     //     → 缺 note 就是「没有 note」（项目转为受信后横幅必须跟着消失）；
@@ -315,6 +379,7 @@ export const useMcpStore = create<McpState>((set, get) => ({
       Object.prototype.hasOwnProperty.call(payload, k);
     set({
       servers,
+      serversByScope: nextServersByScope,
       // 状态读不到时（stale）不把可能过期的连接态当成最新
       stale: has("stale") ? payload.stale === true : s.stale,
       // 骨架（stale=true）到收尾帧（stale=false）之间是正常的探测过程，不算「状态未知」
@@ -336,28 +401,43 @@ export const useMcpStore = create<McpState>((set, get) => ({
   },
   /**
    * 单台探测结果（mcp:probe）：列表并发池逐台推送。
-   * 只更新该台的状态字段；作用域不符的进度不属于当前视图，直接丢弃。
+   * 更新对应作用域缓存中的该台状态；若与当前选中作用域一致，同步更新当前视图。
    */
   applyProbe: (data) => {
     const s = get();
-    if ((data.projectId ?? null) !== (s.selectedProjectId ?? null)) return;
-    const servers = s.servers.map((sv) =>
-      sv.name === data.serverName
-        ? {
-            ...sv,
-            state: data.state,
-            tools: data.tools,
-            ...(data.error ? { error: data.error } : {}),
-            ...(data.signedIn !== undefined ? { signedIn: data.signedIn } : {}),
-          }
-        : sv,
-    );
+    const owner = data.projectId ?? null;
+    const ownerKey = mcpScopeKey(owner);
+    const patchList = (list: McpServerEntry[]) =>
+      list.map((sv) =>
+        sv.name === data.serverName
+          ? {
+              ...sv,
+              state: data.state,
+              tools: data.tools,
+              ...(data.error ? { error: data.error } : {}),
+              ...(data.signedIn !== undefined ? { signedIn: data.signedIn } : {}),
+            }
+          : sv,
+      );
+    const cachedList = s.serversByScope[ownerKey];
+    const nextServersByScope = cachedList
+      ? { ...s.serversByScope, [ownerKey]: patchList(cachedList) }
+      : s.serversByScope;
+
+    if (owner !== (s.selectedProjectId ?? null)) {
+      if (nextServersByScope !== s.serversByScope) {
+        set({ serversByScope: nextServersByScope });
+      }
+      return;
+    }
+    const servers = patchList(s.servers);
     // 收尾帧万一丢了（广播丢失），全部台都探到也算本轮探测结束：
     // 否则「状态未知」横幅会被一个不上不下的 probing 永久按住
     const allProbed =
       servers.length > 0 && servers.every((sv) => sv.state !== undefined);
     set({
       servers,
+      serversByScope: nextServersByScope,
       ...(allProbed ? { probing: false } : {}),
       // 这一台刚被真实探测过 → 它会话内的旧测试结果（授权前的 error 等）立即作废。
       // 授权成功后 kernel 会逐台广播 mcp:probe，靠这一步卡片自己变绿，不必用户再手点测试。

@@ -1,4 +1,5 @@
 ## 2026-12-14
+- fix(frontend): 连接器弹窗同时加载并分组展示项目连接器与全局连接器——此前 `McpConnectorPickerDialog` 仅调用 `useMcpStore.load()`（不传 `projectId`）且读取单作用域 `servers`，导致在项目会话中只显示全局（或管理页上次选中的单一作用域）连接器；现于 `useMcpStore` 新增按作用域缓存 `serversByScope` + `loadScope(projectId)`（不改 `selectedProjectId`，且 `setServers`/`applyProbe` 跨作用域同步更新），`ComposerInput` 传入 `effectiveProjectId`，弹窗分组展示「项目连接器」与「全局连接器」（同名项目级优先覆盖全局）；单测/组件测试/API/E2E 全过
 - docs(release): 修正 0.13.5 发布说明中「已有配置启动时自动纠正」的表述——实际语义是内置连接器启动自动切 codemode、显式配置过的用户服务器不动、仅从未设置过的按新默认补值（随 mcp-migrate.ts ensureBuiltin 语义核对）；线上 version-history 与 GitHub Release 文案同步更正
 - chore(release): 0.13.5 发版（只改尾号）——收入 MCP 连接器命令体系（/ 菜单连接器弹窗 + @use-mcp 点名 token + 常驻提示词 + 默认暴露改 codemode）、cmd+k 补齐连接器/发送给 IM、pi 1.10.0 升级及连接器弹窗与 chip 判定系列修复，共 18 个提交；发布说明按实际改动写（新增 4 / 改进 1 / 修复 3）；产物：win exe 199183744、mac x64 dmg 224080742 / zip 224964296、arm64 dmg 215564354 / zip 216187706
 - fix(frontend): cmd+k 面板键盘导航与默认高亮跳过 disabled 项（复审补漏）——运行中 flat[0]=被禁用的连接器，原兜底无条件落 flat[0] + moveActive 纯索引循环会停在 disabled 项，组合效果是打开面板直接回车无反应；新增 nextEnabledId 环形找第一个非 disabled 项（全部 disabled 维持现状防死循环），兜底/moveActive 均走它，渲染高亮简化回 isActive（aria 与视觉必然一致）；无 disabled 项时行为与原实现等价；测试补「运行中默认高亮落系统设置 + 回车执行生效」断言

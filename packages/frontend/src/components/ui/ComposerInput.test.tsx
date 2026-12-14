@@ -321,7 +321,9 @@ function seedMcpStores() {
 			},
 		] as any,
 		toolCounts: { yunxiao: 203 } as Record<string, number>,
+		serversByScope: {},
 		load: () => {},
+		loadScope: () => {},
 	} as any);
 }
 

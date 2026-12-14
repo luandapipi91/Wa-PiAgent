@@ -112,6 +112,8 @@ const en = {
 		probing: "Probing…",
 		unavailable: "Unavailable",
 		loading: "Loading connectors…",
+		globalGroup: "Global connectors",
+		projectGroup: "Project connectors",
 	},
 	app: {
 		reconnecting: "Disconnected, reconnecting…",

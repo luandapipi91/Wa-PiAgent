@@ -57,16 +57,22 @@ const baseServers = () => [
 ];
 
 const loadSpy = mock(() => {});
+const loadScopeSpy = mock((_scope: string | null) => {});
+const GLOBAL_MCP_SCOPE_KEY = "__global__";
 const mcpState = {
 	servers: baseServers() as any[],
+	serversByScope: {} as Record<string, any[]>,
+	loadingScopes: {} as Record<string, boolean>,
+	selectedProjectId: null as string | null,
 	toolCounts: { yunxiao: 203 } as Record<string, number>,
 	loading: false,
 	load: loadSpy,
+	loadScope: loadScopeSpy,
 };
 const useMcpStore = (selector: (s: typeof mcpState) => unknown) =>
 	selector(mcpState);
 (useMcpStore as any).getState = () => mcpState;
-mock.module("../../store/mcp", () => ({ useMcpStore }));
+mock.module("../../store/mcp", () => ({ useMcpStore, GLOBAL_MCP_SCOPE_KEY }));
 
 const { McpConnectorPickerDialog } = await import("./McpConnectorPickerDialog");
 
@@ -76,9 +82,13 @@ const originalFetch = globalThis.fetch;
 
 beforeEach(() => {
 	mcpState.servers = baseServers() as any[];
+	mcpState.serversByScope = {};
+	mcpState.loadingScopes = {};
+	mcpState.selectedProjectId = null;
 	mcpState.toolCounts = { yunxiao: 203 };
 	mcpState.loading = false;
 	loadSpy.mockReset();
+	loadScopeSpy.mockReset();
 	globalThis.fetch = nativeFetch as unknown as typeof fetch;
 });
 afterEach(() => {
@@ -151,8 +161,8 @@ test("⑤打开时 store 为空 → 触发一次 load；除 load 外零网络请
 	const a = render(
 		<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />,
 	);
-	expect(loadSpy.mock.calls.length).toBe(1);
-	// 除 store.load（已 mock）外：api/fetch 均零调用
+	expect(loadScopeSpy.mock.calls).toEqual([[null]]);
+	// 除 store.loadScope（已 mock）外：api/fetch 均零调用
 	expect(apiGet.mock.calls.length).toBe(0);
 	expect(apiPost.mock.calls.length).toBe(0);
 	expect(nativeFetch.mock.calls.length).toBe(0);
@@ -168,11 +178,11 @@ test("⑤b 重开（重新挂载）即触发 load：已有数据也重探，不�
 	const first = render(
 		<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />,
 	);
-	expect(loadSpy.mock.calls.length).toBe(1);
+	expect(loadScopeSpy.mock.calls).toEqual([[null]]);
 	first.unmount();
-	// 关闭后重新打开：再次 load 重探（首次 failed/needs-auth 的台可被刷新）
+	// 关闭后重新打开：再次 loadScope 重探（首次 failed/needs-auth 的台可被刷新）
 	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
-	expect(loadSpy.mock.calls.length).toBe(2);
+	expect(loadScopeSpy.mock.calls).toEqual([[null], [null]]);
 });
 
 test("⑥取消回调", () => {
@@ -222,4 +232,40 @@ test("⑧probe 到达后 state 变 connected → 条目变为可选", () => {
 	expect((screen.getByTestId("mcp-picker-ok") as HTMLButtonElement).disabled).toBe(
 		false,
 	);
+});
+
+test("⑨同时展示项目连接器与全局连接器：分别触发 loadScope、同名项目覆盖全局、跨组多选确认", () => {
+	mcpState.serversByScope = {
+		[GLOBAL_MCP_SCOPE_KEY]: [
+			{ name: "agent-browser", state: "connected", exposure: "codemode", tools: ["t1"] },
+			{ name: "shared-mcp", state: "connected", exposure: "direct", tools: ["g1"] },
+		],
+		"proj-hlk": [
+			{ name: "hlk-erp", state: "connected", exposure: "direct", tools: ["p1", "p2"] },
+			{ name: "shared-mcp", state: "connected", exposure: "codemode", tools: ["p3", "p4", "p5"] },
+		],
+	};
+	const picked: Array<{ name: string }>[] = [];
+	render(
+		<McpConnectorPickerDialog
+			projectId="proj-hlk"
+			onPick={(s) => picked.push(s)}
+			onCancel={() => {}}
+		/>,
+	);
+	// 挂载时同时触发全局和项目的 loadScope
+	expect(loadScopeSpy.mock.calls).toEqual([[null], ["proj-hlk"]]);
+	// 分组存在且项目与全局均可见
+	expect(screen.getByTestId("mcp-picker-group-project")).toBeTruthy();
+	expect(screen.getByTestId("mcp-picker-group-global")).toBeTruthy();
+	expect(screen.getByText("hlk-erp")).toBeTruthy();
+	expect(screen.getByText("agent-browser")).toBeTruthy();
+	// 同名 shared-mcp 只出现一次（项目级覆盖全局：3 工具）
+	expect(screen.getAllByText("shared-mcp").length).toBe(1);
+	expect(screen.getByText(/已连接 · 3 工具/)).toBeTruthy();
+	// 跨组多选确认
+	fireEvent.click(screen.getByTestId("mcp-picker-item-hlk-erp"));
+	fireEvent.click(screen.getByTestId("mcp-picker-item-agent-browser"));
+	fireEvent.click(screen.getByTestId("mcp-picker-ok"));
+	expect(picked).toEqual([[{ name: "hlk-erp" }, { name: "agent-browser" }]]);
 });

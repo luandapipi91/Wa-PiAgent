@@ -1124,6 +1124,7 @@ export function ComposerInput({
 						)}
 						{mcpPickerOpen && (
 							<McpConnectorPickerDialog
+								projectId={effectiveProjectId ?? undefined}
 								onPick={handleMcpPick}
 								onCancel={() => setMcpPickerOpen(false)}
 							/>

@@ -106,6 +106,8 @@ const zh = {
 		probing: "探测中…",
 		unavailable: "暂不可用",
 		loading: "正在加载连接器…",
+		globalGroup: "全局连接器",
+		projectGroup: "项目连接器",
 	},
 	app: {
 		reconnecting: "连接已断开，正在重连…",

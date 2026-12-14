@@ -156,3 +156,36 @@ test("正常结果到达：撤看门狗、复位「测试中」、到点也不�
   expect(useMcpStore.getState().errors["dbx"]).toBeUndefined();
   expect(useMcpStore.getState().testingServers["dbx"]).toBeUndefined();
 });
+
+test("多作用域 serversByScope：setServers 与 applyProbe 跨 selectedProjectId 独立维护全局与项目清单", () => {
+  // 当前选中全局，但收到项目 proj-hlk 的清单与 probe
+  useMcpStore.setState({ selectedProjectId: null, servers: [], serversByScope: {} });
+  useMcpStore.getState().setServers(
+    { servers: [{ name: "agent-browser", type: "stdio", command: "npx", state: "connected" }] as any, stale: false },
+    null,
+  );
+  useMcpStore.getState().setServers(
+    { servers: [{ name: "hlk-erp", type: "http", url: "http://example.com" }] as any, stale: true },
+    "proj-hlk",
+  );
+  // 当前视图仍只显示全局，但 serversByScope 同时持有全局和 proj-hlk
+  expect(useMcpStore.getState().servers.map((s) => s.name)).toEqual(["agent-browser"]);
+  expect(useMcpStore.getState().serversByScope["__global__"]?.map((s) => s.name)).toEqual([
+    "agent-browser",
+  ]);
+  expect(useMcpStore.getState().serversByScope["proj-hlk"]?.map((s) => s.name)).toEqual([
+    "hlk-erp",
+  ]);
+
+  // 项目级 probe 到达：不污染全局 servers，但更新 serversByScope["proj-hlk"]
+  useMcpStore.getState().applyProbe({
+    type: "mcp:probe",
+    projectId: "proj-hlk",
+    serverName: "hlk-erp",
+    state: "connected",
+    tools: ["query_order"],
+  });
+  const hlkEntry = useMcpStore.getState().serversByScope["proj-hlk"]?.[0];
+  expect(hlkEntry?.state).toBe("connected");
+  expect(hlkEntry?.tools).toEqual(["query_order"]);
+});
