@@ -119,7 +119,9 @@ async function registeredToolsOf(tools: string): Promise<string[]> {
 		stderr: "ignore",
 	});
 	try {
-		// 9s 探针 + 余量；MCP stdio fixture 冷启动通常 2~4s
+		// 9s 探针（extension 内 setTimeout 9000 写注册表快照）+ 25s deadline 轮询；
+		// MCP stdio fixture 冷启动通常 2~4s。若未来换慢启动 fixture（如 npx wrapper），
+		// 需同步调大 extension 模板里的 9000 常量，否则快照会落在注册完成前
 		const deadline = Date.now() + 25_000;
 		while (Date.now() < deadline && !existsSync(outFile)) {
 			await new Promise((r) => setTimeout(r, 200));

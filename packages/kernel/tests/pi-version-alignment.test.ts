@@ -1,12 +1,16 @@
 // pi 三包版本齐步契约
 //
 // 背景（pi 1.6.0 升级时确立，1.6.1 沿用）：packages/kernel 同时直接依赖
-//   @earendil-works/pi-ai / pi-coding-agent（~ 浮动）与 pi-tui（精确钉住）。
-// pi-coding-agent 自身依赖同版本的 pi-tui 与 pi-ai，一旦我们声明的 pi-tui
-// 落后一个补丁，node_modules 里会同时存在两份 pi-tui —— 而 tui-host 是
-// 直接 `new TuiAltScreen(...)` + 从顶层引 Component 类型，
-// 两份类实例混用会让 instanceof / 缓存数组判断失效（1.6.0 升级时踩过，
-// 靠「三包齐步」消除）。这里把这条约束固化成断言，防止下次只升一半。
+//   @earendil-works/pi-ai / pi-coding-agent 与 pi-tui。pi-coding-agent 自身依赖
+//   同版本的 pi-tui 与 pi-ai，一旦我们声明的 pi-tui 落后一个补丁，node_modules
+//   里会同时存在两份 pi-tui —— 而 tui-host 是直接 `new TuiAltScreen(...)` +
+//   从顶层引 Component 类型，两份类实例混用会让 instanceof / 缓存数组判断失效
+//   （1.6.0 升级时踩过，靠「三包齐步」消除）。这里把这条约束固化成断言，防止下次只升一半。
+//
+// 现状（2026-12-14 起，pi 1.10.0）：三包全部精确钉版（无浮动前缀），
+//   断言已从「minor 一致 + pi-ai 硬编码 1.9.x」升级为「kernel 声明 = 实装 =
+//   pi-coding-agent 依赖」三点闭合对齐（拦截任意 patch/minor/major 漂移）。
+//   升级三包时必须同步改三处版本号，本测试会拦住只升一半或版本错位。
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
