@@ -65,6 +65,6 @@ test("实际装出的 pi-tui / pi-ai 精确等于 pi-coding-agent 依赖的版�
 	// 声明与实际装出的必须一致：否则「声明 1.6.0 + 装出 1.6.1」这种漂移会漏过去，
 	// 打包清单写的是声明值、磁盘上是另一个版本，装到用户机器上才暴露。
 	expect(kernelPkg.dependencies["@earendil-works/pi-tui"]).toBe(installedTui);
-	// ~ 浮动声明取其实装出来的版本必须满足 minor 一致（1.9.x）
-	expect(installedAi.startsWith("1.9.")).toBe(true);
+	// pi-ai 同口径对齐（原硬编码「1.9.x」断言随引擎升级过期，改为声明=实装的防漂移对齐）
+	expect(kernelPkg.dependencies["@earendil-works/pi-ai"]).toBe(installedAi);
 });
