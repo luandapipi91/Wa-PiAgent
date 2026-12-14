@@ -68,6 +68,8 @@ const en = {
 			"Compact session history to free tokens (custom compact instruction allowed)",
 		cmdSendIm: "Send to IM contact",
 		cmdSendImDesc: "Choose an IM contact to push task results to",
+		cmdMcp: "MCP connectors",
+		cmdMcpDesc: "Choose MCP connectors for this task",
 		sourceCommand: "Command",
 		sourcePlugin: "Plugin",
 		emptyAgentNoAskTo:

@@ -66,6 +66,8 @@ const zh = {
 		cmdCompactDesc: "压缩会话历史释放 token（可附带自定义压缩指令）",
 		cmdSendIm: "发送给 IM 联系人",
 		cmdSendImDesc: "选择 IM 联系人作为任务结果推送目标",
+		cmdMcp: "连接器",
+		cmdMcpDesc: "选择 MCP 连接器供本任务使用",
 		sourceCommand: "命令",
 		sourcePlugin: "插件",
 		emptyAgentNoAskTo: "当前智能体无可调起的子智能体，请在智能体配置中设置关系网",

@@ -137,6 +137,7 @@ test("附件按钮渲染 SVG 图标而非 emoji", () => {
 import { useState } from "react";
 import { useContactsStore } from "../../store/contacts";
 import { useChannelsStore } from "../../store/channels";
+import { useMcpStore } from "../../store/mcp";
 
 const e2eContact = {
 	id: "ct_ui1",
@@ -255,6 +256,100 @@ test("/ 命令菜单含「发送给 IM 联系人」；选中 → 弹窗多选 �
 	expect(chip2.closest("[data-token]")?.getAttribute("data-token")).toBe(
 		"@im-push-to(ch_ui1,ct_ui2)",
 	);
+});
+
+// ===== /连接器 命令 → MCP 连接器弹窗 → 插入 @use-mcp chip token =====
+
+// 弹窗数据源（useMcpStore 缓存）：两台已连接可选用 + 一台 failed（弹窗不列）
+function seedMcpStores() {
+	useMcpStore.setState({
+		servers: [
+			{
+				name: "yunxiao",
+				enabled: true,
+				state: "connected",
+				exposure: "codemode",
+				tools: ["t1", "t2"],
+			},
+			{
+				name: "dbx",
+				enabled: true,
+				state: "connected",
+				exposure: "direct",
+				tools: ["x1"],
+			},
+			{
+				name: "broken",
+				enabled: true,
+				state: "failed",
+				exposure: "direct",
+				tools: [],
+			},
+		] as any,
+		toolCounts: { yunxiao: 203 } as Record<string, number>,
+	} as any);
+}
+
+test("/ 命令菜单含「连接器」（带内置标签）且排在「发送给 IM 联系人」之后", async () => {
+	seedMcpStores();
+	unmounts.push(render(<ControlledComposer />).unmount);
+
+	const menu = await screen.findByTestId("quick-invoke-menu");
+	expect(menu.textContent).toContain("连接器");
+	// 排序：send-im 置顶（index 0），连接器紧随其后（index 1）
+	expect(screen.getByTestId("quick-invoke-item-0").textContent).toContain(
+		"发送给 IM 联系人",
+	);
+	const mcpItem = screen.getByTestId("quick-invoke-item-1");
+	expect(mcpItem.textContent).toContain("连接器");
+	expect(mcpItem.textContent).toContain("内置");
+});
+
+test("选中「连接器」→ MCP 连接器弹窗出现（只列已启用且已连接的服务器）", async () => {
+	seedMcpStores();
+	unmounts.push(render(<ControlledComposer />).unmount);
+
+	await screen.findByTestId("quick-invoke-menu");
+	fireEvent.click(screen.getByText("连接器"));
+	const dialog = await screen.findByTestId("mcp-picker-dialog");
+	expect(dialog.textContent).toContain("yunxiao");
+	expect(dialog.textContent).toContain("dbx");
+	// failed 状态的服务器不列
+	expect(dialog.textContent).not.toContain("broken");
+});
+
+test("弹窗多选两台服务器 → 确认 → 输入框插入两个 @use-mcp chip", async () => {
+	seedMcpStores();
+	unmounts.push(render(<ControlledComposer />).unmount);
+
+	await screen.findByTestId("quick-invoke-menu");
+	fireEvent.click(screen.getByText("连接器"));
+	await screen.findByTestId("mcp-picker-dialog");
+	fireEvent.click(screen.getByTestId("mcp-picker-item-yunxiao"));
+	fireEvent.click(screen.getByTestId("mcp-picker-item-dbx"));
+	await new Promise((r) => setTimeout(r, 0));
+	fireEvent.click(screen.getByTestId("mcp-picker-ok"));
+
+	const chip1 = await screen.findByText("yunxiao");
+	expect(chip1.closest("[data-token]")?.getAttribute("data-token")).toBe(
+		"@use-mcp(yunxiao)",
+	);
+	const chip2 = screen.getByText("dbx");
+	expect(chip2.closest("[data-token]")?.getAttribute("data-token")).toBe(
+		"@use-mcp(dbx)",
+	);
+});
+
+test("弹窗取消 → 关闭弹窗且不插入 @use-mcp token", async () => {
+	seedMcpStores();
+	unmounts.push(render(<ControlledComposer />).unmount);
+
+	await screen.findByTestId("quick-invoke-menu");
+	fireEvent.click(screen.getByText("连接器"));
+	await screen.findByTestId("mcp-picker-dialog");
+	fireEvent.click(screen.getByTestId("mcp-picker-cancel"));
+	expect(screen.queryByTestId("mcp-picker-dialog")).toBeNull();
+	expect(screen.queryByText("yunxiao")).toBeNull();
 });
 
 // ===== 底部行委派设置（DelegateSelector 接入）=====

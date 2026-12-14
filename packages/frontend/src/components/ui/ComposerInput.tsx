@@ -85,6 +85,10 @@ import {
 } from "../../quick-invoke/tokens";
 import { imPushToken } from "../automation/prompt-tokens";
 import { ContactPickerDialog, type ImPushTarget } from "./ContactPickerDialog";
+import {
+	McpConnectorPickerDialog,
+	type McpConnectorPick,
+} from "./McpConnectorPickerDialog";
 import { openFileOrPreview } from "../../open-file-preview";
 import { resolveAbsolutePath } from "../blocks/FilePill";
 import { useImageRevisionStore } from "../../store/image-revision";
@@ -186,6 +190,8 @@ export function ComposerInput({
 		setAttachments,
 	});
 	const [sendImOpen, setSendImOpen] = useState(false);
+	// 「连接器」命令的 MCP 选择弹窗（本地 state，与 send-im 同构，不走 window 事件）
+	const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
 	const uploading = att.pendingUploads > 0;
 	const { t } = useTranslation();
 
@@ -443,6 +449,15 @@ export function ComposerInput({
 				source: { type: "builtin", name: t("composer.sourceCommand") },
 				// 新建会话也可用：推送走全局执行器（channelManager 长连接），不依赖会话状态；
 				// 仅运行中禁用（与 reload/compact 一致，避免运行中插入命令干扰）
+				disabled: isRunning,
+			},
+			{
+				// 「连接器」紧跟「发送给 IM 联系人」之后（规格 §2：命令排序用户已定）
+				id: "cmd:mcp",
+				name: t("composer.cmdMcp"),
+				description: t("composer.cmdMcpDesc"),
+				source: { type: "builtin", name: t("composer.sourceCommand") },
+				// 与 send-im 同款：仅运行中禁用，避免运行中插入命令干扰
 				disabled: isRunning,
 			},
 			{
@@ -719,6 +734,10 @@ export function ComposerInput({
 					// 打开联系人选择弹窗（本地 state，不走 window 事件）；
 					// / 触发文本已在上方统一清除
 					setSendImOpen(true);
+				} else if (cmd === "mcp") {
+					// 打开连接器选择弹窗（本地 state，不走 window 事件）；
+					// / 触发文本已在上方统一清除
+					setMcpPickerOpen(true);
 				}
 				return;
 			}
@@ -816,6 +835,18 @@ export function ComposerInput({
 			const sep = text.length > 0 && !text.endsWith(" ") ? " " : "";
 			setText(`${text}${sep}${tokens} `);
 			setSendImOpen(false);
+		},
+		[text, setText],
+	);
+
+	// 连接器弹窗确认：@use-mcp token 自描述（serverName 即显示名），无需像联系人 chip 那样
+	// 注册渲染元数据；逐台拼 token 追加到当前文本（与 handleSendImPick 同构的追加模式）
+	const handleMcpPick = useCallback(
+		(picks: McpConnectorPick[]) => {
+			const tokens = picks.map((p) => `@use-mcp(${p.name})`).join(" ");
+			const sep = text.length > 0 && !text.endsWith(" ") ? " " : "";
+			setText(`${text}${sep}${tokens} `);
+			setMcpPickerOpen(false);
 		},
 		[text, setText],
 	);
@@ -1063,6 +1094,12 @@ export function ComposerInput({
 							<ContactPickerDialog
 								onPick={handleSendImPick}
 								onCancel={() => setSendImOpen(false)}
+							/>
+						)}
+						{mcpPickerOpen && (
+							<McpConnectorPickerDialog
+								onPick={handleMcpPick}
+								onCancel={() => setMcpPickerOpen(false)}
 							/>
 						)}
 						{/* 主代理「模型 + 思考强度」一体式选择器（原两个分离下拉已合并）；
