@@ -1,5 +1,7 @@
 ## 2026-12-14
-- feat(frontend): / 命令菜单新增「连接器」（内置，紧随「发送给 IM 联系人」）——弹窗多选已启用且已连接的 MCP 服务器（名称/连接徽章/工具数/暴露档位，搜索过滤，零网络请求用 store 缓存），确认后输入框光标处插入 @use-mcp(serverName) chip（多选多个）；新 token 类型 chip-mcp 红系描边、expandTokens 不展开原样发给 kernel，与 @[agent]/@im-push-to 混排互不误吞（含边界锁定用例：空 serverName/大写关键字不识别/大写连字符 serverName 可捕获）；组件测试 ComposerInput 4 例 + 弹窗 7 例 + tokens 7 例
+- fix(frontend): 连接器弹窗新会话误报「暂无已连接」——useMcpStore.load 只在设置页挂载时触发，新会话打开弹窗时 store 为空；且过滤 state==="connected" 会把未探测条目全部滤掉。改为：打开即触发一次 load 预热（幂等，seq 防过期），列表改为列出全部已启用服务器——已连接可选、未探测灰显「探测中…」禁选、失败显「暂不可用」，probe SSE 逐台到达后自动变可选（组件测试重写 9 例：三分列表/禁选点击不选中/load 触发一次/加载态/probe 变可选）
+- chore(frontend): / 菜单「连接器」置顶第一位（用户反馈：原排 send-im 之后），send-im 紧随其后；排序断言同步反转
+- feat(frontend): / 命令菜单新增「连接器」（内置）——弹窗多选 MCP 服务器，确认后插入 @use-mcp(serverName) chip（多选多个）；新 token 类型 chip-mcp 红系描边、expandTokens 不展开原样发给 kernel，与 @[agent]/@im-push-to 混排互不误吞（含边界锁定用例）；组件测试 ComposerInput 4 例 + 弹窗 7 例 + tokens 7 例
 - feat(kernel): @use-mcp 提示词常驻段（DEFAULT_USE_MCP_PROMPT，运行时注入所有会话不落盘，PROMPTS_SCHEMA_VERSION 30→31）——声明标记语义（显式指定用该 MCP 完成任务，优先调用 mcp__<server>__<tool>）、三档暴露调用指引（direct 直调 / codemode 脚本 tools.mcp__<server>__<tool>(...) / deferred 先 tool_search）、防误判（不是智能体引用不要 delegate）、兜底（不可达时明确告知不静默跳过）；ensureUseMcpSegment 对称单测 2 例
 - feat(mcp): MCP 默认暴露方式 direct → codemode（用户裁决：含内置 agent-browser，ensure 启动自动纠正存量；存量用户配置不迁移）——三处改值：迁移缺省补值 / 前端表单 DEFAULT_MCP_EXPOSURE / 内置条目；既有断言体检更新 5 个测试文件，kernel 全量绿 + frontend 全量 4168 pass/0 fail
 - fix(mcp): 连接器弹窗漏列「无 enabled 键」的已连接服务器——盘上语义是「无键=启用」（setEnabled(true) 时 delete enabled），弹窗过滤 `s.enabled && ...` 与 McpCard 的 `enabled !== false` 口径不一致，API 直建/开关切换后的条目在弹窗里消失（E2E 先红复现）；过滤改对齐 `enabled !== false`，组件测试 mock 改为缺省启用形态锁定

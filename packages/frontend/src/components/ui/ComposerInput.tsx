@@ -440,8 +440,17 @@ export function ComposerInput({
 		if (triggerType !== "command") return [];
 		const q = trigger!.query;
 		// 前端有 handler 的命令（选中执行动作，优先级最高）
-		// 注：「发送给 IM 联系人」置顶——用户在 / 菜单的第一位即见（需求确认 2026-08-20）
+		// 注：「连接器」置顶（用户裁决 2026-12-14：/ 菜单第一位），「发送给 IM 联系人」紧随其后
 		const builtinCommands: MenuItem[] = [
+			{
+				// 「连接器」第一位（用户裁决 2026-12-14）
+				id: "cmd:mcp",
+				name: t("composer.cmdMcp"),
+				description: t("composer.cmdMcpDesc"),
+				source: { type: "builtin", name: t("composer.sourceCommand") },
+				// 与 send-im 同款：仅运行中禁用，避免运行中插入命令干扰
+				disabled: isRunning,
+			},
 			{
 				id: "cmd:send-im",
 				name: t("composer.cmdSendIm"),
@@ -449,15 +458,6 @@ export function ComposerInput({
 				source: { type: "builtin", name: t("composer.sourceCommand") },
 				// 新建会话也可用：推送走全局执行器（channelManager 长连接），不依赖会话状态；
 				// 仅运行中禁用（与 reload/compact 一致，避免运行中插入命令干扰）
-				disabled: isRunning,
-			},
-			{
-				// 「连接器」紧跟「发送给 IM 联系人」之后（规格 §2：命令排序用户已定）
-				id: "cmd:mcp",
-				name: t("composer.cmdMcp"),
-				description: t("composer.cmdMcpDesc"),
-				source: { type: "builtin", name: t("composer.sourceCommand") },
-				// 与 send-im 同款：仅运行中禁用，避免运行中插入命令干扰
 				disabled: isRunning,
 			},
 			{

@@ -102,7 +102,10 @@ const zh = {
 		title: "选择 MCP 连接器",
 		searchPlaceholder: "搜索连接器",
 		noMatch: "无匹配连接器",
-		empty: "暂无已连接的连接器，可在设置 → MCP 连接器中添加",
+		empty: "暂无可用的连接器，可在设置 → MCP 连接器中添加",
+		probing: "探测中…",
+		unavailable: "暂不可用",
+		loading: "正在加载连接器…",
 	},
 	app: {
 		reconnecting: "连接已断开，正在重连…",

@@ -231,12 +231,9 @@ test("/ 命令菜单含「发送给 IM 联系人」；选中 → 弹窗多选 �
 	seedImStores();
 	unmounts.push(render(<ControlledComposer />).unmount);
 
-	// text="/" → 命令菜单打开，含目标命令且位于首位（需求：/ 菜单第一位）
+	// text="/" → 命令菜单打开，含目标命令（首位是连接器，见连接器用例的排序断言）
 	const menu = await screen.findByTestId("quick-invoke-menu");
 	expect(menu.textContent).toContain("发送给 IM 联系人");
-	expect(screen.getByTestId("quick-invoke-item-0").textContent).toContain(
-		"发送给 IM 联系人",
-	);
 
 	// 选中命令 → 打开联系人弹窗（/ 触发文本被清除）
 	fireEvent.click(screen.getByText("发送给 IM 联系人"));
@@ -296,26 +293,31 @@ test("/ 命令菜单含「连接器」（带内置标签）且排在「发送给
 
 	const menu = await screen.findByTestId("quick-invoke-menu");
 	expect(menu.textContent).toContain("连接器");
-	// 排序：send-im 置顶（index 0），连接器紧随其后（index 1）
+	// 排序：连接器置顶（index 0，用户裁决 2026-12-14），send-im 紧随其后（index 1）
 	expect(screen.getByTestId("quick-invoke-item-0").textContent).toContain(
-		"发送给 IM 联系人",
+		"连接器",
 	);
-	const mcpItem = screen.getByTestId("quick-invoke-item-1");
-	expect(mcpItem.textContent).toContain("连接器");
-	expect(mcpItem.textContent).toContain("内置");
+	const sendImItem = screen.getByTestId("quick-invoke-item-1");
+	expect(sendImItem.textContent).toContain("发送给 IM 联系人");
+	expect(sendImItem.textContent).toContain("内置");
 });
 
-test("选中「连接器」→ MCP 连接器弹窗出现（只列已启用且已连接的服务器）", async () => {
+test("选中「连接器」→ MCP 连接器弹窗出现（列出全部已启用：可选+禁选，enabled=false 不列）", async () => {
 	seedMcpStores();
 	unmounts.push(render(<ControlledComposer />).unmount);
 
 	await screen.findByTestId("quick-invoke-menu");
 	fireEvent.click(screen.getByText("连接器"));
 	const dialog = await screen.findByTestId("mcp-picker-dialog");
+	// 已连接：列出且可选
 	expect(dialog.textContent).toContain("yunxiao");
 	expect(dialog.textContent).toContain("dbx");
-	// failed 状态的服务器不列
-	expect(dialog.textContent).not.toContain("broken");
+	// failed：列出但禁选（带状态徽章），不再是无声滤掉
+	expect(dialog.textContent).toContain("broken");
+	// enabled=false 的条目不列（若有）；确认按钮在无选中时禁用
+	expect((screen.getByTestId("mcp-picker-ok") as HTMLButtonElement).disabled).toBe(
+		true,
+	);
 });
 
 test("弹窗多选两台服务器 → 确认 → 输入框插入两个 @use-mcp chip", async () => {

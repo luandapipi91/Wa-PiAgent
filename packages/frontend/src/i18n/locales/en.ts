@@ -108,8 +108,10 @@ const en = {
 		title: "Select MCP connectors",
 		searchPlaceholder: "Search connectors",
 		noMatch: "No matching connectors",
-		empty:
-			"No connected connectors yet. Add one in Settings → MCP connectors.",
+		empty: "No connectors available yet. Add one in Settings → MCP connectors.",
+		probing: "Probing…",
+		unavailable: "Unavailable",
+		loading: "Loading connectors…",
 	},
 	app: {
 		reconnecting: "Disconnected, reconnecting…",

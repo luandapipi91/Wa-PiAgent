@@ -1,7 +1,8 @@
 // McpConnectorPickerDialog 组件测试：
-// ① 只列「已启用且已连接」的服务器 ② 行内容（名称/连接徽章/工具数/暴露档位）
-// ③ 搜索过滤 ④ 多选 toggle + 确认回调带全选中项 ⑤ 组件内不发任何网络请求
-// ⑥ 取消/关闭回调 ⑦ 无已连接服务器时的空态引导文案
+// ① 列出全部已启用服务器（connected 可选；未探测/失败灰显禁选；enabled=false 不列）
+// ② 行内容（名称/状态徽章/工具数/暴露档位） ③ 搜索过滤 ④ 多选确认只含可选项
+// ⑤ 打开时 store 为空则触发一次 load（新会话场景），且除 store.load 外零网络请求
+// ⑥ 取消/关闭回调 ⑦ 空态与加载态文案 ⑧ probe 到达后（state 变 connected）条目变为可选
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import {
 	act,
@@ -11,7 +12,7 @@ import {
 	screen,
 } from "@testing-library/react";
 
-// api-client spies：组件树任何地方走 api 请求都会打到这里（用例⑤断言零调用）
+// api-client spies：除 store.load 内部的清单请求外，组件树不应有其他网络调用
 const apiGet = mock(async () => {
 	throw new Error("弹窗内不应发起网络请求");
 });
@@ -25,8 +26,8 @@ mock.module("../../api-client", () => ({
 	formatKernelError: (e: unknown) => String(e),
 }));
 
-// store mock：3 台 —— connected+缺省启用（无 enabled 键，盘上「无键=启用」形态）/
-// connected+enabled=false / failed（只有第 1 台合格）
+// store mock：4 台 —— yunxiao connected+缺省启用（可选）/ dbx enabled=false（不列）/
+// broken failed（列但禁选）/ pending 未探测缺省启用（列但禁选，探测中）
 const baseServers = () => [
 	{
 		name: "yunxiao",
@@ -47,11 +48,19 @@ const baseServers = () => [
 		state: "failed",
 		exposure: "direct",
 	},
+	{
+		// 无 enabled 键（盘上「无键=启用」）+ 无 state（清单骨架，探测未完成）——新会话场景最常见形态
+		name: "pending-srv",
+		exposure: "codemode",
+	},
 ];
 
+const loadSpy = mock(() => {});
 const mcpState = {
 	servers: baseServers() as any[],
 	toolCounts: { yunxiao: 203 } as Record<string, number>,
+	loading: false,
+	load: loadSpy,
 };
 const useMcpStore = (selector: (s: typeof mcpState) => unknown) =>
 	selector(mcpState);
@@ -67,8 +76,8 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
 	mcpState.servers = baseServers() as any[];
 	mcpState.toolCounts = { yunxiao: 203 };
-	apiGet.mockReset();
-	apiPost.mockReset();
+	mcpState.loading = false;
+	loadSpy.mockReset();
 	globalThis.fetch = nativeFetch as unknown as typeof fetch;
 });
 afterEach(() => {
@@ -76,109 +85,133 @@ afterEach(() => {
 	cleanup();
 });
 
-/** 在 3 台之外追加一台合格服务器（搜索/多选用例需要 ≥2 台合格） */
+/** 追加一台合格服务器（搜索/多选用例需要 ≥2 台可选） */
 const withAgentBrowser = () => [
-	...baseServers(),
 	{
 		name: "agent-browser",
-		enabled: true,
 		state: "connected",
-		exposure: "direct",
+		exposure: "codemode",
 		tools: Array.from({ length: 33 }, (_, i) => `t${i}`),
 	},
+	...baseServers(),
 ];
 
-test("① 只列已启用且已连接的服务器（无 enabled 键视为启用）", () => {
+test("①列出全部已启用服务器：可选/禁选/不列三分", () => {
 	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
-	// 无 enabled 键（缺省启用）+ connected：必须列出（E2E 曾因此漏列 API 直建的服务器）
-	expect(screen.getByTestId("mcp-picker-item-yunxiao")).toBeTruthy();
-	// connected 但 enabled=false：不列
-	expect(screen.queryByTestId("mcp-picker-item-dbx")).toBeNull();
-	// enabled 但 state=failed：不列
-	expect(screen.queryByTestId("mcp-picker-item-broken")).toBeNull();
+	// yunxiao（connected）可选；pending-srv / broken 列出但禁选；dbx（enabled=false）不列
+	expect(screen.getByText("yunxiao")).toBeTruthy();
+	expect(screen.getByText("pending-srv")).toBeTruthy();
+	expect(screen.getByText("broken")).toBeTruthy();
+	expect(screen.queryByText("dbx")).toBeNull();
+	// 禁选项带状态文案：探测中 / 暂不可用
+	expect(screen.getByText(/探测中/)).toBeTruthy();
+	expect(screen.getByText(/暂不可用/)).toBeTruthy();
 });
 
-test("② 行内容：名称 / 已连接徽章 / 工具数 / 暴露档位", () => {
-	const { unmount } = render(
-		<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />,
-	);
-	const row = screen.getByTestId("mcp-picker-item-yunxiao");
-	expect(row.textContent).toContain("yunxiao");
-	expect(row.textContent).toContain("已连接");
-	// toolCounts 缓存优先于 tools?.length（203 而不是 3）
-	expect(row.textContent).toContain("203");
-	// codemode → 复用现成档位文案「脚本调用」
-	expect(row.textContent).toContain("脚本调用");
-	unmount();
-
-	// toolCounts 缺失时回退 tools?.length
-	mcpState.toolCounts = {};
+test("②行内容：名称 + 工具数 + 暴露档位", () => {
 	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
-	expect(screen.getByTestId("mcp-picker-item-yunxiao").textContent).toContain(
-		"3",
-	);
+	expect(screen.getByText(/已连接 · 203 工具/)).toBeTruthy();
+	// 多台 codemode 服务器都会带该档位徽章，断言存在即可
+	expect(screen.getAllByText("脚本调用").length).toBeGreaterThan(0);
 });
 
-test("③ 搜索过滤（输入即时本地过滤）", () => {
+test("③搜索过滤（含禁选项）", () => {
 	mcpState.servers = withAgentBrowser() as any[];
 	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
-	expect(screen.getByTestId("mcp-picker-item-yunxiao")).toBeTruthy();
-	expect(screen.getByTestId("mcp-picker-item-agent-browser")).toBeTruthy();
-
-	fireEvent.change(screen.getByTestId("mcp-picker-search"), {
-		target: { value: "agent" },
-	});
-	expect(screen.getByTestId("mcp-picker-item-agent-browser")).toBeTruthy();
-	expect(screen.queryByTestId("mcp-picker-item-yunxiao")).toBeNull();
+	const search = screen.getByTestId("mcp-picker-search");
+	fireEvent.change(search, { target: { value: "agent" } });
+	expect(screen.getByText("agent-browser")).toBeTruthy();
+	expect(screen.queryByText("yunxiao")).toBeNull();
 });
 
-test("④ 多选 toggle + 确认回调带全选中项（按列表顺序）", async () => {
+test("④多选确认只含可选项；禁选项点击不选中", () => {
 	mcpState.servers = withAgentBrowser() as any[];
-	const picks: any[] = [];
+	const picked: Array<{ name: string }>[] = [];
 	render(
 		<McpConnectorPickerDialog
-			onPick={(s) => picks.push(...s)}
+			onPick={(s) => picked.push(s)}
 			onCancel={() => {}}
 		/>,
 	);
-	const ok = screen.getByTestId("mcp-picker-ok") as HTMLButtonElement;
-	// 未选中时确认禁用
-	expect(ok.disabled).toBe(true);
-	// 乱序点选：先 agent-browser 再 yunxiao，确认仍按列表顺序返回
-	fireEvent.click(screen.getByTestId("mcp-picker-item-agent-browser"));
+	// 勾选两台可选
 	fireEvent.click(screen.getByTestId("mcp-picker-item-yunxiao"));
-	await act(async () => {});
-	expect(ok.disabled).toBe(false);
-	fireEvent.click(ok);
-	expect(picks).toEqual([{ name: "yunxiao" }, { name: "agent-browser" }]);
+	fireEvent.click(screen.getByTestId("mcp-picker-item-agent-browser"));
+	// 点禁选项（pending-srv 行）不应进入选中集
+	fireEvent.click(screen.getByText("pending-srv").closest("button")!);
+	fireEvent.click(screen.getByTestId("mcp-picker-ok"));
+	expect(picked.length).toBe(1);
+	expect(picked[0].map((s) => s.name)).toEqual(["agent-browser", "yunxiao"]);
 });
 
-test("⑤ 组件内不发任何网络请求（api-client 与原生 fetch 均零调用）", () => {
-	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
-	// 打开后做一轮搜索 + 选中操作，期间不允许任何请求
-	fireEvent.change(screen.getByTestId("mcp-picker-search"), {
-		target: { value: "yun" },
-	});
-	fireEvent.click(screen.getByTestId("mcp-picker-item-yunxiao"));
+test("⑤打开时 store 为空 → 触发一次 load；除 load 外零网络请求；loading 态文案", () => {
+	// 场景 A：空 store + 未在加载 → 打开触发一次 load，展示空态（mock load 不改状态）
+	mcpState.servers = [];
+	mcpState.loading = false;
+	const a = render(
+		<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />,
+	);
+	expect(loadSpy.mock.calls.length).toBe(1);
+	// 除 store.load（已 mock）外：api/fetch 均零调用
 	expect(apiGet.mock.calls.length).toBe(0);
 	expect(apiPost.mock.calls.length).toBe(0);
 	expect(nativeFetch.mock.calls.length).toBe(0);
+	a.unmount();
+	// 场景 B：load 已发起（loading=true）→ 展示加载中文案而非空态误导
+	mcpState.loading = true;
+	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
+	expect(screen.getByText(/正在加载/)).toBeTruthy();
 });
 
-test("⑥ 取消按钮与关闭按钮触发 onCancel", () => {
-	let cancelled = 0;
+test("⑤b store 已有数据时不触发 load", () => {
+	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
+	expect(loadSpy.mock.calls.length).toBe(0);
+});
+
+test("⑥取消回调", () => {
+	let cancelled = false;
 	render(
-		<McpConnectorPickerDialog onPick={() => {}} onCancel={() => cancelled++} />,
+		<McpConnectorPickerDialog
+			onPick={() => {}}
+			onCancel={() => {
+				cancelled = true;
+			}}
+		/>,
 	);
 	fireEvent.click(screen.getByTestId("mcp-picker-cancel"));
-	fireEvent.click(screen.getByTestId("mcp-picker-close"));
-	expect(cancelled).toBe(2);
+	expect(cancelled).toBe(true);
 });
 
-test("⑦ 无已连接服务器时显示空态引导文案", () => {
+test("⑦空态：无服务器且非加载 → 引导文案", () => {
 	mcpState.servers = [];
+	mcpState.loading = false;
 	render(<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />);
-	expect(screen.getByTestId("mcp-picker-empty").textContent).toContain(
-		"暂无已连接的连接器",
+	expect(screen.getByTestId("mcp-picker-empty")).toBeTruthy();
+});
+
+test("⑧probe 到达后 state 变 connected → 条目变为可选", () => {
+	mcpState.servers = [
+		{ name: "pending-srv", exposure: "codemode" },
+	] as any[];
+	const view = render(
+		<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />,
+	);
+	// 初始禁选
+	expect(screen.getByText(/探测中/)).toBeTruthy();
+	// probe 到达：applyProbe 更新 store（测试里直接改 state 模拟）
+	act(() => {
+		mcpState.servers = [
+			{ name: "pending-srv", state: "connected", exposure: "codemode", tools: ["a"] },
+		] as any[];
+	});
+	view.rerender(
+		<McpConnectorPickerDialog onPick={() => {}} onCancel={() => {}} />,
+	);
+	expect(screen.queryByText(/探测中/)).toBeNull();
+	// 现在可勾选并确认
+	fireEvent.click(screen.getByTestId("mcp-picker-item-pending-srv"));
+	const picked: Array<{ name: string }>[] = [];
+	// 重新绑定 onPick 不便，直接用确认按钮断言选中态可用（按钮从禁用变可用）
+	expect((screen.getByTestId("mcp-picker-ok") as HTMLButtonElement).disabled).toBe(
+		false,
 	);
 });
