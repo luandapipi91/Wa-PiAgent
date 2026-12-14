@@ -96,6 +96,12 @@ const zh = {
 		noMatch: "无匹配联系人",
 		empty: "暂无 IM 联系人，请先在 IM 设置页配置渠道并产生对话",
 	},
+	mcpPicker: {
+		title: "选择 MCP 连接器",
+		searchPlaceholder: "搜索连接器",
+		noMatch: "无匹配连接器",
+		empty: "暂无已连接的连接器，可在设置 → MCP 连接器中添加",
+	},
 	app: {
 		reconnecting: "连接已断开，正在重连…",
 		retrying: "模型请求失败，正在自动重试 ({{attempt}}/{{max}})…",

@@ -102,6 +102,13 @@ const en = {
 		empty:
 			"No IM contacts yet. Configure a channel on the IM settings page and start a conversation first.",
 	},
+	mcpPicker: {
+		title: "Select MCP connectors",
+		searchPlaceholder: "Search connectors",
+		noMatch: "No matching connectors",
+		empty:
+			"No connected connectors yet. Add one in Settings → MCP connectors.",
+	},
 	app: {
 		reconnecting: "Disconnected, reconnecting…",
 		retrying: "Model request failed, auto retrying ({{attempt}}/{{max}})…",
