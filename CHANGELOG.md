@@ -1,4 +1,7 @@
 ## 2026-12-14
+- feat(frontend): / 命令菜单新增「连接器」（内置，紧随「发送给 IM 联系人」）——弹窗多选已启用且已连接的 MCP 服务器（名称/连接徽章/工具数/暴露档位，搜索过滤，零网络请求用 store 缓存），确认后输入框光标处插入 @use-mcp(serverName) chip（多选多个）；新 token 类型 chip-mcp 红系描边、expandTokens 不展开原样发给 kernel，与 @[agent]/@im-push-to 混排互不误吞（含边界锁定用例：空 serverName/大写关键字不识别/大写连字符 serverName 可捕获）；组件测试 ComposerInput 4 例 + 弹窗 7 例 + tokens 7 例
+- feat(kernel): @use-mcp 提示词常驻段（DEFAULT_USE_MCP_PROMPT，运行时注入所有会话不落盘，PROMPTS_SCHEMA_VERSION 30→31）——声明标记语义（显式指定用该 MCP 完成任务，优先调用 mcp__<server>__<tool>）、三档暴露调用指引（direct 直调 / codemode 脚本 tools.mcp__<server>__<tool>(...) / deferred 先 tool_search）、防误判（不是智能体引用不要 delegate）、兜底（不可达时明确告知不静默跳过）；ensureUseMcpSegment 对称单测 2 例
+- feat(mcp): MCP 默认暴露方式 direct → codemode（用户裁决：含内置 agent-browser，ensure 启动自动纠正存量；存量用户配置不迁移）——三处改值：迁移缺省补值 / 前端表单 DEFAULT_MCP_EXPOSURE / 内置条目；既有断言体检更新 5 个测试文件，kernel 全量绿 + frontend 全量 4168 pass/0 fail
 - fix(mcp): 连接器弹窗漏列「无 enabled 键」的已连接服务器——盘上语义是「无键=启用」（setEnabled(true) 时 delete enabled），弹窗过滤 `s.enabled && ...` 与 McpCard 的 `enabled !== false` 口径不一致，API 直建/开关切换后的条目在弹窗里消失（E2E 先红复现）；过滤改对齐 `enabled !== false`，组件测试 mock 改为缺省启用形态锁定
 - test(e2e): 连接器命令全流程（mcp-connector-command.spec.ts）——fixture MCP 服务器（bun stdio，codemode 曝光）经 REST 注入隔离 kernel → 设置页等 probe 亮 connected → / 菜单「连接器」弹窗列出并勾选 → 输入框 @use-mcp chip → 发送后回显 chip + REST 断言落盘消息原文含完整 token（kernel 不改写）；文件名偏离计划：原定 mcp-connector.spec.ts 已被既有内置 MCP E2E 占用，改用 -command 后缀
 

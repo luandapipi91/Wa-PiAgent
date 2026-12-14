@@ -189,6 +189,20 @@ test("混排：@[agent] / @use-mcp / @im-push-to 三种 token 互不误吞", () 
 	expect(expandTokens(text)).toBe(text);
 });
 
+// 边界锁定：serverName 仅 [A-Za-z0-9_-]+，大小写敏感（审查建议：防正则改动引入回归）
+test("@use-mcp 边界：空 serverName / 大写关键字 / 大写连字符 serverName", () => {
+	// 空 serverName：不匹配，整段纯文本
+	expect(textToSegments("@use-mcp()")).toEqual([{ type: "text", value: "@use-mcp()" }]);
+	// 关键字大小写敏感：@Use-MCP 不识别
+	expect(textToSegments("@Use-MCP(dbx)")).toEqual([
+		{ type: "text", value: "@Use-MCP(dbx)" },
+	]);
+	// serverName 允许大写/连字符/下划线：正常捕获
+	expect(textToSegments("@use-mcp(My-Server_1)")).toEqual([
+		{ type: "mcp-server", value: "My-Server_1" },
+	]);
+});
+
 // 回归：chip 必须是不可分割的整体。用户气泡容器带 overflow-wrap:anywhere（防超长 URL
 // 撑破气泡），该属性会穿透进 chip 内部，把 #wiring-diagram.html 在连字符处断成两行
 // （用户反馈：文件 chip 标签换行了）。.chip 必须显式关掉内部折行。
