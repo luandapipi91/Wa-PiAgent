@@ -64,6 +64,16 @@ const FILE_SEARCH_SKIP_DIRS = ["node_modules", ".git"];
  */
 const EMPTY_SKILLS: SkillInfo[] = [];
 
+/** 从 fromIdx 起按 dir 步进（环形）找第一个非 disabled 项的 id；全部 disabled 返回 null（调用方维持现状防死循环） */
+function nextEnabledId(list: PaletteItem[], fromIdx: number, dir: 1 | -1): string | null {
+  const n = list.length;
+  for (let step = 0; step < n; step++) {
+    const idx = ((fromIdx + dir * step) % n + n) % n;
+    if (!list[idx].disabled) return list[idx].id;
+  }
+  return null;
+}
+
 /** 模糊匹配：每个空格分隔的 token 必须在候选 haystack 中按顺序出现（大小写不敏感） */
 function fuzzyMatch(item: PaletteItem, query: string): boolean {
   const tokens = query.trim().toLowerCase().split(/\s+/);
@@ -358,13 +368,16 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
     setActiveId(null);
   }, [query]);
 
-  // 高亮兜底：条目变化后若 activeId 不在列表里，落到第一条
+  // 高亮兜底：条目变化后若 activeId 不在列表里，落到第一条**非 disabled** 项
+  // （运行中时 flat[0] 可能是被禁用的连接器，直接落 flat[0] 会出现「默认高亮 + 回车无反应」）
   useEffect(() => {
     if (flat.length === 0) {
       if (activeId !== null) setActiveId(null);
       return;
     }
-    if (!activeId || !flat.some(item => item.id === activeId)) setActiveId(flat[0].id);
+    if (!activeId || !flat.some(item => item.id === activeId)) {
+      setActiveId(nextEnabledId(flat, 0, 1) ?? flat[0].id);
+    }
   }, [flat, activeId]);
 
   // 面板打开：sessions 为空且未在加载时拉一次列表
@@ -395,8 +408,11 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
       if (flat.length === 0) return;
       setActiveId(current => {
         const idx = current ? flat.findIndex(item => item.id === current) : -1;
-        if (idx < 0) return step > 0 ? flat[0].id : flat[flat.length - 1].id;
-        return flat[(idx + step + flat.length) % flat.length].id;
+        if (idx < 0) {
+          return nextEnabledId(flat, step > 0 ? 0 : flat.length - 1, step) ?? flat[0].id;
+        }
+        // 沿方向跳过 disabled 项；全部 disabled（含循环一圈）→ 维持现状防死循环
+        return nextEnabledId(flat, idx + step, step) ?? current;
       });
     },
     [flat],
@@ -528,7 +544,8 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
                     aria-selected={isActive ? "true" : "false"}
                     disabled={item.disabled}
                     className={`w-full text-left px-4 py-2 flex items-center gap-3 transition-colors ${
-                      isActive && !item.disabled ? "bg-surface-hover" : item.disabled ? "" : "hover:bg-surface-hover/50"
+                      // 高亮位由兜底/moveActive 保证不落 disabled 项 → aria-selected=true 必有高亮
+                      isActive ? "bg-surface-hover" : "hover:bg-surface-hover/50"
                     } ${item.disabled ? "opacity-40 cursor-not-allowed" : ""}`}
                     onMouseEnter={() => { if (!item.disabled) setActiveId(item.id); }}
                     onClick={() => {

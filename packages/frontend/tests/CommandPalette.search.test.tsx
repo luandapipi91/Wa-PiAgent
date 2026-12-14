@@ -44,6 +44,7 @@ mock.module("../src/session-search-client", () => ({
 import { CommandPalette } from "../src/components/CommandPalette";
 import { useProjectsStore } from "../src/store/projects";
 import { useSessionStore } from "../src/store/session";
+import { useSettingsStore } from "../src/store/settings";
 import { useSkillsStore } from "../src/store/skills";
 import { useAgentsStore } from "../src/store/agents";
 
@@ -278,6 +279,25 @@ test("当前会话运行中：连接器/发送给 IM 联系人禁用（与 / 菜
 	// 空查询时 flat[0] 即命令组第一条（连接器，disabled）→ 回车被拦截，面板不关
 	fireEvent.keyDown(document, { key: "Enter" });
 	expect(screen.getByRole("option", { name: /^连接器/ })).toBeTruthy();
+});
+
+test("运行中默认高亮落在第一个非 disabled 项，回车执行生效", () => {
+	useProjectsStore.setState({ currentSessionId: "s1" } as any);
+	useSessionStore.setState({ statusBySession: { s1: "thinking" } });
+	renderPalette();
+
+	// 空查询 flat = [连接器(dis), 发送IM(dis), 系统设置, 智能体]：兜底不再落 flat[0]
+	// （被禁用的连接器），而是跳到第一个非 disabled 项「系统设置」；aria 与视觉一致
+	expect(
+		screen.getByRole("option", { name: /^系统设置/ }).getAttribute("aria-selected"),
+	).toBe("true");
+	expect(
+		screen.getByRole("option", { name: /^连接器/ }).getAttribute("aria-selected"),
+	).toBe("false");
+
+	// 直接回车：执行的是高亮的「系统设置」（打开设置面板），不再无反应
+	fireEvent.keyDown(document, { key: "Enter" });
+	expect(useSettingsStore.getState().showSettings).toBe(true);
 });
 
 test("files 模式且 fileRoot 为空 → 显示没有可搜索的项目目录", () => {

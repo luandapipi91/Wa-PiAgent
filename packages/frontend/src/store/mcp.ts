@@ -326,6 +326,8 @@ export const useMcpStore = create<McpState>((set, get) => ({
       // state 缺省的台（骨架语义 / 这次没探到）不动，它们手测的结果仍是最新信息。
       ...dropTestState(
         s,
+        // 吃原始 payload（非合并后 servers）：骨架里 connected 是「借来的旧 state」展示，
+        // 非本轮新探测结论，不应据此作废用户手测结果；probe SSE 到达时才逐台作废。
         (payload.servers ?? [])
           .filter((sv) => sv.state !== undefined)
           .map((sv) => sv.name),
