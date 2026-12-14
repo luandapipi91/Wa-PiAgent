@@ -1279,6 +1279,18 @@ winEl.addEventListener("pointerup", e => {
   st.grab = null;
 });
 
+// 指针流中断兜底：系统手势（Mission Control / 应用切换 / 触控板轻扫）会向窗口发
+// pointercancel——它发生而 pointerup 没来时，st.grab 会永久残留 → checkClickThrough
+// 的 grab 守卫永久 return → 穿透永远切不回来 → 整个 560×660 透明窗口持续拦截鼠标
+// （用户报告：宠物周围一大片区域「看得见点不到」）。被系统打断不算「点击」，
+// 不触发 showMain/startHappy。注意：不监听 lostpointercapture——它在捕获建立的
+// 边缘时机会提前触发，把「点一下」的 grab 在 down/up 之间清空，弄坏唤回主窗口
+// （pointercancel 发生时 Chromium 本就会随之释放捕获，无需重复兜底）。
+winEl.addEventListener("pointercancel", () => {
+  if (st.state === "drag") finishDrag();
+  st.grab = null;
+});
+
 function finishDrag() {
   if (st.will_dizzy) Object.assign(st, { state: "dizzy", ticks: 0, dur: 40, shake: 0, will_dizzy: false });
   else Object.assign(st, { state: "land", ticks: 0, dur: 5 });

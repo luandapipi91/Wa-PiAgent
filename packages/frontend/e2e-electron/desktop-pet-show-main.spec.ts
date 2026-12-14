@@ -90,14 +90,31 @@ async function hideMain(): Promise<boolean> {
 	});
 }
 
+/** 找窗口内一个真实命中蛙体的点（动态扫描，不硬编码：
+ *  窗口被系统顶回时 WIN_OFF 补偿会把 #win 推离窗口中心，硬编码坐标会点到透明区） */
+async function frogPoint(pet: Page): Promise<{ x: number; y: number }> {
+	const pt = (await pet.evaluate(`
+		(() => {
+			const isShape = (el) => el && el.namespaceURI === "http://www.w3.org/2000/svg" && el.tagName.toLowerCase() !== "svg";
+			for (let y = 8; y < innerHeight; y += 6)
+				for (let x = 8; x < innerWidth; x += 6)
+					if (isShape(document.elementFromPoint(x, y))) return { x, y };
+			return null;
+		})()
+	`)) as { x: number; y: number } | null;
+	expect(pt).toBeTruthy();
+	return pt!;
+}
+
 test.describe.serial("点击宠物唤回主窗口", () => {
 	test("主窗口收起后：点击宠物把它重新打开", async () => {
 		const pet = await findPetWindow();
 		expect(await hideMain()).toBe(true);
 		await expect.poll(() => mainWinVisible(), { timeout: 10_000 }).toBe(false);
 
-		// 真实鼠标点击宠物体（窗口 560×660，#win 居中，中心即宠物本体）
-		await pet.mouse.click(280, 330);
+		// 真实鼠标点击宠物体（动态找蛙体点：窗口顶回/补偿偏移后中心不一定在蛙体上）
+		const pt = await frogPoint(pet);
+		await pet.mouse.click(pt.x, pt.y);
 		await expect.poll(() => mainWinVisible(), { timeout: 10_000 }).toBe(true);
 		// 唤回后必须被提到最前：panel 窗口的点击不激活应用，不做强制激活时
 		// 应用仍在后台，窗口会被其它应用盖住。
@@ -107,7 +124,8 @@ test.describe.serial("点击宠物唤回主窗口", () => {
 	test("主窗口本来开着：点击宠物只是逗它，不会出问题", async () => {
 		const pet = await findPetWindow();
 		expect(await mainWinVisible()).toBe(true);
-		await pet.mouse.click(280, 330);
+		const pt = await frogPoint(pet);
+		await pet.mouse.click(pt.x, pt.y);
 		await sleep(400);
 		expect(await mainWinVisible()).toBe(true);
 	});
