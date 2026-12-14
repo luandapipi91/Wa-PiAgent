@@ -1,4 +1,5 @@
 ## 2026-12-14
+- chore(release): 0.13.5 发版（只改尾号）——收入 MCP 连接器命令体系（/ 菜单连接器弹窗 + @use-mcp 点名 token + 常驻提示词 + 默认暴露改 codemode）、cmd+k 补齐连接器/发送给 IM、pi 1.10.0 升级及连接器弹窗与 chip 判定系列修复，共 18 个提交；发布说明按实际改动写（新增 4 / 改进 1 / 修复 3）
 - fix(frontend): cmd+k 面板键盘导航与默认高亮跳过 disabled 项（复审补漏）——运行中 flat[0]=被禁用的连接器，原兜底无条件落 flat[0] + moveActive 纯索引循环会停在 disabled 项，组合效果是打开面板直接回车无反应；新增 nextEnabledId 环形找第一个非 disabled 项（全部 disabled 维持现状防死循环），兜底/moveActive 均走它，渲染高亮简化回 isActive（aria 与视觉必然一致）；无 disabled 项时行为与原实现等价；测试补「运行中默认高亮落系统设置 + 回车执行生效」断言
 - fix(frontend): 连接器弹窗重开即重探，不再沿用首次探测旧结论——弹窗挂载守卫 servers.length===0 使首次预热后重开永不发请求（store 模块级单例），改为每次挂载都 load（与管理页 McpPage 对齐，保留 !loading 防并发，零 kernel 改动）；store setServers 骨架（stale=true）按 serverName 保留旧 state 展示（重探期间已连接台不闪灰显），probe SSE 逐台覆盖，终局清单（stale=false）直接覆盖不合并；组件测试 ⑤b 改重开即 load + store 新增骨架合并/probe 覆盖/终局覆盖断言，E2E mcp-picker-reprobe（网络监听第二次打开重发 GET /api/mcp + fixture 结论可选）全过
 - chore(kernel): pi 引擎三件套 1.9.1 → 1.10.0——长转录渲染提速（5 万行 57ms→8ms）、MCP pending namespace（慢服务器只拖住点名它的 codemode 脚本，最多等 60s）、llama.cpp 思考等级；三条契约回归通过（mcp__ 硬过滤/通配 sanitize/门控探针 39 pass），reachesTools 破坏性变更零引用；版本对齐护栏随升级改「声明=实装」断言；连接器 E2E 在 1.10.0 下全流程通过
