@@ -895,6 +895,7 @@ const zh = {
 			"确定删除项目「{{name}}」吗？该项目下的所有会话也会被一并删除，此操作不可撤销。",
 	},
 	commandPalette: {
+		tabAll: "全部",
 		groupCommands: "命令",
 		groupSkills: "技能",
 		groupSessions: "会话",

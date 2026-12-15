@@ -924,6 +924,7 @@ const en = {
 			'Delete project "{{name}}"? All sessions under it will also be deleted. This cannot be undone.',
 	},
 	commandPalette: {
+		tabAll: "All",
 		groupCommands: "Commands",
 		groupSkills: "Skills",
 		groupSessions: "Sessions",

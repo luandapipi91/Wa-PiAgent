@@ -97,8 +97,9 @@ afterEach(() => {
 test("未输入：不显示会话组与文件组，底部有提示行", () => {
 	renderPalette({ fileRoot: "/p" });
 
-	expect(screen.queryByText("会话")).toBeNull();
-	expect(screen.queryByText("文件")).toBeNull();
+	// 组标题用 testid 定位：tab 栏里也有同名的「会话」「文件」
+	expect(screen.queryByTestId("palette-group-sessions")).toBeNull();
+	expect(screen.queryByTestId("palette-group-files")).toBeNull();
 	expect(screen.getByText("输入关键字可搜索会话和项目文件")).toBeTruthy();
 });
 
@@ -508,4 +509,87 @@ test("回车正文命中行派发 wa-pi:open-session 并带 entryId", async () =
 		window.removeEventListener("wa-pi:open-session", onOpen);
 	}
 	expect(details).toEqual([{ sessionId: "s2", entryId: "b1" }]);
+});
+
+// ---- 分类型 tab 筛选 ----
+
+test("面板默认「全部」并渲染五条 tab", () => {
+	renderPalette({ fileRoot: "/p" });
+
+	const tabs = screen.getAllByRole("tab");
+	// tab 顺序与列表分组顺序一致：会话→文件→命令→技能
+	expect(tabs.map(t => t.textContent)).toEqual(["全部", "会话", "文件", "命令", "技能"]);
+	expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+});
+
+test("切到文件 tab 只显示文件组", async () => {
+	renderPalette({ fileRoot: "/p" });
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), { target: { value: "a" } });
+	await waitFor(() => expect(searchCalls).toHaveLength(1));
+	act(() =>
+		searchCalls[0].handlers.onProgress([{ name: "a.ts", path: "/p/a.ts", isDir: false }]),
+	);
+	await screen.findByTestId("palette-group-files");
+
+	fireEvent.click(screen.getByTestId("palette-tab-files"));
+
+	expect(screen.getByTestId("palette-group-files")).toBeTruthy();
+	expect(screen.queryByTestId("palette-group-commands")).toBeNull();
+	expect(screen.queryByTestId("palette-group-skills")).toBeNull();
+	expect(screen.queryByTestId("palette-group-sessions")).toBeNull();
+});
+
+test("切到命令 tab 后键盘只在命令组内移动", () => {
+	renderPalette();
+
+	fireEvent.click(screen.getByTestId("palette-tab-commands"));
+
+	expect(screen.getByRole("option", { name: /^连接器/ }).getAttribute("aria-selected")).toBe(
+		"true",
+	);
+	fireEvent.keyDown(document, { key: "ArrowDown" });
+	expect(
+		screen.getByRole("option", { name: /^发送给 IM 联系人/ }).getAttribute("aria-selected"),
+	).toBe("true");
+	expect(screen.queryByTestId("palette-group-skills")).toBeNull();
+});
+
+test("切到无结果的技能 tab 显示空态而不是空白", () => {
+	renderPalette();
+
+	fireEvent.click(screen.getByTestId("palette-tab-skills"));
+
+	expect(screen.getByText("没有匹配的结果")).toBeTruthy();
+});
+
+test("面板重新打开时 tab 回到「全部」", () => {
+	const { rerender } = renderPalette({ fileRoot: "/p" });
+	fireEvent.click(screen.getByTestId("palette-tab-files"));
+	expect(screen.getByTestId("palette-tab-files").getAttribute("aria-selected")).toBe("true");
+
+	rerender(<CommandPalette open={false} onClose={() => {}} fileRoot="/p" />);
+	rerender(<CommandPalette open={true} onClose={() => {}} fileRoot="/p" />);
+
+	expect(screen.getByTestId("palette-tab-all").getAttribute("aria-selected")).toBe("true");
+});
+
+test("files 模式不渲染 tab 栏", () => {
+	renderPalette({ mode: "files", fileRoot: "/p", fileScopeName: "Wa-Pi" });
+
+	expect(screen.queryAllByRole("tab")).toHaveLength(0);
+});
+
+test("切到文件 tab 不改变 8 条上限与「还有 N 个」提示", async () => {
+	renderPalette({ fileRoot: "/p" });
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), { target: { value: "a" } });
+	await waitFor(() => expect(searchCalls).toHaveLength(1));
+	act(() => {
+		searchCalls[0].handlers.onProgress(tenMatches());
+		searchCalls[0].handlers.onDone({ durationMs: 1, truncated: false });
+	});
+
+	fireEvent.click(screen.getByTestId("palette-tab-files"));
+
+	expect(screen.getAllByRole("option")).toHaveLength(8);
+	expect(screen.getByText(/还有 2 个/)).toBeTruthy();
 });

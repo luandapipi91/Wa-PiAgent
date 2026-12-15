@@ -22,6 +22,9 @@ export type PaletteMode = "all" | "files";
 
 type PaletteGroup = "sessions" | "files" | "commands" | "skills";
 
+/** 面板筛选 tab：all 不筛选，其余对应一个分组 */
+type PaletteTab = "all" | PaletteGroup;
+
 /** 调色板中的一项 */
 interface PaletteItem {
   id: string;
@@ -91,6 +94,8 @@ function fuzzyMatch(item: PaletteItem, query: string): boolean {
 export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, onClose }: Props) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
+  /** 当前筛选 tab（打开面板时重置为「全部」） */
+  const [tab, setTab] = useState<PaletteTab>("all");
   /** 高亮项按条目 id 跟踪：异步结果插入列表时高亮不会跳到别的行 */
   const [activeId, setActiveId] = useState<string | null>(null);
   const [fileMatches, setFileMatches] = useState<SearchMatch[]>([]);
@@ -273,10 +278,19 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
     return out;
   }, [sessionItems, fileItems, allMode, fileRoot, trimmedQuery, contentReady, filteredCommands, filteredSkills]);
 
+  // tab 只做渲染层过滤：flat 基于可见组，键盘导航/回车/高亮兑底全部自动跟随
+  const visibleGroups = useMemo(
+    () => (tab === "all" ? groups : groups.filter(group => group.key === tab)),
+    [groups, tab],
+  );
+
   // 扁平条目列表（键盘导航与回车执行都基于它）
-  const flat = useMemo(() => groups.flatMap(group => group.items), [groups]);
+  const flat = useMemo(() => visibleGroups.flatMap(group => group.items), [visibleGroups]);
   /** 文件组标题里已经在转圈时不再在空态区重复一行「搜索中…」 */
-  const filesGroupShown = useMemo(() => groups.some(group => group.key === "files"), [groups]);
+  const filesGroupShown = useMemo(
+    () => visibleGroups.some(group => group.key === "files"),
+    [visibleGroups],
+  );
 
   // 文件搜索：防抖 + 序号守卫；查询变化或面板关闭后到达的回调一律丢弃
   useEffect(() => {
@@ -397,6 +411,8 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
     if (open) {
       setQuery("");
       setActiveId(null);
+      // 重新打开回到「全部」：否则下次 ⌘K 只看得到上次那一类结果
+      setTab("all");
       // 延迟聚焦确保 DOM 就绪
       requestAnimationFrame(() => inputRef.current?.focus());
     }
@@ -506,11 +522,40 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
           </kbd>
         </div>
 
+        {/* 分类型筛选 tab：仅全量模式；files 模式本来就是只搜文件 */}
+        {allMode && (
+          <div
+            role="tablist"
+            className="flex items-center gap-1 px-3 pt-2 pb-1.5 border-b border-hairline overflow-x-auto"
+          >
+            {(["all", "sessions", "files", "commands", "skills"] as const).map(key => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                data-testid={`palette-tab-${key}`}
+                aria-selected={tab === key ? "true" : "false"}
+                onClick={() => setTab(key)}
+                className={`shrink-0 px-2 py-1 rounded text-[calc(11px*var(--font-scale))] whitespace-nowrap transition-colors ${
+                  tab === key
+                    ? "text-primary font-semibold bg-surface-hover"
+                    : "text-tertiary hover:text-secondary"
+                }`}
+              >
+                {key === "all" ? t("commandPalette.tabAll") : groupLabel(key)}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* 列表 */}
         <div className="flex-1 overflow-y-auto py-2 min-h-0">
-          {groups.map(({ key, items }) => (
+          {visibleGroups.map(({ key, items }) => (
             <div key={key} className="mb-1">
-              <div className="px-4 py-1.5 text-[calc(11px*var(--font-scale))] font-semibold text-tertiary tracking-wide uppercase flex items-center gap-2">
+              <div
+                data-testid={`palette-group-${key}`}
+                className="px-4 py-1.5 text-[calc(11px*var(--font-scale))] font-semibold text-tertiary tracking-wide uppercase flex items-center gap-2"
+              >
                 <span>{groupLabel(key)}</span>
                 {key === "sessions" && contentReady === false && (
                   <span className="normal-case font-normal">

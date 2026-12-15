@@ -28,8 +28,8 @@ describe("CommandPalette", () => {
     // 搜索框存在
     expect(screen.getByPlaceholderText("搜索会话、文件、命令、技能")).toBeTruthy();
 
-    // 技能分组存在
-    expect(screen.getByText("技能")).toBeTruthy();
+    // 技能分组存在（用 testid：tab 栏里也有同名的「技能」）
+    expect(screen.getByTestId("palette-group-skills")).toBeTruthy();
     expect(screen.getByText("pi-lens")).toBeTruthy();
     expect(screen.getByText("writing-skills")).toBeTruthy();
     expect(screen.getByText("brainstorming")).toBeTruthy();
@@ -177,7 +177,7 @@ describe("CommandPalette", () => {
   test("命令分组显示快捷操作", () => {
     render(<CommandPalette open={true} onClose={() => {}} />);
 
-    expect(screen.getByText("命令")).toBeTruthy();
+    expect(screen.getByTestId("palette-group-commands")).toBeTruthy();
     expect(screen.getByText("系统设置")).toBeTruthy();
     expect(screen.getByText("智能体管理")).toBeTruthy();
   });
