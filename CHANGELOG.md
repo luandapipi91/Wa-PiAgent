@@ -1,3 +1,6 @@
+## 2026-12-15
+- feat(frontend): ⌘K 面板分类型 tab 筛选与文件路径复制——搜索框下新增「全部/会话/文件/命令/技能」五个 tab（仅渲染层过滤 groups，`flat` 跟随可见组，键盘导航/回车/高亮兜底/空态零改动；面板重开回「全部」；`mode="files"` 不显示 tab 栏）；文件结果行加复制按钮，点击复制绝对路径、1.5s 显示「已复制」、不触发行打开（行结构改为 div 容器 + 条目 button + 复制 button 兄弟节点，避开按钮嵌套）；tab 与组标题同名，组标题补 `palette-group-*` testid、既有断言与 E2E 改 testid 定位；单测/组件/E2E 全过。另：确认全量 2 fail（new-session-reachability / new-session-pane-root-clamp）为既有遗留（api-client mock 缺 MCP_RPC_TIMEOUT_MS 导出），未在本次修复
+
 ## 2026-12-14
 - chore(release): 0.13.6 发版（只改尾号）——收入桌宠透明窗口 pointercancel 兜底释放 grab（4f5d1ea4）与连接器弹窗同时加载并分组展示项目/全局连接器（f128e15e）；发布说明按实际改动写（修复 2）；产物：win exe 199184696、mac x64 dmg 224080095 / zip 224965678、arm64 dmg 215568355 / zip 216189156
 - fix(frontend): 连接器弹窗同时加载并分组展示项目连接器与全局连接器——此前 `McpConnectorPickerDialog` 仅调用 `useMcpStore.load()`（不传 `projectId`）且读取单作用域 `servers`，导致在项目会话中只显示全局（或管理页上次选中的单一作用域）连接器；现于 `useMcpStore` 新增按作用域缓存 `serversByScope` + `loadScope(projectId)`（不改 `selectedProjectId`，且 `setServers`/`applyProbe` 跨作用域同步更新），`ComposerInput` 传入 `effectiveProjectId`，弹窗分组展示「项目连接器」与「全局连接器」（同名项目级优先覆盖全局）；单测/组件测试/API/E2E 全过

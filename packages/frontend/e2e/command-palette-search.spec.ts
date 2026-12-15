@@ -61,8 +61,9 @@ test.describe.serial("⌘K 统一搜索", () => {
 
 		await input.fill(SESSION_TITLE);
 		const overlay = page.getByTestId("command-palette-overlay");
-		// 分组标题「会话」与该会话行（第二行是其所属项目名）
-		await expect(overlay.getByText("会话", { exact: true })).toBeVisible({
+		// 分组标题「会话」与该会话行（第二行是其所属项目名）；
+		// 用 testid：面板 tab 栏里也有同名的「会话」
+		await expect(overlay.getByTestId("palette-group-sessions")).toBeVisible({
 			timeout: 10_000,
 		});
 		const sessionRow = overlay
