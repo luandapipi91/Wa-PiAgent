@@ -590,7 +590,7 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
                 onClick={() => setTab(key)}
                 className={`shrink-0 px-2 py-1 rounded text-[calc(11px*var(--font-scale))] whitespace-nowrap transition-colors ${
                   tab === key
-                    ? "text-primary font-semibold bg-surface-hover"
+                    ? "text-primary font-semibold"
                     : "text-tertiary hover:text-secondary"
                 }`}
               >
@@ -640,16 +640,22 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
                 return (
                   // 行容器：条目主体 + 复制按钮（按钮不能嵌套，所以放兄弟位置）
                   // role=presentation：容器不参与可访问树，不隔断 listbox→option 关系
-                  <div key={item.id} role="presentation" className="flex items-center">
+                  // 选中/hover 底色放在容器上：覆盖整行（含右侧复制按钮区），不出现切断的色块
+                  <div
+                    key={item.id}
+                    role="presentation"
+                    className={`flex items-center transition-colors ${
+                      isActive ? "bg-surface-hover" : "hover:bg-surface-hover/50"
+                    }`}
+                  >
                   <button
                     type="button"
                     role="option"
                     aria-selected={isActive ? "true" : "false"}
                     disabled={item.disabled}
-                    className={`flex-1 min-w-0 text-left px-4 py-2 flex items-center gap-3 transition-colors ${
-                      // 高亮位由兜底/moveActive 保证不落 disabled 项 → aria-selected=true 必有高亮
-                      isActive ? "bg-surface-hover" : "hover:bg-surface-hover/50"
-                    } ${item.disabled ? "opacity-40 cursor-not-allowed" : ""}`}
+                    className={`flex-1 min-w-0 text-left px-4 py-2 flex items-center gap-3 ${
+                      item.disabled ? "opacity-40 cursor-not-allowed" : ""
+                    }`}
                     onMouseEnter={() => { if (!item.disabled) setActiveId(item.id); }}
                     onClick={() => {
                       if (item.disabled) return;
@@ -694,10 +700,14 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
                       title={t("commandPalette.copyPath")}
                       onKeyDown={e => e.stopPropagation()}
                       onClick={() => copyItemPath(item)}
-                      className="shrink-0 mr-2 px-1.5 py-0.5 rounded text-[calc(10px*var(--font-scale))] text-tertiary hover:text-primary hover:bg-surface-hover transition-colors whitespace-nowrap"
+                      className={`shrink-0 mr-3 px-0.5 transition-colors ${
+                        copiedId === item.id
+                          ? "text-primary"
+                          : "text-tertiary hover:text-primary"
+                      }`}
                     >
                       {copiedId === item.id ? (
-                        t("commandPalette.copiedPath")
+                        <Icon name="check" size={13} />
                       ) : (
                         <Icon name="clipboard" size={13} />
                       )}

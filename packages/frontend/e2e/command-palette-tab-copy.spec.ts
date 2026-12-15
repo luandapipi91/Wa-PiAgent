@@ -97,9 +97,11 @@ test.describe.serial("⌘K tab 筛选与复制路径", () => {
 		await expect(overlay.getByTestId("palette-group-sessions")).toHaveCount(0);
 
 		// 复制 → 剪贴板读回绝对路径；面板不关（clipboard 写入是异步的，轮询读回）
+		// 按钮是纯 icon：未复制为剪贴板图标，复制后变对钩、无文字
 		const copyBtn = overlay.getByTestId("palette-copy-path");
+		await expect(copyBtn.locator('[data-icon="clipboard"]')).toHaveCount(1);
 		await copyBtn.click();
-		await expect(copyBtn).toHaveText(/已复制/);
+		await expect(copyBtn.locator('[data-icon="check"]')).toHaveCount(1);
 		await expect
 			.poll(() => page.evaluate(() => navigator.clipboard.readText()))
 			.toBe(join(PROJECT_CWD, FILE_NAME));

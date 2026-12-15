@@ -626,18 +626,24 @@ test("文件行复制按钮：复制绝对路径并短暂显示「已复制」",
 
 	const copyBtn = screen.getByTestId("palette-copy-path");
 	expect(copyBtn.getAttribute("aria-label")).toBe("复制路径");
+	// 纯 icon：未复制是剪贴板图标
+	expect(copyBtn.querySelector('[data-icon="clipboard"]')).toBeTruthy();
 
 	await act(async () => {
 		fireEvent.click(copyBtn);
 	});
 
 	expect(copiedTexts).toEqual(["/p/a.ts"]);
+	// 复制后图标换对钩
 	await waitFor(() =>
-		expect(screen.getByTestId("palette-copy-path").textContent).toContain("已复制"),
+		expect(screen.getByTestId("palette-copy-path").querySelector('[data-icon="check"]')).toBeTruthy(),
 	);
-	// 1.5s 后复原为纯图标
+	// 1.5s 后复原为剪贴板图标
 	await waitFor(
-		() => expect(screen.getByTestId("palette-copy-path").textContent).toBe(""),
+		() =>
+			expect(
+				screen.getByTestId("palette-copy-path").querySelector('[data-icon="clipboard"]'),
+			).toBeTruthy(),
 		{ timeout: 2500 },
 	);
 });
@@ -676,9 +682,13 @@ test("多条文件结果只有被点的那行显示「已复制」", async () =>
 	});
 
 	await waitFor(() =>
-		expect(screen.getAllByTestId("palette-copy-path")[1].textContent).toContain("已复制"),
+		expect(
+			screen.getAllByTestId("palette-copy-path")[1].querySelector('[data-icon="check"]'),
+		).toBeTruthy(),
 	);
-	expect(screen.getAllByTestId("palette-copy-path")[0].textContent).toBe("");
+	expect(
+		screen.getAllByTestId("palette-copy-path")[0].querySelector('[data-icon="clipboard"]'),
+	).toBeTruthy();
 });
 
 // ---- 审查补强：键盘路径、可见项回车、失败路径、目录条目 ----
@@ -746,7 +756,9 @@ test("复制失败时不显示「已复制」且外观不变", async () => {
 		console.warn = warn;
 	}
 
-	expect(screen.getByTestId("palette-copy-path").textContent).toBe("");
+	// 失败时外观不变：仍是剪贴板图标，不出现对钩
+	expect(screen.getByTestId("palette-copy-path").querySelector('[data-icon="clipboard"]')).toBeTruthy();
+	expect(screen.getByTestId("palette-copy-path").querySelector('[data-icon="check"]')).toBeNull();
 	expect(copiedTexts).toEqual([]);
 });
 
