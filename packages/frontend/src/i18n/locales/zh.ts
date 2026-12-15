@@ -821,7 +821,7 @@ const zh = {
 	},
 	newSession: {
 		title: "开始新会话",
-		ownershipTag: "将归属项目：{{project}}",
+		projectLabel: "当前项目",
 		subtitle: "选好项目目录和角色，直接打字发送",
 		noProjectOption: "（无项目，请先新建）",
 		placeholder: "给{{agent}}发消息...",

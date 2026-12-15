@@ -847,7 +847,7 @@ const en = {
 	},
 	newSession: {
 		title: "Start a new session",
-		ownershipTag: "Will belong to project: {{project}}",
+		projectLabel: "Project",
 		subtitle: "Pick a project directory and a role, then type to send",
 		noProjectOption: "(no project, create one first)",
 		placeholder: "Message {{agent}}...",

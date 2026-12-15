@@ -533,7 +533,17 @@ export function NewSessionPane({
 				</h2>
 				<p className="text-sm text-secondary mb-7">{t("newSession.subtitle")}</p>
 				<div className="w-full max-w-2xl mb-4 flex gap-2 items-center">
+					{/* 内联固定文案（小号加粗、与 select 文字同色 text-primary）：
+					 label htmlFor 关联 select，无障碍可达；shrink-0 防挤压换行 */}
+					<label
+						htmlFor="new-session-project-select"
+						className="shrink-0 text-[calc(12px*var(--font-scale))] font-bold text-primary"
+						data-testid="project-select-label"
+					>
+						{t("newSession.projectLabel")}
+					</label>
 					<select
+						id="new-session-project-select"
 						value={projectId ?? ""}
 						onChange={(e) => {
 							setProjectTouched(true);
@@ -566,18 +576,6 @@ export function NewSessionPane({
 							useUiPrefsStore.getState().setLastAgent(name);
 						}}
 					/>
-				</div>
-				{/* 归属显式化（任务组二 B1）：发送前归属项目常驻可见，实时跟随下拉——
-				 默认值静默跟随全局是「会话 2 归错项目」的头号根因，归属错了要看得见 */}
-				<div
-					className="w-full max-w-2xl mb-4 text-[calc(12px*var(--font-scale))] text-tertiary"
-					data-testid="new-session-project-tag"
-				>
-					{t("newSession.ownershipTag", {
-						project:
-							projects.find((p) => p.id === projectId)?.name ??
-							t("newSession.noProjectOption"),
-					})}
 				</div>
 				<ComposerInput
 					text={text}

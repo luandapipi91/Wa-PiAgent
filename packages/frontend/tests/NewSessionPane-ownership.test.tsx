@@ -1,8 +1,10 @@
-// NewSessionPane-ownership.test.tsx — 新建会话归属显式化（2026-10-08 事故修复 · 任务组二 B1）
+// NewSessionPane-ownership.test.tsx — 新建会话项目选择行（任务组二 B1 后续布局调整）
 //
-// 缺陷背景：项目下拉默认静默跟随全局 currentProjectId（= 上一个查看会话的项目），
-// 用户不碰下拉直接发送 → 新会话生而归属错误项目（会话 2 带会话 1 目录的头号根因）。
-// 目标行为：发送前「将归属项目」常驻可见，且实时跟随下拉选择——归属错了用户看得见。
+// 背景：项目下拉默认静默跟随全局 currentProjectId（= 上一个查看会话的项目），
+// 归属信息需要常驻可见。原方案是下拉行下方单独一行「将归属项目：xx」标识。
+// 现行行为：项目行内联固定「当前项目」label（与 project-select 同一 flex 行，
+// 用 htmlFor 关联 select），旧的独立「new-session-project-tag」行已删除；
+// 切换下拉后 select 选中项实时跟随。
 import "./mock-composer-db";
 import { describe, it, expect, mock, beforeEach, afterEach } from "bun:test";
 import {
@@ -147,18 +149,21 @@ describe("新建会话归属显式化（B1）", () => {
 		globalThis.fetch = originalFetch;
 	});
 
-	it("发送前常驻显示「将归属项目」标识，且跟随项目选择", async () => {
+	it("项目行内联「当前项目」label，无独立归属标识行，且跟随项目选择", async () => {
 		render(<NewSessionPane />);
 		await act(async () => {});
-		// 红灯：现状无归属标识（归属信息只藏在下拉框里，静默跟随全局）
-		const tag = screen.getByTestId("new-session-project-tag");
-		expect(tag.textContent).toContain("将归属项目");
-		expect(tag.textContent).toContain("项目A");
+		// 「当前项目」label 与 project-select 同一父容器（同一 flex 行）
+		const select = screen.getByTestId("project-select");
+		const label = screen.getByTestId("project-select-label");
+		expect(label.textContent).toContain("当前项目");
+		expect(select.parentElement?.contains(label)).toBe(true);
 
-		// 切项目 → 标识实时跟随
-		fireEvent.change(screen.getByTestId("project-select"), {
-			target: { value: "p2" },
-		});
-		expect(tag.textContent).toContain("项目B");
+		// 旧的独立「将归属项目」行已删除
+		expect(screen.queryByTestId("new-session-project-tag")).toBeNull();
+
+		// 切项目 → select 选中项实时跟随
+		fireEvent.change(select, { target: { value: "p2" } });
+		const selected = (select as HTMLSelectElement).selectedOptions?.[0];
+		expect(selected?.textContent).toContain("项目B");
 	});
 });
