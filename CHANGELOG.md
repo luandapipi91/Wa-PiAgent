@@ -1,5 +1,8 @@
 ## 2026-12-15
+- fix(frontend): ⌘K 面板审查补漏——复制按钮补 `onKeyDown` 阻断冒泡（否则 document 级回车会 preventDefault 原生 click 转而执行高亮项，键盘用户在复制按钮上按 Enter 会打开另一个文件）；aria-label 跟随复制状态（屏幕阅读器可听结果）；tab 栏补全 tabs 语义（`aria-controls` 指向 tabpanel、←→ 切换）、行容器加 `role="presentation"`；新增 5 条测试（键盘回车不打开文件含对照组、切 tab 后回车执行高亮项、复制失败不变外观、目录条目复制、←→ 切换）
 - feat(frontend): ⌘K 面板分类型 tab 筛选与文件路径复制——搜索框下新增「全部/会话/文件/命令/技能」五个 tab（仅渲染层过滤 groups，`flat` 跟随可见组，键盘导航/回车/高亮兜底/空态零改动；面板重开回「全部」；`mode="files"` 不显示 tab 栏）；文件结果行加复制按钮，点击复制绝对路径、1.5s 显示「已复制」、不触发行打开（行结构改为 div 容器 + 条目 button + 复制 button 兄弟节点，避开按钮嵌套）；tab 与组标题同名，组标题补 `palette-group-*` testid、既有断言与 E2E 改 testid 定位；单测/组件/E2E 全过。另：确认全量 2 fail（new-session-reachability / new-session-pane-root-clamp）为既有遗留（api-client mock 缺 MCP_RPC_TIMEOUT_MS 导出），未在本次修复
+- style(frontend): 新建会话页项目行布局调整——删除下拉行下方独立的「将归属项目：xx」行，改为在同一 flex 行内、项目 select 左侧内联固定 label「当前项目」（`<label htmlFor>` 关联 select，shrink-0 防挤压）；i18n 键 `newSession.ownershipTag` 替换为 `newSession.projectLabel`（zh/en）；组件测试 NewSessionPane-ownership 改写为新 DOM 契约（先红后绿，30 pass）、新增 E2E new-session-project-label（真实浏览器断言同父容器 + 垂直区间重叠 + 旧 tag 为 0，1 pass）、tsc 0 错
+- style(frontend): 新建会话页「当前项目」label 加粗加黑——`text-tertiary` 改 `font-bold text-primary`（与 select 文字同色）；E2E new-session-project-label 补计算样式断言（字重 ≥700、颜色与 select 一致）
 
 ## 2026-12-14
 - chore(release): 0.13.6 发版（只改尾号）——收入桌宠透明窗口 pointercancel 兜底释放 grab（4f5d1ea4）与连接器弹窗同时加载并分组展示项目/全局连接器（f128e15e）；发布说明按实际改动写（修复 2）；产物：win exe 199184696、mac x64 dmg 224080095 / zip 224965678、arm64 dmg 215568355 / zip 216189156

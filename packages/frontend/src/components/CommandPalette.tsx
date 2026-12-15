@@ -27,6 +27,11 @@ type PaletteGroup = "sessions" | "files" | "commands" | "skills";
 /** 面板筛选 tab：all 不筛选，其余对应一个分组 */
 type PaletteTab = "all" | PaletteGroup;
 
+/** tab 顺序：与列表分组顺序一致（会话→文件→命令→技能） */
+const PALETTE_TABS: readonly PaletteTab[] = ["all", "sessions", "files", "commands", "skills"];
+/** tab 栏控制的列表容器 id（aria-controls 目标） */
+const PALETTE_TABPANEL_ID = "palette-tabpanel";
+
 /** 调色板中的一项 */
 interface PaletteItem {
   id: string;
@@ -287,7 +292,7 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
     return out;
   }, [sessionItems, fileItems, allMode, fileRoot, trimmedQuery, contentReady, filteredCommands, filteredSkills]);
 
-  // tab 只做渲染层过滤：flat 基于可见组，键盘导航/回车/高亮兑底全部自动跟随
+  // tab 只做渲染层过滤：flat 基于可见组，键盘导航/回车/高亮兜底全部自动跟随
   const visibleGroups = useMemo(
     () => (tab === "all" ? groups : groups.filter(group => group.key === tab)),
     [groups, tab],
@@ -427,7 +432,9 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
     }
   }, [open]);
 
-  // 复制：成功后按钮短暂变「已复制」（1.5s），失败只记日志、不改外观；定时器卸载时清理
+  // 复制：成功后按钮短暂变「已复制」（1.5s），失败只记日志、不改外观；定时器卸载时清理。
+  // 复制按钮自身 onKeyDown 阻断冒泡：否则 document 级回车会 preventDefault 掉原生 click，
+  // 转而执行高亮项（打开文件）。aria-label 跟随状态，让屏幕阅读器听到复制结果。
   useEffect(
     () => () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -555,14 +562,28 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
           <div
             role="tablist"
             className="flex items-center gap-1 px-3 pt-2 pb-1.5 border-b border-hairline overflow-x-auto"
+            onKeyDown={e => {
+              // ←→ 在 tab 间切换（tabs pattern 的最小键盘支持）
+              if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+              e.preventDefault();
+              e.stopPropagation();
+              const idx = PALETTE_TABS.indexOf(tab);
+              const step = e.key === "ArrowRight" ? 1 : -1;
+              const next = PALETTE_TABS[(idx + step + PALETTE_TABS.length) % PALETTE_TABS.length];
+              setTab(next);
+              e.currentTarget
+                .querySelector<HTMLElement>(`[data-testid="palette-tab-${next}"]`)
+                ?.focus();
+            }}
           >
-            {(["all", "sessions", "files", "commands", "skills"] as const).map(key => (
+            {PALETTE_TABS.map(key => (
               <button
                 key={key}
                 type="button"
                 role="tab"
                 data-testid={`palette-tab-${key}`}
                 aria-selected={tab === key ? "true" : "false"}
+                aria-controls={PALETTE_TABPANEL_ID}
                 onClick={() => setTab(key)}
                 className={`shrink-0 px-2 py-1 rounded text-[calc(11px*var(--font-scale))] whitespace-nowrap transition-colors ${
                   tab === key
@@ -576,8 +597,12 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
           </div>
         )}
 
-        {/* 列表 */}
-        <div className="flex-1 overflow-y-auto py-2 min-h-0">
+        {/* 列表（tab 栏的 tabpanel） */}
+        <div
+          id={PALETTE_TABPANEL_ID}
+          role="tabpanel"
+          className="flex-1 overflow-y-auto py-2 min-h-0"
+        >
           {visibleGroups.map(({ key, items }) => (
             <div key={key} className="mb-1">
               <div
@@ -611,7 +636,8 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
                 const isActive = item.id === activeId;
                 return (
                   // 行容器：条目主体 + 复制按钮（按钮不能嵌套，所以放兄弟位置）
-                  <div key={item.id} className="flex items-center">
+                  // role=presentation：容器不参与可访问树，不隔断 listbox→option 关系
+                  <div key={item.id} role="presentation" className="flex items-center">
                   <button
                     type="button"
                     role="option"
@@ -657,8 +683,13 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
                     <button
                       type="button"
                       data-testid="palette-copy-path"
-                      aria-label={t("commandPalette.copyPath")}
+                      aria-label={
+                        copiedId === item.id
+                          ? t("commandPalette.copiedPath")
+                          : t("commandPalette.copyPath")
+                      }
                       title={t("commandPalette.copyPath")}
+                      onKeyDown={e => e.stopPropagation()}
                       onClick={() => copyItemPath(item)}
                       className="shrink-0 mr-2 px-1.5 py-0.5 rounded text-[calc(10px*var(--font-scale))] text-tertiary hover:text-primary hover:bg-surface-hover transition-colors whitespace-nowrap"
                     >

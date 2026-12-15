@@ -43,9 +43,12 @@ mock.module("../src/session-search-client", () => ({
 
 /** 复制到剪贴板的调用记录（复制按钮不得直接碰真实剪贴板） */
 const copiedTexts: string[] = [];
+/** 置 true 模拟剪贴板写入被拒（浏览器拒授权等） */
+let copyShouldFail = false;
 
 mock.module("../src/util/clipboard", () => ({
 	copyToClipboard: async (text: string) => {
+		if (copyShouldFail) throw new Error("clipboard denied");
 		copiedTexts.push(text);
 	},
 }));
@@ -87,6 +90,7 @@ beforeEach(() => {
 	searchCalls.length = 0;
 	contentCalls.length = 0;
 	copiedTexts.length = 0;
+	copyShouldFail = false;
 	useProjectsStore.setState({
 		sessions: [
 			makeSession({ id: "s1", title: "讨论 mcp 接入", lastActivity: 100 }),
@@ -623,7 +627,7 @@ test("文件行复制按钮：复制绝对路径并短暂显示「已复制」",
 	const copyBtn = screen.getByTestId("palette-copy-path");
 	expect(copyBtn.getAttribute("aria-label")).toBe("复制路径");
 
-	act(() => {
+	await act(async () => {
 		fireEvent.click(copyBtn);
 	});
 
@@ -667,7 +671,7 @@ test("多条文件结果只有被点的那行显示「已复制」", async () =>
 	);
 
 	const buttons = await screen.findAllByTestId("palette-copy-path");
-	act(() => {
+	await act(async () => {
 		fireEvent.click(buttons[1]);
 	});
 
@@ -675,4 +679,100 @@ test("多条文件结果只有被点的那行显示「已复制」", async () =>
 		expect(screen.getAllByTestId("palette-copy-path")[1].textContent).toContain("已复制"),
 	);
 	expect(screen.getAllByTestId("palette-copy-path")[0].textContent).toBe("");
+});
+
+// ---- 审查补强：键盘路径、可见项回车、失败路径、目录条目 ----
+
+test("焦点在复制按钮上按 Enter 不打开文件（全局回车被局部拦截）", async () => {
+	const opened: string[] = [];
+	const onOpenFile = (e: Event) => opened.push((e as CustomEvent).detail.path);
+	window.addEventListener("wa-pi:open-file", onOpenFile);
+
+	renderPalette({ fileRoot: "/p" });
+	await searchOneFile();
+
+	// 对照组：切到「文件」tab 后 flat 只剩文件行，全局回车必然执行它
+	// （证明后面的「不打开」断言不是恒真）
+	fireEvent.click(screen.getByTestId("palette-tab-files"));
+	fireEvent.keyDown(document, { key: "Enter" });
+	expect(opened).toEqual(["/p/a.ts"]);
+	opened.length = 0;
+
+	// 焦点在复制按钮上时按 Enter：必须被局部拦截，不得打开文件
+	const copyBtn = screen.getByTestId("palette-copy-path");
+	copyBtn.focus();
+	fireEvent.keyDown(copyBtn, { key: "Enter" });
+
+	expect(opened).toEqual([]);
+	expect(screen.getByPlaceholderText(PLACEHOLDER_ALL)).toBeTruthy();
+	window.removeEventListener("wa-pi:open-file", onOpenFile);
+});
+
+test("切到命令 tab 后回车执行的是当前高亮命令", () => {
+	renderPalette();
+	fireEvent.click(screen.getByTestId("palette-tab-commands"));
+
+	// 命令顺序：连接器、发送给 IM、系统设置、智能体管理
+	fireEvent.keyDown(document, { key: "ArrowDown" });
+	fireEvent.keyDown(document, { key: "ArrowDown" });
+	fireEvent.keyDown(document, { key: "ArrowDown" });
+	expect(
+		screen.getByRole("option", { name: /^智能体管理/ }).getAttribute("aria-selected"),
+	).toBe("true");
+
+	const opened: unknown[] = [];
+	const onOpenGallery = (e: Event) => opened.push(e);
+	window.addEventListener("wa-pi:open-gallery", onOpenGallery);
+	try {
+		fireEvent.keyDown(document, { key: "Enter" });
+	} finally {
+		window.removeEventListener("wa-pi:open-gallery", onOpenGallery);
+	}
+	expect(opened).toHaveLength(1);
+});
+
+test("复制失败时不显示「已复制」且外观不变", async () => {
+	copyShouldFail = true;
+	renderPalette({ fileRoot: "/p" });
+	await searchOneFile();
+
+	const warn = console.warn;
+	console.warn = () => {};
+	try {
+		await act(async () => {
+			fireEvent.click(screen.getByTestId("palette-copy-path"));
+		});
+	} finally {
+		console.warn = warn;
+	}
+
+	expect(screen.getByTestId("palette-copy-path").textContent).toBe("");
+	expect(copiedTexts).toEqual([]);
+});
+
+test("目录条目也能复制路径", async () => {
+	renderPalette({ fileRoot: "/p" });
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), { target: { value: "d" } });
+	await waitFor(() => expect(searchCalls).toHaveLength(1));
+	act(() =>
+		searchCalls[0].handlers.onProgress([{ name: "docs", path: "/p/docs", isDir: true }]),
+	);
+
+	const copyBtn = await screen.findByTestId("palette-copy-path");
+	await act(async () => {
+		fireEvent.click(copyBtn);
+	});
+
+	expect(copiedTexts).toEqual(["/p/docs"]);
+});
+
+test("tab 栏 ←→ 在 tab 间切换", () => {
+	renderPalette({ fileRoot: "/p" });
+	const tablist = screen.getByRole("tablist");
+
+	fireEvent.keyDown(tablist, { key: "ArrowRight" });
+	expect(screen.getByTestId("palette-tab-sessions").getAttribute("aria-selected")).toBe("true");
+
+	fireEvent.keyDown(tablist, { key: "ArrowLeft" });
+	expect(screen.getByTestId("palette-tab-all").getAttribute("aria-selected")).toBe("true");
 });
