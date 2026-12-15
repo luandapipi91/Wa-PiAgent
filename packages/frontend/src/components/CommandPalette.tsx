@@ -7,6 +7,8 @@ import { useSettingsStore } from "../store/settings";
 import { useTranslation } from "../i18n/useTranslation";
 import { searchFilesStream, type SearchMatch } from "../fs-client";
 import { searchSessionContent } from "../session-search-client";
+import { copyToClipboard } from "../util/clipboard";
+import { Icon } from "./ui/Icon";
 import {
   PALETTE_FILE_CAP_ALL,
   filterSessionsByTitle,
@@ -38,6 +40,8 @@ interface PaletteItem {
   entryId?: string;
   /** 禁用态（如运行中禁用的内置命令）：灰显不可点击/回车执行，与 / 菜单同规则 */
   disabled?: boolean;
+  /** 复制按钮的文本（目前只给文件结果）；有值才渲染复制按钮 */
+  copyText?: string;
   run: () => void;
 }
 
@@ -100,6 +104,9 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
   const [activeId, setActiveId] = useState<string | null>(null);
   const [fileMatches, setFileMatches] = useState<SearchMatch[]>([]);
   const [fileSearching, setFileSearching] = useState(false);
+  /** 刚复制的条目 id：同一时刻只有一行显示「已复制」 */
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 会话正文命中：异步到达，按序号守卫丢弃过期结果 */
   const [contentResults, setContentResults] = useState<SessionSearchHit[]>([]);
   /** 正文索引是否就绪（false = 内核仍在回填，组标题显示「整理中…」；null = 尚未查询） */
@@ -240,6 +247,8 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
         group: "files",
         title: match.name,
         hint: match.isDir ? `${dirHint} · ${t("commandPalette.dirHint")}` : dirHint,
+        // 文件与目录都给复制按钮，复制值为绝对路径原值
+        copyText: match.path,
         run: () => {
           onClose();
           window.dispatchEvent(
@@ -418,6 +427,25 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
     }
   }, [open]);
 
+  // 复制：成功后按钮短暂变「已复制」（1.5s），失败只记日志、不改外观；定时器卸载时清理
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  const copyItemPath = useCallback((item: PaletteItem) => {
+    if (!item.copyText) return;
+    copyToClipboard(item.copyText)
+      .then(() => {
+        setCopiedId(item.id);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopiedId(null), 1500);
+      })
+      .catch(e => console.warn("[palette] 复制路径失败", e));
+  }, []);
+
   /** 在扁平列表里按 id 移动高亮；step=±1，循环 */
   const moveActive = useCallback(
     (step: 1 | -1) => {
@@ -582,13 +610,14 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
               {items.map(item => {
                 const isActive = item.id === activeId;
                 return (
+                  // 行容器：条目主体 + 复制按钮（按钮不能嵌套，所以放兄弟位置）
+                  <div key={item.id} className="flex items-center">
                   <button
-                    key={item.id}
                     type="button"
                     role="option"
                     aria-selected={isActive ? "true" : "false"}
                     disabled={item.disabled}
-                    className={`w-full text-left px-4 py-2 flex items-center gap-3 transition-colors ${
+                    className={`flex-1 min-w-0 text-left px-4 py-2 flex items-center gap-3 transition-colors ${
                       // 高亮位由兜底/moveActive 保证不落 disabled 项 → aria-selected=true 必有高亮
                       isActive ? "bg-surface-hover" : "hover:bg-surface-hover/50"
                     } ${item.disabled ? "opacity-40 cursor-not-allowed" : ""}`}
@@ -624,6 +653,23 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
                       )}
                     </span>
                   </button>
+                  {item.copyText && (
+                    <button
+                      type="button"
+                      data-testid="palette-copy-path"
+                      aria-label={t("commandPalette.copyPath")}
+                      title={t("commandPalette.copyPath")}
+                      onClick={() => copyItemPath(item)}
+                      className="shrink-0 mr-2 px-1.5 py-0.5 rounded text-[calc(10px*var(--font-scale))] text-tertiary hover:text-primary hover:bg-surface-hover transition-colors whitespace-nowrap"
+                    >
+                      {copiedId === item.id ? (
+                        t("commandPalette.copiedPath")
+                      ) : (
+                        <Icon name="clipboard" size={13} />
+                      )}
+                    </button>
+                  )}
+                  </div>
                 );
               })}
               {key === "files" && allMode && fileMoreCount > 0 && (

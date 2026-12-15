@@ -41,6 +41,15 @@ mock.module("../src/session-search-client", () => ({
 		}),
 }));
 
+/** 复制到剪贴板的调用记录（复制按钮不得直接碰真实剪贴板） */
+const copiedTexts: string[] = [];
+
+mock.module("../src/util/clipboard", () => ({
+	copyToClipboard: async (text: string) => {
+		copiedTexts.push(text);
+	},
+}));
+
 import { CommandPalette } from "../src/components/CommandPalette";
 import { useProjectsStore } from "../src/store/projects";
 import { useSessionStore } from "../src/store/session";
@@ -77,6 +86,7 @@ function renderPalette(props: Record<string, unknown> = {}) {
 beforeEach(() => {
 	searchCalls.length = 0;
 	contentCalls.length = 0;
+	copiedTexts.length = 0;
 	useProjectsStore.setState({
 		sessions: [
 			makeSession({ id: "s1", title: "讨论 mcp 接入", lastActivity: 100 }),
@@ -592,4 +602,77 @@ test("切到文件 tab 不改变 8 条上限与「还有 N 个」提示", async 
 
 	expect(screen.getAllByRole("option")).toHaveLength(8);
 	expect(screen.getByText(/还有 2 个/)).toBeTruthy();
+});
+
+// ---- 文件结果复制路径 ----
+
+/** 输入 "a" 并让文件搜索返回一个命中，返回该文件行之后的 DOM */
+async function searchOneFile() {
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), { target: { value: "a" } });
+	await waitFor(() => expect(searchCalls).toHaveLength(1));
+	act(() =>
+		searchCalls[0].handlers.onProgress([{ name: "a.ts", path: "/p/a.ts", isDir: false }]),
+	);
+	await screen.findByTestId("palette-copy-path");
+}
+
+test("文件行复制按钮：复制绝对路径并短暂显示「已复制」", async () => {
+	renderPalette({ fileRoot: "/p" });
+	await searchOneFile();
+
+	const copyBtn = screen.getByTestId("palette-copy-path");
+	expect(copyBtn.getAttribute("aria-label")).toBe("复制路径");
+
+	act(() => {
+		fireEvent.click(copyBtn);
+	});
+
+	expect(copiedTexts).toEqual(["/p/a.ts"]);
+	await waitFor(() =>
+		expect(screen.getByTestId("palette-copy-path").textContent).toContain("已复制"),
+	);
+	// 1.5s 后复原为纯图标
+	await waitFor(
+		() => expect(screen.getByTestId("palette-copy-path").textContent).toBe(""),
+		{ timeout: 2500 },
+	);
+});
+
+test("点复制按钮不打开文件、不关闭面板", async () => {
+	const opened: string[] = [];
+	const onOpenFile = (e: Event) => opened.push((e as CustomEvent).detail.path);
+	window.addEventListener("wa-pi:open-file", onOpenFile);
+
+	renderPalette({ fileRoot: "/p" });
+	await searchOneFile();
+
+	act(() => {
+		fireEvent.click(screen.getByTestId("palette-copy-path"));
+	});
+
+	expect(opened).toEqual([]);
+	expect(screen.getByPlaceholderText(PLACEHOLDER_ALL)).toBeTruthy();
+	window.removeEventListener("wa-pi:open-file", onOpenFile);
+});
+
+test("多条文件结果只有被点的那行显示「已复制」", async () => {
+	renderPalette({ fileRoot: "/p" });
+	fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER_ALL), { target: { value: "a" } });
+	await waitFor(() => expect(searchCalls).toHaveLength(1));
+	act(() =>
+		searchCalls[0].handlers.onProgress([
+			{ name: "a1.ts", path: "/p/a1.ts", isDir: false },
+			{ name: "a2.ts", path: "/p/a2.ts", isDir: false },
+		]),
+	);
+
+	const buttons = await screen.findAllByTestId("palette-copy-path");
+	act(() => {
+		fireEvent.click(buttons[1]);
+	});
+
+	await waitFor(() =>
+		expect(screen.getAllByTestId("palette-copy-path")[1].textContent).toContain("已复制"),
+	);
+	expect(screen.getAllByTestId("palette-copy-path")[0].textContent).toBe("");
 });

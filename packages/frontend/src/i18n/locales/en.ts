@@ -926,6 +926,8 @@ const en = {
 	commandPalette: {
 		tabAll: "All",
 		groupCommands: "Commands",
+		copyPath: "Copy path",
+		copiedPath: "Copied",
 		groupSkills: "Skills",
 		groupSessions: "Sessions",
 		groupFiles: "Files",

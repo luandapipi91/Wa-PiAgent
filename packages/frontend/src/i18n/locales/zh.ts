@@ -897,6 +897,8 @@ const zh = {
 	commandPalette: {
 		tabAll: "全部",
 		groupCommands: "命令",
+		copyPath: "复制路径",
+		copiedPath: "已复制",
 		groupSkills: "技能",
 		groupSessions: "会话",
 		groupFiles: "文件",
