@@ -14,6 +14,8 @@ mock.module("../../api-client", () => ({
 	// GitToolbar 经 SessionView 链路被本测试渲染，其运行时导入 ApiError（instanceof 判错），
 	// mock 必须提供同名导出，否则 ESM 取绑定时 SyntaxError
 	ApiError: class ApiError extends Error {},
+	// store/mcp.ts 在同一渲染链上运行时导入该常量（api-client 的全部导出都必须提供）
+	MCP_RPC_TIMEOUT_MS: 80_000,
 	api: {
 		get: async () => ({}),
 		post: async () => ({}),
