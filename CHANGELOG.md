@@ -1,4 +1,5 @@
 ## 2026-12-15
+- chore(release): 0.13.7 发版（只改尾号）——收入 ⌘K 面板分类型 tab 筛选 + 文件路径一键复制 + 复制按钮回车修复 + tab 栏高度塌陷修复 + 选中态样式整理 + 新建会话项目行内联「当前项目」label，共 9 个提交；发布说明按实际改动写（新增 2 / 改进 2 / 修复 3）
 - feat(frontend): 新建会话的项目选择行改为内联「当前项目」label（小号加粗、与 select 同一 flex 行，`htmlFor` 关联 select 保无障碍；`shrink-0` 防挤压），删除下拉下方单独的「将归属项目：xx」标识行——归属信息仍常驻可见但不再多占一行；i18n 新增 `projectLabel`（中「当前项目」/ 英「Project」）、移除 `ownershipTag`；组件测试改写为断言 label 与 select 同父容器 + 旧 testid 已消失，新增 E2E 取证真实 flex 同行（boundingBox 垂直区间重叠）
 - style(frontend): ⌘K 面板选中态与复制按钮去装饰——tab 选中去掉背景块（仅留主色 + 加粗，实测 backgroundColor 透明）；行选中/hover 底色从条目 button 移到行容器（覆盖整行 558px，含右侧复制按钮区，不再有切断的色块）；复制按钮改为纯 icon 无底色（剪贴板→对钩，1.5s 复原），`shrink-0` 保留点击热区
 - fix(frontend): ⌘K tab 栏高度会被压扁（选中块被裁成两侧竖线、右侧出竖向滚动条）——根因：面板是 `flex flex-col` 且限高 60vh，tab 栏是普通 flex 项（`flex-shrink: 1`），列表内容长时被挤压；又因 `overflow-x-auto` 让 overflow-y 隐式变 auto，纵向溢出即出竖向滚动条并裁掉 tab 高度与焦点框。实测对比（真实数据，面板已顶到 60vh）：修复前 tab 栏 17.9px / scrollH 28 > clientH 17，修复后 39.5px / 39 = 39。修法：tab 栏加 `shrink-0`、去掉 `overflow-x-auto`（面板宽度固定 560，内容不会横向溢出）；E2E 补几何断言（`scrollHeight<=clientHeight`、切 tab 前后 `clientHeight` 不变）
