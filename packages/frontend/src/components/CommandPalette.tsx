@@ -557,11 +557,14 @@ export function CommandPalette({ open, mode = "all", fileRoot, fileScopeName, on
           </kbd>
         </div>
 
-        {/* 分类型筛选 tab：仅全量模式；files 模式本来就是只搜文件 */}
+        {/* 分类型筛选 tab：仅全量模式；files 模式本来就是只搜文件
+            shrink-0：面板是 flex-col 且限高 60vh，内容多时这一行不得被压缩（否则高矮会变、纵向溢出出滚动条）；
+            不开 overflow：面板宽度固定 560，避开 overflow 对纵向的隐式 auto（竖向滚动条 + 焦点框被裁成两侧竖线） */}
         {allMode && (
           <div
             role="tablist"
-            className="flex items-center gap-1 px-3 pt-2 pb-1.5 border-b border-hairline overflow-x-auto"
+            data-testid="palette-tablist"
+            className="flex shrink-0 items-center gap-1 px-3 pt-2 pb-1.5 border-b border-hairline"
             onKeyDown={e => {
               // ←→ 在 tab 间切换（tabs pattern 的最小键盘支持）
               if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;

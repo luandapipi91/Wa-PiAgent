@@ -65,10 +65,26 @@ test.describe.serial("⌘K tab 筛选与复制路径", () => {
 		await expect(overlay.getByTestId("palette-group-commands")).toBeVisible();
 		await expect(overlay.getByTestId("palette-group-skills")).toBeVisible();
 
+		// tab 栏几何：不得纵向溢出（否则出现竖向滚动条、高度会变）
+		const tablist = overlay.getByTestId("palette-tablist");
+		const metrics = () =>
+			tablist.evaluate(el => ({
+				clientHeight: el.clientHeight,
+				scrollHeight: el.scrollHeight,
+				clientWidth: el.clientWidth,
+				scrollWidth: el.scrollWidth,
+			}));
+		const tabMetrics = await metrics();
+		expect(tabMetrics.clientHeight).toBeGreaterThan(0);
+		expect(tabMetrics.scrollHeight).toBeLessThanOrEqual(tabMetrics.clientHeight);
+		expect(tabMetrics.scrollWidth).toBeLessThanOrEqual(tabMetrics.clientWidth + 1);
+
 		// 切「文件」tab：其它组全部消失（此时无查询，文件组不出现）
 		await overlay.getByTestId("palette-tab-files").click();
 		await expect(overlay.getByTestId("palette-group-commands")).toHaveCount(0);
 		await expect(overlay.getByTestId("palette-group-skills")).toHaveCount(0);
+		// 切 tab 不得改变 tab 栏高度
+		expect((await metrics()).clientHeight).toBe(tabMetrics.clientHeight);
 
 		// 回「全部」并输入文件名 → 文件组出现
 		await overlay.getByTestId("palette-tab-all").click();
