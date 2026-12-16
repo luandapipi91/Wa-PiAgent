@@ -426,7 +426,7 @@ test("[第三层] session:messages 会话 busy 时返回 isActive:true", async (
   }
 });
 
-test("[第三层] session:messages 的 isActive 传递 _promptLocks 信号（prompt 排队中 true / 空闲 false）", async () => {
+test("[第三层] session:messages 的 isActive 传递 _promptLocks 信号（会话登记等待中 true / 空闲 false）", async () => {
   const calls: { sid: string; pq: boolean }[] = [];
   let releaseStart: () => void = () => {};
   const startGate = new Promise<void>((r) => {
@@ -438,6 +438,11 @@ test("[第三层] session:messages 的 isActive 传递 _promptLocks 信号（pro
     ensureStarted: async (_p: string, _a: string, _s: string) => {
       await startGate;
       return { messages: [] };
+    },
+    // 2026-12-16 起 agent:prompt 只等会话登记即发消息：锁覆盖的就是这段登记等待
+    ensureRegistered: async () => {
+      await startGate;
+      return {};
     },
     getCommands: async () => [],
     prompt: async () => {},
@@ -468,7 +473,9 @@ test("[第三层] session:messages 的 isActive 传递 _promptLocks 信号（pro
   (server as any).broadcast = () => {};
 
   try {
-    // 1. 发起 agent:prompt：ensureStarted 挂起 → currentLock 未完成 → _promptLocks 持有该 sessionId
+    // 1. 发起 agent:prompt：会话登记挂起 → currentLock 未完成 → _promptLocks 持有该 sessionId
+    //   （冷启动更长的"准备/发送中"由真实 AgentManager.isSessionActive 按 promptPreparing/busy 判定，
+    //    见 tests/prompt-cold-start-order.test.ts）
     const promptPromise = server.callApi({
       type: "agent:prompt",
       sessionId: "s1",
@@ -477,9 +484,9 @@ test("[第三层] session:messages 的 isActive 传递 _promptLocks 信号（pro
       model: "m",
       text: "你好",
     } as any);
-    await new Promise((r) => setTimeout(r, 20)); // 让 currentLock 进入 ensureStarted、_promptLocks 已 set
+    await new Promise((r) => setTimeout(r, 20)); // 让 currentLock 进入 ensureRegistered、_promptLocks 已 set
 
-    // 2. 冷启动中 + prompt 排队 → GET /messages 应传 promptQueued=true，isActive=true
+    // 2. 登记等待中 + prompt 在途 → GET /messages 应传 promptQueued=true，isActive=true
     const res1 = await server.callApi({
       type: "session:messages",
       sessionId: "s1",
@@ -488,7 +495,7 @@ test("[第三层] session:messages 的 isActive 传递 _promptLocks 信号（pro
     expect(body1.isActive).toBe(true);
     expect(calls[calls.length - 1]).toEqual({ sid: "s1", pq: true });
 
-    // 3. 释放冷启动 → agent:prompt 完成 → _promptLocks 删除
+    // 3. 释放登记等待 → agent:prompt 发出 → _promptLocks 删除
     releaseStart();
     await promptPromise;
 

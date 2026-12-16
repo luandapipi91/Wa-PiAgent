@@ -1921,6 +1921,29 @@ export class WSServer {
 				// 入队，与 steer:promote 配合导致消息重复发送（session s-e34af47e 日志确证）。
 				const prevLock =
 					this._promptLocks.get(event.sessionId) ?? Promise.resolve();
+				// 启动失败 / prompt 失败只报一次：冷启动期两条路径可能先后失败（门禁前移后 prompt 不再等启动）
+				let failureReported = false;
+				const reportFailure = (err: unknown) => {
+					if (failureReported) return;
+					// 内核自己收尾（用户强行停止 / 创建期会话已清理）导致的失败不是启动失败：
+					// 合成终态已告知用户，再弹「启动失败」自相矛盾
+					if (
+						isBenignStartFailure(
+							err,
+							this.opts.agentManager.isUserForceStopped(event.sessionId),
+						)
+					)
+						return;
+					failureReported = true;
+					this.broadcast({
+						type: "error",
+						message: "agent 启动失败",
+						code: "session.agentStartFailed",
+						detail: (err as Error).message,
+						agentName: event.agentName,
+						sessionId: event.sessionId,
+					});
+				};
 				const myVersion = this._abortVersions.get(event.sessionId) ?? 0;
 				let promptReady = false; // 锁内置位：ensureStarted 成功且版本匹配，允许锁外发 prompt
 				const currentLock = prevLock
@@ -2041,55 +2064,55 @@ export class WSServer {
 						if (wasDeleted) await this.opts.projectStore.restoreSession(session.id);
 						const revived = await this.opts.projectStore.touchSession(session.id);
 						if (wasDeleted || revived) await this.broadcastProjectsList();
+						// ★ 启动只触发不等待，消息按到达顺序写入 pi（2026-12-16 冷启动倒序根治）：此前
+						//   await ensureStarted（冷启动 5-10s）后才 prompt()，期间经引导/立即入口到达的消息
+						//   会先写进 pi 造成反超。现在只等会话登记（毫秒级）即发，完整启动由 pi 侧命令队列
+						//   承接；「启动期间停止/清空则不发」由 prompt() 准备期代际检查承担。
+						const started = this.opts.agentManager.ensureStarted(
+							event.projectId,
+							event.agentName,
+							session.id,
+						);
+						started.catch(reportFailure);
 						try {
-							await this.opts.agentManager.ensureStarted(
-								event.projectId,
-								event.agentName,
-								session.id,
-							);
-							// ensureStarted 可能耗时 5-10s，期间可能收到 abort/clear，再次检查版本
-							const curVersion = this._abortVersions.get(event.sessionId) ?? 0;
-							if (curVersion !== myVersion) {
-								return;
-							}
-							promptReady = true;
-							if (deferEcho) {
-								// 命中已注册扩展命令 → pi 直接消费、无用户消息，不回显；
-								// 未注册 / prompt / skill 来源 → 会展开为用户消息发给 LLM，照常回显。
-								// 查询失败时兜底回显（宁可多显示一条，不丢用户消息）。
-								try {
+							await this.opts.agentManager.ensureRegistered(session.id);
+						} catch {
+							return; // 登记前就失败：原因由 started 的 reject 报出
+						}
+						// 等登记期间可能收到 abort/clear，再次检查版本
+						const curVersion = this._abortVersions.get(event.sessionId) ?? 0;
+						if (curVersion !== myVersion) {
+							return;
+						}
+						// 新消息 = 新意图：清掉上一条在启动期被停止时登记的「启动即中止」，否则会误停本轮
+						this._pendingAbortOnStart.delete(event.sessionId);
+						promptReady = true;
+						if (deferEcho) {
+							// 命中已注册扩展命令 → pi 直接消费、无用户消息，不回显；
+							// 未注册 / prompt / skill 来源 → 会展开为用户消息发给 LLM，照常回显。
+							// 查询失败时兜底回显（宁可多显示一条，不丢用户消息）。
+							void started
+								.then(async () => {
 									const cmdName = event.text.slice(1).split(/\s/, 1)[0];
 									const commands = await this.opts.agentManager.getCommands(session.id);
 									const hit = commands.find((c) => c.name === cmdName);
 									if (hit?.source !== "extension") {
 										reply({
 											type: "session:echo_user",
-											sessionId: session.id,
-											text: event.text,
-											agentName: event.agentName,
+												sessionId: session.id,
+												text: event.text,
+												agentName: event.agentName,
 										});
 									}
-								} catch {
+								})
+								.catch(() => {
 									reply({
 										type: "session:echo_user",
 										sessionId: session.id,
 										text: event.text,
 										agentName: event.agentName,
 									});
-								}
-							}
-						} catch (err) {
-							// 内核自己收尾（用户强行停止 / 创建期会话已清理）导致的失败不是启动失败：
-							// 合成终态已告知用户，再弹「启动失败」自相矛盾
-							if (isBenignStartFailure(err, this.opts.agentManager.isUserForceStopped(session.id))) return;
-							this.broadcast({
-								type: "error",
-								message: "agent 启动失败",
-								code: "session.agentStartFailed",
-								detail: (err as Error).message,
-								agentName: event.agentName,
-								sessionId: session.id,
-							});
+								});
 						}
 					})
 					.finally(() => {
@@ -2151,16 +2174,8 @@ export class WSServer {
 							delegations: dv.delegations,
 						})
 						.catch((err) => {
-							// 同上：强杀后在途 prompt 以「进程已退出」reject，不是启动失败
-							if (isBenignStartFailure(err, this.opts.agentManager.isUserForceStopped(event.sessionId))) return;
-							this.broadcast({
-								type: "error",
-								message: "agent 启动失败",
-								code: "session.agentStartFailed",
-								detail: (err as Error).message,
-								agentName: event.agentName,
-								sessionId: event.sessionId,
-							});
+							// 与启动失败共用一次报错：强杀后在途 prompt 以「进程已退出」reject 也不是启动失败
+							reportFailure(err);
 						});
 				}
 				break;

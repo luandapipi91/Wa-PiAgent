@@ -70,6 +70,7 @@ import {
 	enqueue as enqueuePending,
 	listAll as listPending,
 	ack as ackPending,
+	remove as removePending,
 	markFailed as markPendingFailed,
 	clearSession as clearPending,
 } from "./pending-messages";
@@ -288,6 +289,14 @@ interface SessionHandle {
 	meta: { projectId: string; agentName: AgentName };
 	/** agent 是否忙碌（prompt 发送后置 true，agent_settled 置 false） */
 	busy: boolean;
+	/** prompt() 准备中计数（已进入、尚未决定排队/直发）：期间 setModel 等 RPC 在 pi 冷启动时可达数秒，
+	 *  引导/立即入口视为忙走 pi steer 排队（由 pi 在本轮开头注入），不得空闲直发反超。
+	 *  不能复用 busy：prompt() 自身判忙会把自己挡进队列。 */
+	promptPreparing: number;
+	/** 发送代际：abort()/clearQueue() 递增；空闲时进入准备的 prompt 若在准备期间代际变化 → 放弃发送 */
+	sendGeneration: number;
+	/** 投递中的账本条目 id（_sendPromptNow / client.steer 在途）：启动补发只接管无主条目，不重投 */
+	inflightPending: Set<string>;
 	/** agent_start 的时间戳（ms），用于前端恢复思考计时 */
 	thinkingSince: number | null;
 	/** 本轮 user 消息落盘时刻（kernel 收到 user message_end 的 Date.now()，≈ jsonl 行级落盘）
@@ -458,6 +467,11 @@ export class AgentManager {
 	private sessions = new Map<string, SessionHandle>();
 	// 并发创建锁：同 sessionId 同时只创建一次，防止快速连发导致重复初始化同一 jsonl
 	private starting = new Map<string, Promise<SessionHandle>>();
+	// 等待 handle 登记的调用方（ensureRegistered）：_createSession 登记时 resolve，启动失败时 reject
+	private registerWaiters = new Map<
+		string,
+		Array<{ resolve: (h: SessionHandle) => void; reject: (e: Error) => void }>
+	>();
 	// 标记在创建过程中被 dispose 的 sessionId，防止已清理的会话在创建完成后重新泄漏回 Map
 	private disposed = new Set<string>();
 /** 用户显式强行停止过的会话（forceStop reason=user）：ws-server 据此静默随后的
@@ -731,6 +745,34 @@ export class AgentManager {
 			return await promise;
 		} finally {
 			this.starting.delete(sessionId);
+			// 登记前就失败（如进程拉不起来）：让等登记的调用方退出，真实原因由 ensureStarted 的 reject 带出
+			this._settleRegisterWaiters(sessionId, new Error("会话启动失败"));
+		}
+	}
+
+	/** 等待会话 handle 登记（毫秒级，早于进程就绪）：agent:prompt 路由用它替代「等完整启动」，
+	 *  让消息按到达顺序写入 pi（pi 侧命令队列按序处理）；完整启动由 pi 自己承接。
+	 *  调用方须已触发 ensureStarted；已登记且不在重建中则立即返回。 */
+	async ensureRegistered(sessionId: string): Promise<SessionHandle> {
+		// 已登记即返回——即便创建流程尚未完全结束（pi 仍在初始化）：消息可先写入 pi 的命令队列。
+		// 重建路径会先 _teardownSession 删掉旧 handle 再登记新的，这里不会误返旧 handle。
+		const existing = this.sessions.get(sessionId);
+		if (existing) return existing;
+		if (!this.starting.has(sessionId)) throw new Error(`会话未在启动中: ${sessionId}`);
+		return await new Promise<SessionHandle>((resolve, reject) => {
+			const list = this.registerWaiters.get(sessionId) ?? [];
+			list.push({ resolve, reject });
+			this.registerWaiters.set(sessionId, list);
+		});
+	}
+
+	private _settleRegisterWaiters(sessionId: string, err: Error | null, handle?: SessionHandle): void {
+		const list = this.registerWaiters.get(sessionId);
+		if (!list) return;
+		this.registerWaiters.delete(sessionId);
+		for (const w of list) {
+			if (err) w.reject(err);
+			else w.resolve(handle!);
 		}
 	}
 
@@ -1858,6 +1900,9 @@ export class AgentManager {
 			cwd,
 			meta: { projectId, agentName },
 			busy: false,
+			promptPreparing: 0,
+			sendGeneration: 0,
+			inflightPending: new Set(),
 			thinkingSince: null,
 			turnUserAt: null,
 			turnEndedAt: null,
@@ -1937,6 +1982,8 @@ export class AgentManager {
 
 		// 提前注册 handle 到 map，让 abort / queue 操作在 start 期间即可用
 		this.sessions.set(sessionId, handle);
+		// 等登记的 agent:prompt 此刻可以发消息了（不必等进程就绪）
+		this._settleRegisterWaiters(sessionId, null, handle);
 
 		try {
 			await client.start();
@@ -1992,7 +2039,14 @@ export class AgentManager {
 		// 灌入内存排队队列（带 pendingId），立即投第一条（此刻必不 busy），后续条目由
 		// agent_settled drain 按序投递；投递成功由 _sendPromptNow 内 ack 删除 WAL 条目。
 		try {
-			const pendings = await listPending(sessionId);
+			// 只接管无主条目：已在本进程 steerList/followUpList 里、或正在经其他路径投递中的条目各有其主，
+			// 重投会造成倒序/重复（2026-12-16 现场日志里的「pending 重投失败」即此）
+			const pendings = (await listPending(sessionId)).filter(
+				(p) =>
+					!handle.inflightPending.has(p.id) &&
+					!handle.steerList.some((e) => e.pendingId === p.id) &&
+					!handle.followUpList.some((e) => e.pendingId === p.id),
+			);
 			if (pendings.length > 0) {
 				handle.followUpList.push(
 					...pendings.map((p) => ({
@@ -2313,8 +2367,35 @@ export class AgentManager {
 		return promise;
 	}
 
-	/** 立即发送 prompt（busy 置位 + 失败回退）；pendingId 传入时投递成功后 ack 删除 WAL 条目 */
+	/** _sendPromptNow 外壳：登记在途账本条目——启动补发（_createSession 末尾 drain）据此跳过
+	 *  正在经其他路径投递的条目，否则会把在途的引导/首条当无主消息重投（倒序 + 重复）。 */
 	private async _sendPromptNow(
+		sessionId: string,
+		handle: SessionHandle,
+		text: string,
+		images?: ImageContent[],
+		pendingId?: string,
+		host?: { delegationId: string; delegations: DelegationSpec[] },
+		streamingBehavior?: "steer" | "followUp",
+	): Promise<void> {
+		if (pendingId) handle.inflightPending.add(pendingId);
+		try {
+			await this._sendPromptNowInner(
+				sessionId,
+				handle,
+				text,
+				images,
+				pendingId,
+				host,
+				streamingBehavior,
+			);
+		} finally {
+			if (pendingId) handle.inflightPending.delete(pendingId);
+		}
+	}
+
+	/** 立即发送 prompt（busy 置位 + 失败回退）；pendingId 传入时投递成功后 ack 删除 WAL 条目 */
+	private async _sendPromptNowInner(
 		sessionId: string,
 		handle: SessionHandle,
 		text: string,
@@ -2350,8 +2431,15 @@ export class AgentManager {
 			}
 			return;
 		}
+		// 一进入就同步占位 busy，不等下面的 auto-compact RPC（pi 冷启动时可达数秒）：期间同会话
+		// 再来的 prompt()/steerMessage() 若查到 busy=false 会走空闲直发且不带 streamingBehavior，
+		// pi 按 FIFO 只接受先到的一条、其余拒 "Agent is already processing" → 消息被拒丢
+		//（2026-12-16 现场：冷启动中发首条后立刻 Ctrl+Enter 发引导，引导反超、首条丢失）。
+		handle.busy = true;
 		// 发送前自动压缩防护：上下文将超限时先 compact 再继续，避免 400
 		await this._autoCompactIfNeeded(sessionId, handle);
+		// 等待后重新确认占位：期间可能被 abort() 结算复位，auto-compact 压缩后也会清位；
+		// 此刻起才真正发 prompt，busy 须保持到 pi 的 agent 终态事件。
 		handle.busy = true;
 		// 任何一次真实发送都解除「停止」造成的队列暂停：用户动起来了，队列恢复续跑
 		handle.queuePaused = false;
@@ -2719,6 +2807,39 @@ export class AgentManager {
 			throw new KernelError("model.notSelected");
 		}
 
+		// ★ 准备中占位（在任何 await 之前）：下方 setModel 等 RPC 在 pi 冷启动时可达数秒，期间经
+		// 引导/立即入口到达的消息若判空闲会直发反超（2026-12-16 冷启动倒序事故）。占位期间这些
+		// 入口视为忙走 pi steer 排队，由 pi 在本轮开头注入；本方法自身的判忙不受占位影响。
+		const wasBusyAtEntry = handle.busy;
+		const generation = handle.sendGeneration;
+		handle.promptPreparing++;
+		try {
+			// model 已在上方校验非空；展开成必填类型交给准备主体
+			const model = opts.model;
+			await this._promptPrepared(
+				sessionId,
+				handle,
+				text,
+				{ ...opts!, model },
+				dv,
+				wasBusyAtEntry,
+				generation,
+			);
+		} finally {
+			handle.promptPreparing--;
+		}
+	}
+
+	/** prompt() 的准备与投递主体（已持有 handle、已校验 model）：切模型/思考档位 → 落账本 → 排队或直发。 */
+	private async _promptPrepared(
+		sessionId: string,
+		handle: SessionHandle,
+		text: string,
+		opts: NonNullable<Parameters<AgentManager["prompt"]>[2]> & { model: string },
+		dv: Extract<ReturnType<typeof validateDelegationRequest>, { ok: true }>,
+		wasBusyAtEntry: boolean,
+		generation: number,
+	): Promise<void> {
 		// 按请求切换模型（"provider/modelId" 拆分；无 "/" 时经 get_available_models 解析）
 		const { provider, modelId } = await this._resolveModel(
 			handle.client,
@@ -2768,6 +2889,14 @@ export class AgentManager {
 			delegationId: dv.delegationId,
 			delegations: dv.delegations,
 		});
+
+		// 准备期间用户停止/清空（代际变化）：放弃发送——与旧路由「启动期间停止则跳过」语义一致
+		//（消息未发出、账本条目移除）。仅限进入时空闲（本条本该开启下一轮）的情形；进入时已有
+		// 轮次在跑的消息维持排队语义，不受停止影响。
+		if (!wasBusyAtEntry && handle.sendGeneration !== generation) {
+			await removePending(sessionId, pendingEntry.id).catch(() => {});
+			return;
+		}
 
 		if (handle.busy) {
 			// agent 运行中 → 追加到本地排队列表（图片随文本一并排队，settled 后 drain）
@@ -2820,6 +2949,8 @@ export class AgentManager {
 		const handle = this.sessions.get(sessionId);
 		// 进程已被回收/冷启动中：与 steerMessage 同一条 pending WAL 交接路径
 		if (!handle) return this.steerMessage(sessionId, text, opts);
+		// prompt() 准备中：与引导同语义排队——既不中止准备中的消息，也不直发反超
+		if (handle.promptPreparing > 0) return this.steerMessage(sessionId, text, opts);
 
 		// 来自排队条目：附件从条目继承（前端只有文本，无法重传）；
 		// 界面新发的「立即」：attachments 经同一套 buildPromptContent 转换。
@@ -2895,7 +3026,9 @@ export class AgentManager {
 			queued?.pendingId ??
 			(await enqueuePending(sessionId, { text: finalText, images })).id;
 
-		if (!handle.busy) {
+		// prompt() 准备中视同为忙：准备期的消息尚未发出，引导若空闲直发会反超（2026-12-16 冷启动倒序）；
+		// 走下方 busy 分支由 pi 排队，在准备中的那条消息开启本轮时注入（pi 语义：空闲时 steer 只排队不开轮）。
+		if (!handle.busy && handle.promptPreparing === 0) {
 			// 空闲直发（用户点「引导/立即」时 agent 已 settled）。
 			// 先发送：成功了才从 followUpList 移除该条并广播 queue_update，
 			// 避免发送失败时消息已出队（丢失）。必须与下方 busy 分支一致地从
@@ -2971,8 +3104,10 @@ export class AgentManager {
 		this._emitLocalQueueUpdate(sessionId, handle);
 		// 用户发送引导消息视为活跃，刷新空闲回收计时
 		handle.lastActiveAt = Date.now();
+		if (pendingId) handle.inflightPending.add(pendingId); // 投递中：启动补发不得重投
 		handle.client.steer(finalText, images).then(
 			async () => {
+				if (pendingId) handle.inflightPending.delete(pendingId);
 				// steer RPC resolve = pi 已接收引导：确认消费，删除 WAL 条目（幂等；
 				// 若 settled drain 先行投出已 ack，这里静默返回）。ack 失败只打日志：
 				// 残留条目靠重启后 drain 幂等重投，与 _sendPromptNow 的 ack 同一权衡。
@@ -2990,6 +3125,7 @@ export class AgentManager {
 			},
 			(err) => {
 				// steer 失败不丢消息——agent_settled 时 steerList 会兜底；
+				if (pendingId) handle.inflightPending.delete(pendingId);
 				// WAL 条目保留并记失败次数。同时必须广播错误回执（extension_error 通道，
 				// 同 _onProcessExit 崩溃广播：前端 toast + 诊断列表，任务 2 消灭静默缺口）。
 				void markPendingFailed(sessionId, pendingId).catch(() => {});
@@ -3141,6 +3277,7 @@ export class AgentManager {
 		// 「停止当前后可点击立即」，可停完队列表里的消息（含要立即执行的那条）已经没了。
 		// 现分工：停止 = 中断（队列保留但暂停，不自动续跑）、立即 = 中断 + 该条马上跑、
 		// 清空 = 唯一丢队列的入口。
+		handle.sendGeneration++; // 准备中的 prompt 据此放弃发送（用户已喊停）
 		handle.queuePaused = true;
 		// 引导消息随被中止的那一轮作废（它们本就是投给这一轮的），pi 侧 steering 队列
 		// 在 abort 结算后一并清掉，避免下次 prompt 时被 pi 自动注入造成重复投递。
@@ -3207,6 +3344,7 @@ export class AgentManager {
 			}
 			handle.steerList = [];
 			handle.followUpList = [];
+			handle.sendGeneration++; // 准备中的 prompt 据此放弃发送（用户已清空）
 			handle.queuePaused = false;
 		}
 		// handle 不存在（进程已回收，消息只在 WAL 里）同样要清，否则重启后照旧重投
@@ -3375,7 +3513,7 @@ export class AgentManager {
 	 */
 	isSessionActive(sessionId: string, promptQueued: boolean): boolean {
 		const handle = this.sessions.get(sessionId);
-		if (handle?.busy === true) return true;
+		if (handle?.busy === true || (handle?.promptPreparing ?? 0) > 0) return true;
 		return this.starting.has(sessionId) && promptQueued;
 	}
 
@@ -3620,8 +3758,8 @@ export class AgentManager {
 		for (const id of [...this.sessions.keys()]) {
 			const handle = this.sessions.get(id);
 			if (!handle) continue;
-			// 正在思考/跑工具的会话绝不回收，留到下一轮
-			if (handle.busy) continue;
+			// 正在思考/跑工具/准备发送的会话绝不回收，留到下一轮
+			if (handle.busy || handle.promptPreparing > 0) continue;
 			// 有未投递 pending 消息的会话不回收：WAL 虽保证消息不丢，但回收会把重投
 			// 拖到下次冷启动，且无谓放大「回收-重生」交接窗口（2026-10-08 事故前提）
 			if (

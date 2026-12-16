@@ -34,6 +34,8 @@ function makeServer(h: Harness) {
 		configStore: { getAgent: async () => ({ displayName: "dev" }) },
 		agentManager: {
 			ensureStarted: async () => ({}),
+			// 2026-12-16 起 agent:prompt 只等会话登记即发消息（真实 AgentManager 的登记早于进程就绪）
+			ensureRegistered: async () => ({}),
 			// 任务 4 的 agent:prompt 路径会调 validateHostDelegations：无委派返回 null（与真实语义一致）
 			validateHostDelegations: () => null,
 			getCommands: async (sid: string) => {
