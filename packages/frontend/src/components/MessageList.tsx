@@ -262,6 +262,31 @@ function estimateContentHeight(message: any): number {
 }
 
 /**
+ * 首个可见行的定位锚点：Virtuoso 行下标 + 视口顶边在该行内的偏移。
+ * 用于回合结束折叠时保持用户阅读位置（scrollToIndex index/align:start/offset）。
+ * 调用会强制布局。注意折叠后、浏览器钳位之前 scrollTop 可能仍大于新的最大值，
+ * 因此按滚动坐标系（scrollTop + rect 相对差）算行顶边，视口顶边取钳位后的值。
+ */
+function firstVisibleAnchor(
+	scroller: HTMLElement,
+): { index: number; offset: number } | null {
+	const scrollerTop = scroller.getBoundingClientRect().top;
+	const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+	const viewportTop = Math.min(scroller.scrollTop, maxScrollTop);
+	for (const it of Array.from(scroller.querySelectorAll("[data-item-index]"))) {
+		const rect = it.getBoundingClientRect();
+		const itemTop = scroller.scrollTop + (rect.top - scrollerTop);
+		if (itemTop + rect.height > viewportTop) {
+			return {
+				index: Number((it as HTMLElement).dataset.itemIndex),
+				offset: Math.max(0, Math.round(viewportTop - itemTop)),
+			};
+		}
+	}
+	return null;
+}
+
+/**
  * 估算单行高度（px），作为 Virtuoso heightEstimates 的初值。
  * 不精确也没关系：行真正渲染后被真实高度替换；作用是让挂载时的总高度
  * 从「所有未测量行按统一默认高度」变成接近真实，减少上滚过程中滚动条滑块尺寸跳变。
@@ -812,10 +837,6 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 			behavior: "auto",
 		});
 	}, [listRows.length]);
-	// 折叠收敛循环经此取最新 scrollToEnd：interval 存活期跨越渲染，effect 闭包里的
-	// scrollToEnd 可能持有过期 listRows.length（行数减少时 end index 越界）。
-	const scrollToEndRef = useRef(scrollToEnd);
-	scrollToEndRef.current = scrollToEnd;
 	// 「回到最新」：先按当前形态重算行高，再贴底。
 	// 背景：行卸载后 Virtuoso 缓存的是卸载那一刻的高度；若行在视口外、状态已经变了
 	// （如展开的行被收起），上滚时重新挂载会当场改高度 → 总高塔缩 → 视口被拽走。
@@ -911,10 +932,17 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 				// 渲染逐步收敛后 scrollToIndex 精确到底（真实 atBottomStateChange(true) →
 				// everAtBottomRef 置位），即停止——避免把进入会话后 3s 内用户的上翻拉回。
 				// 3s 上限兜底（防意外永不贴底）。仅 idle 时启用。
+				// stickBottom=false（用户已上翻）也退出：everAtBottomRef 只能识别「曾贴底后上翻」，
+				// 识别不了「定位重试期间用户直接上翻」——回合结束重挂载后立即上翻的场景必须尊重用户。
 				const startedAt = Date.now();
 				const converge = setInterval(() => {
 					const el = scrollerElRef.current;
-					if (!el || everAtBottomRef.current || Date.now() - startedAt > 3000) {
+					if (
+						!el ||
+						!stickBottomRef.current ||
+						everAtBottomRef.current ||
+						Date.now() - startedAt > 3000
+					) {
 						clearInterval(converge);
 						return;
 					}
@@ -1016,10 +1044,6 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	useEffect(() => {
 		return () => {
 			if (atBottomTimerRef.current) clearTimeout(atBottomTimerRef.current);
-			if (collapseConvergeTimerRef.current) {
-				clearInterval(collapseConvergeTimerRef.current);
-				collapseConvergeTimerRef.current = undefined;
-			}
 		};
 	}, []);
 
@@ -1060,19 +1084,6 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 	const atBottomTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
 		undefined,
 	);
-	// 整轮折叠收敛循环的 timer。存 ref 而非 effect 局部变量：折叠补偿 effect 依赖
-	// scrollToEnd（随 listRows.length 重建），折叠后行数变化（如独立流式占位行移除）
-	// 会重跑 effect 执行 cleanup，把进行中的循环清掉；存 ref 可跨 effect 重跑存活，
-	// 由循环退出条件或卸载 cleanup 清理。
-	const collapseConvergeTimerRef = useRef<
-		ReturnType<typeof setInterval> | undefined
-	>(undefined);
-	const stopCollapseConverge = useCallback(() => {
-		if (collapseConvergeTimerRef.current) {
-			clearInterval(collapseConvergeTimerRef.current);
-			collapseConvergeTimerRef.current = undefined;
-		}
-	}, []);
 	const scrollerElRef = useRef<HTMLElement | null>(null);
 	const handleScrollerScroll = useCallback(() => {
 		const el = scrollerElRef.current;
@@ -1203,43 +1214,50 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 		!!lastDisplayRow &&
 		(lastDisplayRow.main.message as any).role === "assistant";
 
-	// 整轮折叠（isActiveTurnRow true→false）：agent_end 到达、status 归 idle，进行中的轮
-	// 的过程卡片（thinking/toolCalls/delegate/fleet）折叠成 TurnSummary，末行高度骤减。
-	// Virtuoso 虚拟化行高测量有延迟，折叠瞬间 scrollTop 停在旧位置（用户看到的内容不在
-	// 底部）；且此时 autoScrollActive 已变 false，200ms interval 停止兜底。故在折叠时刻
-	// 主动 scrollToEnd 一次，抵消高度骤减，保持贴底。
+	// 整轮折叠（status thinking→idle/blocked，isActiveTurnRow 随之变 false）：agent_end 到达，
+	// 进行中的轮的过程卡片（thinking/toolCalls/delegate/fleet）折叠成 TurnSummary，末行可能
+	// 从上万 px 瞬间缩到几百 px。
 	//
-	// 单次补偿不够：commit 后同步执行的 scrollToEnd 基于 Virtuoso 折叠前的行高缓存计算
-	// scrollTop，缓存要等 ResizeObserver 异步重测才更新；重测完成后位置可能再次偏移
-	// （视口停在中间，回归 bug）。故折叠时刻启动收敛循环（同进入会话定位模式）：
-	// 距底 >40px 则拉回，贴底即停；用户上翻（stickBottom=false）或超时 2s 退出，
-	// 不与用户抢滚动。间隔 100ms 让偏移在用户感知之前被校正。
-	const prevActiveTurnRef = useRef(false);
-	useEffect(() => {
-		const wasActive = prevActiveTurnRef.current;
-		prevActiveTurnRef.current = isActiveTurnRow;
-		if (wasActive && !isActiveTurnRow && stickBottomRef.current) {
-			scrollToEnd();
-			stopCollapseConverge();
-			const startedAt = Date.now();
-			const converge = setInterval(() => {
-				const el = scrollerElRef.current;
-				if (!el || !stickBottomRef.current || Date.now() - startedAt > 2000) {
-					// 用户上翻/超时/容器已卸载：退出，不与用户抢滚动
-					stopCollapseConverge();
-					return;
-				}
-				if (el.scrollHeight - el.clientHeight - el.scrollTop > 40) {
-					// 未贴底（布局仍在收敛或二次偏移）→ 再次拉回
-					scrollToEndRef.current();
-				} else {
-					// 已贴底：收敛完成
-					stopCollapseConverge();
-				}
-			}, 100);
-			collapseConvergeTimerRef.current = converge;
+	// 为什么必须在 useLayoutEffect 里同步处理（2026-12-15 排查，Virtuoso 调试日志取证）：
+	// react-virtuoso 内部的「Upward scrolling compensation」会把这次缩短当成「视口上方的内容
+	// 变短」，在随后的行高缓存更新（ResizeObserver → 下一帧）里执行
+	// scrollBy(-(缩短量 - clamp量))——条件只有「上次滚动方向 up 且不在程序滚动中」，不看是否
+	// 贴底。实测：用户停在长回合中部 → 被甩到回合上方 6000px 的历史区；贴底时取决于缓存
+	// 更新是否恰好落在程序滚动的 scrollingInProgress 窗口内（竞态，窗口外直接甩到列表顶）。
+	// 这笔内部 scrollBy 还会被 handleScrollerScroll 当成用户上翻 → 浮钮出现在贴底位置、跟随关闭。
+	//
+	// - 用户贴底（stickBottom）：换 key 重挂载列表（与点浮钮/发送同语义）。行高缓存从零
+	//   重建，补偿量恒为 0；重挂载后由进入会话定位的 useLayoutEffect 同步贴底。
+	// - 用户已上翻阅读：锚定首个可见行（index + 行内偏移）做一次 scrollToIndex。既保住阅读
+	//   位置，又让 Virtuoso 的 scrollingInProgress 覆盖随后的行高缓存更新，压掉那笔误补偿。
+	//   不重挂载：避免把用户正在回看的展开态旧轮归位。
+	// useLayoutEffect：在 DOM 提交后、浏览器布局/ResizeObserver 之前发出，scrollingInProgress
+	// 一定先于缓存更新置位；用户也看不到折叠与定位之间的中间态。
+	const prevStatusRef = useRef(status);
+	useLayoutEffect(() => {
+		const was = prevStatusRef.current;
+		prevStatusRef.current = status;
+		if (was !== "thinking" || status === "thinking") return;
+		if (stickBottomRef.current) {
+			setListEpoch((e) => e + 1);
+			return;
 		}
-	}, [isActiveTurnRow, scrollToEnd, stopCollapseConverge]);
+		const el = scrollerElRef.current;
+		// 进行中的轮（末行）不在渲染范围内（用户在历史深处）→ 它的行高缓存根本不会更新，
+		// 没有误补偿可压，也不必定位；只在末行仍挂载时锚定。
+		const turnRowMounted = !!el?.querySelector(
+			`[data-item-index="${listRows.length - 1}"]`,
+		);
+		const anchor = el && turnRowMounted ? firstVisibleAnchor(el) : null;
+		if (anchor) {
+			virtuosoRef.current?.scrollToIndex({
+				index: anchor.index,
+				align: "start",
+				offset: anchor.offset,
+				behavior: "auto",
+			});
+		}
+	}, [status, listRows.length]);
 
 	// 复制语义保留：选区含 chip 时把剪贴板改写为 token 原文（粘贴回输入框可还原 chip）。
 	// 纯文本选区放行（浏览器默认复制，保留 markdown 渲染形态）。与输入框 ComposerTextarea.handleCopy 同机制。
@@ -1287,8 +1305,12 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 				increaseViewportBy={400}
 				atBottomThreshold={20}
 				atBottomStateChange={handleAtBottomChange}
-				followOutput={(isAtBottom) =>
-					isAtBottom && autoScrollActive ? "auto" : false
+				// 流式/子代理运行中（autoScrollActive）才把 followOutput 交给 Virtuoso；回合结束后传字面
+				// false：Virtuoso 内置的「内容增长即回底」自动滚动只看 followOutput !== false，不受
+				// stickBottom 控制，idle 期会绕过我们的贴底意图（折叠后浮钮出现在贴底位置的来源之一）。
+				// idle 期的跟随由 handleAtBottomChange / lastCompactionKey 等自带 stickBottom 门控的路径负责。
+				followOutput={
+					autoScrollActive ? (isAtBottom) => (isAtBottom ? "auto" : false) : false
 				}
 				itemContent={(i, vr) => {
 					if (vr.kind === "streaming") {
