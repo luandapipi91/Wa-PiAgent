@@ -1,4 +1,5 @@
 import { describe, test, expect, mock } from "bun:test";
+import { SYSTEM_PROJECT_ID } from "@wa-pi/shared";
 import { prepareSchedulerSession } from "../src/scheduler-session";
 
 function deps(over: Partial<any> = {}) {
@@ -8,6 +9,7 @@ function deps(over: Partial<any> = {}) {
     makeWorkdir: mock(async () => {}),
     isSessionAlive: mock(() => false),
     disposeSession: mock(async () => {}),
+    setSessionProjectId: mock(async () => {}),
     ...over,
   };
 }
@@ -21,7 +23,7 @@ test("首次执行：创建新会话、默认工作区建目录、无历史", as
 });
 
 test("继承且会话已存在：不建目录、有历史、先拆进程", async () => {
-  const d = deps({ loadSessions: mock(async () => [{ id: "sched-t1-1" }]), isSessionAlive: mock(() => true) });
+  const d = deps({ loadSessions: mock(async () => [{ id: "sched-t1-1", projectId: "sys" }]), isSessionAlive: mock(() => true) });
   const r = await prepareSchedulerSession(d, { id: "t1", inheritContext: true, contextEpoch: 1, projectId: "sys" }, 2000);
   expect(r).toEqual({ sessionId: "sched-t1-1", createdAt: undefined, hasHistory: true });
   expect(d.makeWorkdir).not.toHaveBeenCalled();
@@ -29,8 +31,31 @@ test("继承且会话已存在：不建目录、有历史、先拆进程", async
 });
 
 test("关闭继承：即使同 id 会话存在也不复用、不注入历史", async () => {
-  const d = deps({ loadSessions: mock(async () => [{ id: "sched-t1-2000" }]), isSystemProject: false });
+  const d = deps({ loadSessions: mock(async () => [{ id: "sched-t1-2000", projectId: "p1" }]), isSystemProject: false, isSessionAlive: mock(() => true) });
   const r = await prepareSchedulerSession(d, { id: "t1", inheritContext: false, projectId: "p1" }, 2000);
   expect(r.sessionId).toBe("sched-t1-2000");
   expect(r.hasHistory).toBe(false);
+  expect(d.disposeSession).not.toHaveBeenCalled();
+});
+
+test("首次执行（非默认工作区）：不建目录、无历史", async () => {
+  const d = deps({ isSystemProject: false });
+  const r = await prepareSchedulerSession(d, { id: "t1", inheritContext: true, contextEpoch: 1, projectId: "p1" }, 3000);
+  expect(r).toEqual({ sessionId: "sched-t1-1", createdAt: 3000, hasHistory: false });
+  expect(d.makeWorkdir).not.toHaveBeenCalled();
+});
+
+test("会话归属旧项目：先纠正归属再复用（历史保留、createdAt 沿用）", async () => {
+  const d = deps({ loadSessions: mock(async () => [{ id: "sched-t1-1", projectId: "old" }]) });
+  const r = await prepareSchedulerSession(d, { id: "t1", inheritContext: true, contextEpoch: 1, projectId: "new" }, 4000);
+  expect(r).toEqual({ sessionId: "sched-t1-1", createdAt: undefined, hasHistory: true });
+  expect(d.setSessionProjectId).toHaveBeenCalledTimes(1);
+  expect(d.setSessionProjectId).toHaveBeenCalledWith("sched-t1-1", "new");
+  expect(d.makeWorkdir).not.toHaveBeenCalled();
+});
+
+test("会话归属同项目：不纠正归属（projectId 缺省按默认工作区归一）", async () => {
+  const d = deps({ loadSessions: mock(async () => [{ id: "sched-t1-1", projectId: SYSTEM_PROJECT_ID }]) });
+  await prepareSchedulerSession(d, { id: "t1", inheritContext: true, contextEpoch: 1 }, 5000);
+  expect(d.setSessionProjectId).not.toHaveBeenCalled();
 });
