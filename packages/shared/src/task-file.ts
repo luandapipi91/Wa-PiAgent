@@ -19,6 +19,10 @@ export interface TaskFileData {
 	enabled: boolean;
 	/** 任务归属项目（全局化后任务文件自带归属，不再靠所在目录推断） */
 	projectId: string;
+	/** 是否继承上一次执行的上下文（仅 false 写盘，缺省即 true） */
+	inheritContext?: boolean;
+	/** 上下文代际（仅 >1 写盘，缺省即 1） */
+	contextEpoch?: number;
 }
 
 /** 文件名 → 任务 id：保留中英文，剔除路径分隔符/控制字符/前导点，折叠中间连续点为 "-"；空名回退 "task" */
@@ -56,6 +60,8 @@ export function validateTaskData(body: {
 	prompt?: unknown;
 	schedule?: unknown;
 	model?: unknown;
+	inheritContext?: unknown;
+	contextEpoch?: unknown;
 }): string | null {
 	if (typeof body.name !== "string" || !body.name.trim()) return "name 不能为空";
 	if (typeof body.agentId !== "string" || !body.agentId.trim())
@@ -77,6 +83,14 @@ export function validateTaskData(body: {
 		)
 			return "schedule.type 为 custom 时 cronExpression 不能为空";
 	}
+	// 新字段：未提供（undefined/null）视为合法，交给解析层回退默认值
+	if (body.inheritContext != null && typeof body.inheritContext !== "boolean")
+		return "inheritContext 必须是布尔值（true/false）";
+	if (
+		body.contextEpoch != null &&
+		!(Number.isInteger(body.contextEpoch) && (body.contextEpoch as number) >= 1)
+	)
+		return "contextEpoch 必须是大于等于 1 的整数";
 	return null;
 }
 
@@ -88,6 +102,11 @@ export function serializeTaskFile(data: TaskFileData, prompt: string): string {
 		`agentId: ${JSON.stringify(data.agentId)}`,
 	];
 	if (data.model != null) lines.push(`model: ${JSON.stringify(data.model)}`);
+	// 两个新字段只在偏离默认值时写盘：false 才写继承开关，>1 才写代际，保持旧文件零噪音
+	if (data.inheritContext === false)
+		lines.push(`inheritContext: ${JSON.stringify(false)}`);
+	if (typeof data.contextEpoch === "number" && data.contextEpoch > 1)
+		lines.push(`contextEpoch: ${JSON.stringify(data.contextEpoch)}`);
 	lines.push(`projectId: ${JSON.stringify(data.projectId)}`);
 	lines.push(`enabled: ${JSON.stringify(data.enabled)}`);
 	return `---\n${lines.join("\n")}\n---\n\n${prompt.trim()}\n`;
@@ -134,6 +153,8 @@ export function parseTaskFile(
 		model: data.model ?? undefined,
 		enabled: data.enabled ?? true,
 		prompt,
+		inheritContext: data.inheritContext,
+		contextEpoch: data.contextEpoch,
 	};
 	const error = validateTaskData(candidate);
 	if (error) throw new Error(error);
@@ -151,9 +172,57 @@ export function parseTaskFile(
 		model: typeof candidate.model === "string" ? candidate.model : undefined,
 		prompt,
 		enabled: candidate.enabled as boolean,
+		// 缺新字段的旧文件等价于继承开：非布尔已在 validateTaskData 拒绝，此处只需 !== false
+		inheritContext: candidate.inheritContext !== false,
+		contextEpoch: isValidEpoch(candidate.contextEpoch)
+			? (candidate.contextEpoch as number)
+			: 1,
 		createdAt: ctx.createdAt,
 		updatedAt: ctx.updatedAt,
 	};
+}
+
+function isValidEpoch(value: unknown): boolean {
+	return Number.isInteger(value) && (value as number) >= 1;
+}
+
+// ===== 继承上下文相关纯函数（kernel 与 CLI 副本共用规则） =====
+
+/** 注入到任务指令前的固定说明：提醒 agent 上文是历史、以本次指令为准 */
+export const CONTEXT_INHERIT_PROMPT_PREFIX =
+	"（本条任务会继承上一次执行的会话上下文，下面列出的内容是你此前执行同任务时的历史记录，本次是又一次执行；若历史与本次要求冲突，以本次指令为准。）";
+
+/**
+ * 计算本次执行的会话 id。
+ * 继承开：固定用代际号（同一代际内持续累积上下文）；继承关：用时间戳，每次都是新会话。
+ * inheritContext 为 undefined 时按继承开处理（兼容旧数据）。
+ */
+export function buildSchedulerSessionId(
+	task: Pick<ScheduledTask, "id" | "inheritContext" | "contextEpoch">,
+	now: number = Date.now(),
+): string {
+	if (task.inheritContext === false) return `sched-${task.id}-${now}`;
+	const epoch = isValidEpoch(task.contextEpoch) ? task.contextEpoch! : 1;
+	return `sched-${task.id}-${epoch}`;
+}
+
+/** 拼接到指令前的上下文继承前缀；仅「继承开且有历史」时非空，否则返回空字符串 */
+export function buildContextInheritPrefix(
+	task: Pick<ScheduledTask, "inheritContext">,
+	hasHistory: boolean,
+): string {
+	if (task.inheritContext === false) return "";
+	return hasHistory ? CONTEXT_INHERIT_PROMPT_PREFIX : "";
+}
+
+/** 清理会话时按任务 id 精确匹配（转义正则元字符，避免 sched-站会 误牵连 sched-站会-2） */
+export function matchTaskSessionIds(
+	sessionIds: string[],
+	taskId: string,
+): string[] {
+	const escaped = taskId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const re = new RegExp(`^sched-${escaped}-(\\d+)$`);
+	return sessionIds.filter((id) => re.test(id));
 }
 
 // ===== 执行日志行（logs/<任务id>.log） =====
