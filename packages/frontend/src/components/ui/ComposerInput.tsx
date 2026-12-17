@@ -287,34 +287,20 @@ export function ComposerInput({
 	}, []);
 
 	// 检测当前 text 的触发状态。
-	// @ 智能体触发（委派直达规则，任务 12）仅当「整框只有 @查询词且无附件」时生效：
-	// - 附件存在同样算「有内容」（发附件的普通消息流程，不允许混入委派卡片）
+	// @ 智能体触发（委派直达规则，任务 12）：末尾是 @ 查询词即弹列表，与框里是否已有其它文字无关
+	// （不选就不是委派，选中才加委派卡片；此前「有文字就阻断并弹红字」的规则已废弃）。
+	// - 附件存在时仍算「有内容」，不弹列表也不提示（发附件的普通消息流程，不允许混入委派卡片）
 	// - 已有委派卡片且达到 HOST_DELEGATION_MAX 时 @ 不再弹选择器
-	// 其余情况若末尾仍是 @查询词（前面有文字/附件），触发被阻断并显示 delegateBlockedHint
-	// （由下方 agentTriggerBlocked 派生；@ 被删掉或补上空格后提示自然消失）
 	const trigger: TriggerResult | null = useMemo(
 		() => {
 			const detected = detectTrigger(text);
 			if (detected?.type !== "agent") return detected;
 			if (delegationAtMax) return null;
-			if (/^@\S*$/.test(text) && attachments.length === 0) return detected;
+			if (attachments.length === 0) return detected;
 			return null;
 		},
 		[text, attachments.length, delegationAtMax],
 	);
-
-	// @ 触发被内容阻断：末尾是 @查询词但触发未生效（@ 前有文字，或有附件）。
-	// 满额态 @ 不触发选择器，也不显示 blocked 提示（满额不展示任何文字提示）。
-	// 函数式 chip token（@use-mcp(...) / @im-push-to(...)）是程序插入的点名标记，
-	// 不是用户的 @ 委派意图——判定前先移除，否则 token 尾部无空格时（contenteditable
-	// 还原会吞尾部空格）会被误判为「末尾 @查询词」而误报提示
-	const agentTriggerBlocked = useMemo(() => {
-		const withoutFnTokens = text
-			.replace(/@use-mcp\([^)]*\)/g, " ")
-			.replace(/@im-push-to\([^)]*\)/g, " ");
-		if (!/@\S*$/.test(withoutFnTokens)) return false;
-		return trigger?.type !== "agent";
-	}, [text, trigger]);
 	// 触发类型
 	const triggerType = trigger?.type ?? null;
 
@@ -799,11 +785,19 @@ export function ComposerInput({
 				return;
 			}
 			// @ 智能体 + 已传 onAgentMention：委派直达模式（任务 12）——
-			// 不插 @[id] token，清空输入框，回调上层（由 Composer 打开委派弹窗）；
+			// 不插 @[id] token，只移除末尾触发符 + 查询词（前面写的草稿文字保留），
+			// 回调上层（由 Composer 打开委派弹窗）；纯 @查询词形态自然变回空框。
 			// 未传时走下方原有路径（插入 token，普通 @提及流程不变）
 			if (triggerType === "agent" && onAgentMention) {
 				onAgentMention(item.id);
-				setText("");
+				const query = trigger?.query ?? "";
+				// 连同 @ 前的分隔空白一并移除（全角 ＠ 也支持），避免草稿尾部悬挂空格
+				const mentionRe = new RegExp(
+					`\\s*[@＠]${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+				);
+				const rest = text.replace(mentionRe, "");
+				// 只剩空白时置空，避免锁定态留下一行空白草稿
+				setText(rest.trim() ? rest : "");
 				return;
 			}
 			const token =
@@ -1171,16 +1165,7 @@ export function ComposerInput({
 					{att.uploadError}
 				</div>
 			)}
-			{/* 委派触发提示：满额时不展示任何文字提示（裁定：只隐藏「+」卡片），故 blocked 提示在满额时被抑制；
-			锁定态附件冲突提示独立展示 */}
-			{!delegationAtMax && agentTriggerBlocked && (
-				<div
-					className="text-xs text-danger mt-2 px-1"
-					data-testid="delegate-blocked-hint"
-				>
-					{t("composer.delegateBlockedHint")}
-				</div>
-			)}
+			{/* 锁定态附件冲突提示独立展示（@ 阻断红字已删除：不选卡片即非委派，不再打扰） */}
 			{delegationLocked && delegateAttachmentBlocked && (
 				<div
 					className="text-xs text-danger mt-2 px-1"

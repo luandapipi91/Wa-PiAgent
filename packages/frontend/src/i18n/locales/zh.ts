@@ -83,8 +83,7 @@ const zh = {
 		getPathFailed: "无法获取文件路径: {{name}}",
 		folderUnsupported: "不支持操作",
 		oversized: "附件超过 {{max}}MB 上限: {{names}}",
-		// @ 智能体直达委派：触发/锁定提示与锁定占位（任务 12/1）
-		delegateBlockedHint: "输入框有内容时请点左侧「派遣」按钮添加委派",
+		// @ 智能体直达委派：锁定提示与锁定占位（任务 12/1）
 		delegateLockedPlaceholder:
 			"已添加 {{count}} 张委派卡片 · 发送后并行执行 · 只能继续 @ 智能体",
 		delegateAttachmentBlockedHint: "附件不能与委派卡片同时发送",

@@ -3,7 +3,7 @@
 // 六个用例：
 //   ① 全流程：空框 @ → 选择器 → 选 Explore → 弹窗填任务 → 确认 → 卡片 + 锁定占位
 //      → 点托盘「+」卡片加第二张 → 发送 → 卡片执行中 → 两行完成 → 主智能体回复 → reload 后卡片与回复仍在
-//   ② 有内容时 @ 不触发：阻断提示可见（引导点「派遣」按钮的新文案）、无选择器
+//   ② 有内容时 @ 也弹列表：不选即普通文本；选中 → 文字保留 + 卡片（无阻断提示）
 //   ③ 执行中点停止：卡片中断态（历史权威行）、主回合不继续
 //   ④ 拖图片到弹窗任务编辑区：chip 出现、子代理请求体携带图片内容
 //   ⑤ 文字 + 派遣按钮：输入文字 → 工具栏「派遣」→ 选 Explore → 确认后锁定
@@ -344,8 +344,10 @@ test.describe.serial("@ 智能体直达委派", () => {
 		).toBeVisible();
 	});
 
-	test("有内容时 @ 不触发：阻断提示可见、无选择器", async ({ page }) => {
-		test.setTimeout(120_000);
+	test("有内容时 @ 也弹列表：不选即普通文本；选中 → 文字保留 + 卡片，全程无阻断提示", async ({
+		page,
+	}) => {
+		test.setTimeout(180_000);
 		const projectName = `e2e-at-blk-${randomUUID().slice(0, 8)}`;
 		const project = await createProject(projectName, `/tmp/${projectName}`);
 		const sessionId = "s-e2e-atblk-" + randomUUID().slice(0, 8);
@@ -362,19 +364,41 @@ test.describe.serial("@ 智能体直达委派", () => {
 			timeout: 60_000,
 		});
 
-		// 输入文字后（末尾带空格 + @）：触发被阻断 → 提示可见、选择器不弹
 		const textbox = page.locator(
 			'[data-testid="composer-input"] [contenteditable]',
 		);
-		await textbox.fill("已有内容 @");
-		await expect(page.getByTestId("delegate-blocked-hint")).toBeVisible();
-		// 文案是引导点「派遣」按钮的新 delegateBlockedHint（旧文案让人清空输入框，已废弃）
-		await expect(page.getByTestId("delegate-blocked-hint")).toContainText("派遣");
-		await expect(page.getByTestId("quick-invoke-menu")).toHaveCount(0);
+		const menu = page.getByTestId("quick-invoke-menu");
 
-		// @ 被删掉（补上后续文字不再以 @ 结尾）后提示消失
-		await textbox.fill("已有内容 继续");
+		// 1) 有文字 + 末尾 @：照常弹选择器，不再有阻断提示
+		await textbox.fill("已有内容 @");
+		await expect(menu).toBeVisible();
 		await expect(page.getByTestId("delegate-blocked-hint")).toHaveCount(0);
+
+		// 2) 不选、继续输入（末尾不再是 @ 查询词）→ 列表关闭，文字原样保留为普通文本
+		await textbox.fill("已有内容 继续");
+		await expect(menu).toHaveCount(0);
+		await expect(textbox).toContainText("已有内容 继续");
+
+		// 3) 有文字 + @ 选 Explore：草稿文字保留、末尾 @ 查询词移除，确认后卡片加入并锁定
+		await textbox.fill("帮我看看 @");
+		await expect(menu).toBeVisible();
+		await menu.getByText(EXPLORE_ITEM, { exact: true }).click();
+		await expect(page.getByTestId("delegation-dialog")).toBeVisible();
+		await page.getByTestId("delegation-task-input").fill("只回复 DIRECT-OK");
+		await page.getByTestId("delegation-confirm").click();
+		await expect(
+			page.getByTestId("delegation-tray").getByTestId("delegation-card"),
+		).toHaveCount(1);
+		await expect(textbox).toContainText("帮我看看");
+		// 末尾 @ 与其查询词不残留在草稿里
+		await expect(textbox).not.toContainText("@");
+		await expect(page.getByTestId("delegate-blocked-hint")).toHaveCount(0);
+
+		// 4) 删卡片解锁 → 文字仍在（被保留而非清空）
+		await page.getByTestId("delegation-card-remove").click();
+		await expect(page.getByTestId("delegation-card")).toHaveCount(0);
+		await expect(textbox).toHaveAttribute("contenteditable", "true");
+		await expect(textbox).toContainText("帮我看看");
 	});
 
 	test("文字 + 派遣按钮：发送后文字保留并恢复可编辑，再发为普通消息", async ({

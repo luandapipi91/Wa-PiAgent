@@ -163,7 +163,7 @@ function seedImStores() {
 	useChannelsStore.setState({ bots: [{ id: "ch_ui1", name: "企微机器人" }] } as any);
 }
 
-test("函数式 token 尾部无空格时（contenteditable 吞尾部空格形态）不误报委派阻断提示", () => {
+test("函数式 token 不被当作 @ 触发；token 后真输入 @ 照常弹列表且无任何阻断提示", () => {
 	// 直接构造 text：多台 token 无尾空格（用户实测形态，c28c2579 修复后仍误报的场景）
 	function TokenComposer({ initial }: { initial: string }) {
 		const [text, setText] = useState(initial);
@@ -186,15 +186,17 @@ test("函数式 token 尾部无空格时（contenteditable 吞尾部空格形态
 	const { unmount: u1 } = render(
 		<TokenComposer initial="@use-mcp(a) @use-mcp(b) @use-mcp(c) @use-mcp(d)" />,
 	);
-	// 只有 token 无用户输入的 @ → 不显示阻断提示
+	// 只有 token、无用户输入的 @ → 不弹列表、也没有阻断提示
+	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
 	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
 	u1();
 
-	// token 后用户真输入 @ → 既有规则保留：显示阻断提示（请点派遣按钮）
+	// token 后用户真输入 @ → 正常触发列表（不再有阻断提示）
 	const { unmount: u2 } = render(
 		<TokenComposer initial="@use-mcp(a) @use-mcp(b) @" />,
 	);
-	expect(screen.getByTestId("delegate-blocked-hint")).toBeTruthy();
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
 	u2();
 });
 

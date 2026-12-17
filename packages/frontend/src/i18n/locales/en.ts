@@ -86,9 +86,7 @@ const en = {
 		getPathFailed: "Cannot get file path: {{name}}",
 		folderUnsupported: "Unsupported operation",
 		oversized: "Attachment exceeds {{max}}MB limit: {{names}}",
-		// @ agent direct delegation: trigger/lock hints and locked placeholder (task 12/1)
-		delegateBlockedHint:
-			"Input has content — use the delegate button on the left to add a delegation",
+		// @ agent direct delegation: lock hints and locked placeholder (task 12/1)
 		delegateLockedPlaceholder:
 			"{{count}} delegation cards added · run in parallel after send · only @ agent allowed",
 		delegateAttachmentBlockedHint:

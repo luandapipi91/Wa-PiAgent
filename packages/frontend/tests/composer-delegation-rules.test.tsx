@@ -1,5 +1,5 @@
 // ComposerInput 委派直达规则的集成测试（任务 1 重构版）：
-// 空框 @ 触发 / 有内容 blocked 提示（新文案指向派遣按钮）/ 锁定态 contenteditable=false /
+// 空框与有文字都弹 @ 列表（不选即非委派，无任何阻断提示）/ 锁定态 contenteditable=false /
 // 「+ 添加委派」卡片入口 / 工具栏「派遣」按钮入口（委派图标）/ 满 5 张无任何文字提示 / 附件算内容 / 删卡片解锁。
 // 面板文案 i18n 锁 zh（.env.test 的 WA_PI_LANG），文案断言直接锁 zh 措辞。
 // 说明：锁定态改为编辑器 contenteditable=false（不可编辑），不再有 beforeinput 拦截，
@@ -192,21 +192,38 @@ test("空框输入 @ → 弹选择器；选中 → 调 onAgentMention(name)，�
 	expect(editor.innerHTML).not.toContain("chip-agent");
 });
 
-test("有 1 个字符再输入 @ → 不弹选择器，显示 delegateBlockedHint（新文案指向「派遣」按钮）；删掉 @ 后提示消失", () => {
+test("文字里的 @ 不再被阻断：@ 前无空格按纯文本处理、空格后 @ 照常弹列表，全程无阻断提示", () => {
 	render(<Harness />);
 	const editor = screen.getByRole("textbox");
+	// ① "a@"（@ 前无空格）→ 不是触发符：不弹列表，也没有任何阻断提示
 	typeText(editor, "a@");
-	// 有内容 → 不弹选择器 + blocked 提示（文案改为引导点派遣按钮）
 	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
-	expect(screen.getByTestId("delegate-blocked-hint").textContent).toBe(
-		"输入框有内容时请点左侧「派遣」按钮添加委派",
-	);
-	// 删掉 @ → 提示消失（此时文本 "a" 不触发任何选择器）
+	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
+	// ② "a @"（空格后 @）→ 照常弹列表，同样无阻断提示
+	typeText(editor, "a @");
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
+	// 删掉 @ → 列表关闭（文本 "a" 不触发任何选择器）
 	typeText(editor, "a");
+	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
+});
+
+test("有文字时 @ 选中智能体：草稿文字保留、末尾 @查询词 移除、无任何阻断提示", async () => {
+	const onAgentMention = mock();
+	render(<Harness onAgentMention={onAgentMention} />);
+	const editor = screen.getByRole("textbox");
+	typeText(editor, "帮我看看 @");
+	expect(screen.getByTestId("quick-invoke-menu")).toBeTruthy();
+	fireEvent.click(screen.getByText("通用子智能体"));
+	await waitFor(() =>
+		expect(onAgentMention).toHaveBeenCalledWith("general-purpose"),
+	);
+	// 文字保留，末尾的 @ 查询词被移除（不残留 @ 与半截查询词）
+	await waitFor(() => expect(editor.textContent).toBe("帮我看看"));
 	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
 });
 
-test("输入 @Ex 后再敲空格（文本变成非空）→ 选择器关闭且不显示 blocked 提示", () => {
+test("输入 @Ex 后再敲空格（文本变成非空）→ 选择器关闭且不显示任何提示", () => {
 	render(<Harness />);
 	const editor = screen.getByRole("textbox");
 	typeText(editor, "@Ex");
@@ -286,7 +303,7 @@ test("delegations 达到 5 张（满额）：「+ 添加委派」卡片不渲染
 	const five = Array.from({ length: 5 }, (_, i) => draft(`d${i}`));
 	render(<Harness initialDelegations={five} />);
 	expect(screen.queryByTestId("delegation-add-card")).toBeNull();
-	// 满额不展示任何文字提示：max 提示已删除，blocked 提示也不显示
+	// 满额不展示任何文字提示：max 提示与 blocked 提示均已删除，断言防回潮
 	expect(screen.queryByTestId("delegate-max-hint")).toBeNull();
 	expect(screen.queryByText(/最多 5 个/)).toBeNull();
 	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
@@ -413,12 +430,13 @@ test("派遣列表带搜索框（与主智能体切换器共用面板）：输�
 	expect(onAgentMention).toHaveBeenCalledWith("general-purpose");
 });
 
-test("附件存在时输入 @ 不弹选择器（附件算内容）", () => {
+test("附件存在时输入 @ 不弹选择器，也不显示任何提示", () => {
 	render(<Harness attachments={[fileAttachment()]} />);
 	const editor = screen.getByRole("textbox");
 	typeText(editor, "@");
+	// 附件算内容：不混入委派卡片，静默不弹、不提示
 	expect(screen.queryByTestId("quick-invoke-menu")).toBeNull();
-	expect(screen.getByTestId("delegate-blocked-hint")).toBeTruthy();
+	expect(screen.queryByTestId("delegate-blocked-hint")).toBeNull();
 });
 
 test("锁定态回形针按钮禁用（附件与卡片互斥）；删卡片后恢复可用", async () => {
