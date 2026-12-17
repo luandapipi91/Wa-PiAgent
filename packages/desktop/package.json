@@ -9,7 +9,8 @@
 		"typecheck": "tsc --noEmit",
 		"test": "bun test --isolate",
 		"dev": "unset ELECTRON_RUN_AS_NODE && electron .",
-		"build:win": "bun run scripts/build.ts --target=win",
+		"build:native": "cmake -G Ninja -B native/pet/build -S native/pet && cmake --build native/pet/build && cmake -E make_directory native/pet/dist && cmake -E copy_if_different native/pet/build/guagua.exe native/pet/dist/guagua.exe",
+		"build:win": "bun run build:native && bun run scripts/build.ts --target=win",
 		"build:linux": "bun run scripts/build.ts --target=linux",
 		"build:mac": "bun run scripts/build.ts --target=mac",
 		"build:all": "bun run build:win && bun run build:linux && bun run build:mac"

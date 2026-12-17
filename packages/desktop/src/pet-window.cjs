@@ -116,11 +116,249 @@ function createConfigStore(filePath, options = {}) {
 }
 
 /**
- * 装配宠物窗口：建窗/销窗、IPC 契约、配置持久化。
- * 依赖注入便于单测；所有 IPC 均校验 event.sender（主窗口请求与宠物窗口请求分开校验）。
- * 返回 { setEnabled, celebrate, flush, dispose, getWindow, isOpen }。
+ * 探测原生宠物 exe（win32 专属，呱呱 C++ 版）：
+ *  - 打包态：<resourcesPath>/pet/guagua.exe
+ *  - 开发态：<repo>/packages/desktop/native/pet/dist/guagua.exe（build:native 产物，任务 12 生成）
+ * 非 win32 或文件缺失 → null（走 BrowserWindow fallback）。
+ * opts 可注入 platform/isPackaged/resourcesPath/existsSync 便于单测（风格同本文件其余注入点）。
  */
-function setupPetWindow(deps = {}) {
+function resolveNativeExe(opts = {}) {
+	const platform = opts.platform || process.platform;
+	if (platform !== "win32") return null;
+	const exists =
+		opts.existsSync ||
+		((p) => {
+			try {
+				return fs.existsSync(p);
+			} catch {
+				return false;
+			}
+		});
+	const candidates = opts.isPackaged
+		? [path.join(String(opts.resourcesPath || process.resourcesPath || ""), "pet", "guagua.exe")]
+		: [path.join(__dirname, "..", "native", "pet", "dist", "guagua.exe")];
+	for (const p of candidates) {
+		try {
+			if (exists(p)) return p;
+		} catch {
+			/* 探测失败视同缺失 */
+		}
+	}
+	return null;
+}
+
+/** native 模式 shutdown 后等待 exit 的时限，超时强杀兜底（审查重点 5） */
+const NATIVE_KILL_MS = 1500;
+
+/**
+ * 原生宠物控制器：spawn guagua.exe + 命名管道接线（win32 主路径，任务 11）。
+ * 协议（账本 #10/#11，与 native/pet/src/pipe_client.cpp 逐字对齐）：
+ *  - 宿主 net.createServer 监听 \\.\pipe\wapi-pet-<pid>-<rand>，管道名经 spawn 参数 --pipe 下发；
+ *  - host→pet（\n 结尾行）：{"cmd":"hello","config":<路径>} / {"cmd":"celebrate"} / {"cmd":"shutdown"}
+ *  - pet→host：{"evt":"ready"/"show-main"/"closed"}
+ * 配置由 exe 自读写（exitGracefully 落盘，格式兼容），宿主不再做 pet:save-config 节流。
+ * 返回与 browser 版同形的 { setEnabled, celebrate, flush, dispose, getWindow, isOpen }。
+ */
+function createNativePetController(deps, exePath) {
+	const { ipcMain, log, configFile } = deps;
+	const onPetClosed = typeof deps.onPetClosed === "function" ? deps.onPetClosed : null;
+	const onShowMain = typeof deps.onShowMain === "function" ? deps.onShowMain : null;
+	const spawnFn = deps.spawn || require("node:child_process").spawn;
+	const net = deps.net || require("node:net");
+
+	// 命名管道：pid 隔离多实例，rand 防同进程重启用名冲突
+	const pipeName = `\\\\.\\pipe\\wapi-pet-${process.pid}-${Math.random()
+		.toString(36)
+		.slice(2, 10)}`;
+
+	let server = null; // 管道服务端（随子进程生命周期开/关）
+	let socket = null; // exe 连入的连接
+	let child = null; // 当前子进程句柄（含退出中的）
+	let ready = false; // 已收到 evt:ready（isOpen 的依据）
+	let stopping = false; // shutdown 等待 exit 中
+	let pendingSpawn = false; // shutdown 等待期来了 setEnabled(true) → exit 后 respawn
+	let enabledTarget = false; // 开关目标态（判定「意外退出补回执」用）
+	let answeredClosed = false; // exe 已发 evt:closed（防重复回执）
+	let buffer = "";
+
+	const closeServer = () => {
+		if (!server) return;
+		try {
+			server.close();
+		} catch {
+			/* 关闭失败不影响后续 */
+		}
+		server = null;
+	};
+
+	const writeLine = (obj) => {
+		if (!socket) return false;
+		try {
+			socket.write(`${JSON.stringify(obj)}\n`);
+			return true;
+		} catch (e) {
+			log?.error?.("[pet] 管道写入失败", e);
+			return false;
+		}
+	};
+
+	const handleLine = (line) => {
+		let msg;
+		try {
+			msg = JSON.parse(line);
+		} catch {
+			return; // 非 JSON 行忽略（向前兼容）
+		}
+		if (!msg || typeof msg !== "object") return;
+		if (msg.evt === "ready") {
+			ready = true;
+		} else if (msg.evt === "show-main") {
+			// 点击宠物唤回主窗口：与 Electron 模式同一条 onShowMain 链路（main.cjs 强制激活应用）
+			if (onShowMain) onShowMain();
+		} else if (msg.evt === "closed") {
+			// exe 优雅退出回执：与 Electron 模式同一回执链路，App.tsx 把设置开关同步置关
+			answeredClosed = true;
+			if (onPetClosed) onPetClosed();
+		}
+		// hello/未知消息忽略（cmd 均为 host→pet 方向，这里只消费 evt）
+	};
+
+	const spawnExe = () => {
+		const c = spawnFn(exePath, ["--pipe", pipeName, "--config", configFile], {
+			windowsHide: true,
+		});
+		c.on?.("exit", () => {
+			if (child !== c) return;
+			const wantRespawn = pendingSpawn;
+			const wasAnswered = answeredClosed;
+			// 先清句柄再谈 respawn（审查重点 5：仅一个存活子进程）
+			child = null;
+			socket = null;
+			ready = false;
+			stopping = false;
+			pendingSpawn = false;
+			answeredClosed = false;
+			closeServer();
+			if (wantRespawn) {
+				start();
+				return;
+			}
+			// 意外退出（开着却死了、exe 没来得及发 closed）→ 补发回执同步开关；
+			// 用户主动关闭（enabledTarget=false）或已回执过则不补。
+			if (!wasAnswered && enabledTarget && onPetClosed) onPetClosed();
+		});
+		// spawn 失败/进程错误不冒泡到顶层 uncaughtException
+		c.on?.("error", (e) => log?.error?.("[pet] guagua.exe 进程错误", e));
+		child = c;
+	};
+
+	const start = () => {
+		const srv = net.createServer((conn) => {
+			socket = conn;
+			buffer = "";
+			// hello 两字段（无 pipe）：exe 收到后校验/更新 config 路径（与 --config 一致时幂等）
+			writeLine({ cmd: "hello", config: configFile });
+			conn.on?.("data", (chunk) => {
+				buffer += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+				let idx;
+				while ((idx = buffer.indexOf("\n")) >= 0) {
+					const line = buffer.slice(0, idx).trim();
+					buffer = buffer.slice(idx + 1);
+					if (line) handleLine(line);
+				}
+			});
+			// 审查 I-1：异步写失败（exe 已退、管道已断但 exit 未送达的窗口期写 shutdown/celebrate）
+			// 走 error 事件而非 writeLine 的同步 try/catch——不挂监听器就是 uncaughtException →
+			// main.cjs 顶层兜底 process.exit(1) 整应用闪退（2026-09-23 同类事故）。断线场景本就
+			// 由 exe 断线自杀 / child exit 清理兜底，这里只记日志。
+			conn.on?.("error", (e) => log?.error?.("[pet] 管道连接错误", e));
+			// 断线即复位连接态：isOpen 不再陈旧（exe 若仍存活会因断线自杀，exit 走统一清理）
+			conn.on?.("close", () => {
+				if (socket === conn) {
+					socket = null;
+					ready = false;
+				}
+			});
+		});
+		srv.on?.("error", (e) => log?.error?.("[pet] 管道监听失败", e));
+		server = srv;
+		// 先监听、后 spawn：exe 启动即 connect，服务端必须先就绪
+		srv.listen(pipeName, () => {
+			if (server === srv) spawnExe();
+		});
+	};
+
+	const stop = () => {
+		pendingSpawn = false;
+		const c = child;
+		if (!c) {
+			closeServer();
+			return;
+		}
+		stopping = true;
+		// shutdown：写管道（exe 落盘 + 发 closed + ExitProcess(0)）；等 exit，超时强杀兜底
+		writeLine({ cmd: "shutdown" });
+		const killer = setTimeout(() => {
+			try {
+				c.kill();
+			} catch (e) {
+				log?.error?.("[pet] 强杀 guagua.exe 失败", e);
+			}
+		}, NATIVE_KILL_MS);
+		// 不挂住进程退出：Node 侧真退出时管道断开，exe 检测断线自杀（app.cpp exitGracefully）
+		killer.unref?.();
+	};
+
+	const setEnabled = (enabled) => {
+		if (enabled) {
+			enabledTarget = true;
+			if (child) {
+				// 已有存活句柄（正常开态）不重复 spawn；旧进程退出中 → 排队 respawn
+				if (stopping) pendingSpawn = true;
+				return;
+			}
+			start();
+		} else {
+			enabledTarget = false;
+			stop();
+		}
+	};
+
+	// 主窗口 → 主进程的两个通道在 native 模式同样生效（sender 校验与 Electron 模式一致）
+	const getMainWindow = typeof deps.getMainWindow === "function" ? deps.getMainWindow : null;
+	const isMainSender = (event) => {
+		const main = getMainWindow ? getMainWindow() : null;
+		return (
+			Boolean(main) && !main.isDestroyed?.() && event.sender === main.webContents
+		);
+	};
+	ipcMain?.on?.("petwin:set-enabled", (event, enabled) => {
+		if (!isMainSender(event)) return;
+		setEnabled(Boolean(enabled));
+	});
+	ipcMain?.on?.("petwin:celebrate", (event) => {
+		if (!isMainSender(event)) return;
+		writeLine({ cmd: "celebrate" });
+	});
+
+	return {
+		setEnabled,
+		celebrate: () => writeLine({ cmd: "celebrate" }),
+		flush: () => {}, // native 模式配置由 exe 自读写（exitGracefully 落盘），宿主无节流写盘
+		dispose: () => {
+			enabledTarget = false;
+			stop();
+		},
+		getWindow: () => null, // native 模式无 BrowserWindow
+		isOpen: () => ready,
+	};
+}
+
+/**
+ * BrowserWindow fallback 控制器（原实现整体，非 win32 / exe 缺失时的兜底路径，E2E 13 个 spec 不改的保证）。
+ * 依赖注入便于单测；所有 IPC 均校验 event.sender（主窗口请求与宠物窗口请求分开校验）。
+ */
+function createBrowserPetController(deps = {}) {
 	// 解构放在函数体内而不是参数表：参数表里带默认值（platform = ...）会让 tsc 推断出参数对象类型，
 	// 测试里传 mock 依赖会被多余属性检查拦下（报 “不存在于类型 { platform?: Platform }”）。
 	const {
@@ -400,9 +638,30 @@ function setupPetWindow(deps = {}) {
 	};
 }
 
+/**
+ * 装配宠物窗口（对外唯一入口，main.cjs 装配点零变化）：
+ * win32 且原生 exe 存在 → native 主路径（spawn guagua.exe + 命名管道）；
+ * 否则 → BrowserWindow fallback（原路径，对外接口同形 { setEnabled, celebrate, flush, dispose, getWindow, isOpen }）。
+ */
+function setupPetWindow(deps = {}) {
+	const platform = deps.platform || process.platform;
+	const exePath = resolveNativeExe({
+		platform,
+		isPackaged: deps.isPackaged ?? deps.app?.isPackaged ?? false,
+		resourcesPath: deps.resourcesPath || process.resourcesPath,
+		existsSync: deps.existsSync,
+	});
+	if (exePath) {
+		deps.log?.info?.(`[pet] 原生宠物 exe 就绪，走 native 主路径: ${exePath}`);
+		return createNativePetController(deps, exePath);
+	}
+	return createBrowserPetController(deps);
+}
+
 module.exports = {
 	collectScreens,
 	createConfigStore,
+	resolveNativeExe,
 	setupPetWindow,
 	PET_BASE_W,
 	PET_BASE_H,

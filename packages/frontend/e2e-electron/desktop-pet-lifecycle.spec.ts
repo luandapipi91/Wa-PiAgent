@@ -144,6 +144,43 @@ test.describe.serial("宠物窗口销毁路径", () => {
 		expect(abnormal()).toEqual([]);
 	});
 
+	// 任务 12 追加（不改以上既有断言）：E2E 环境未构建 native/pet/dist/guagua.exe 时，
+	// setupPetWindow 必须走 BrowserWindow fallback——getWindow() 能拿到真 Electron 宠物窗口。
+	// native 模式无 BrowserWindow（getWindow() 恒 null），故「pet.html BrowserWindow 存在」
+	// 即 fallback 生效的直接证据；需真实 Electron 环境验证。
+	test("无原生 exe 时走 fallback：getWindow() 返回 Electron 宠物窗口", async () => {
+		// 前置证据：主进程内真实调用 resolveNativeExe()（开发态探测 native/pet/dist/guagua.exe）。
+		// 本机若跑过 bun run build:native 则 native 主路径接管，前提不成立 → 跳过
+		// （native 路径回环由 packages/desktop/tests/native-pet.pipe.test.ts 集成覆盖）。
+		const exeFound = await app.evaluate(({ app: electronApp }) => {
+			const pw = require(require("path").join(electronApp.getAppPath(), "src", "pet-window.cjs"));
+			return pw.resolveNativeExe() !== null;
+		});
+		test.skip(exeFound, "本环境存在原生 exe（走 native 主路径），fallback 断言前提不成立");
+
+		await main.evaluate(() => window.waPiPet?.setEnabled(true));
+		const pet = await findPetWindow();
+		await expect
+			.poll(async () => pet.evaluate(() => document.visibilityState), {
+				timeout: 20_000,
+			})
+			.toBe("visible");
+		const isElectronPet = await app.evaluate(({ BrowserWindow, webContents }) => {
+			const wc = webContents
+				.getAllWebContents()
+				.find((c) => c.getURL().includes("pet.html"));
+			return Boolean(wc && BrowserWindow.fromWebContents(wc));
+		});
+		expect(isElectronPet).toBe(true);
+
+		// 清理：关掉宠物，不干扰后续用例
+		await main.evaluate(() => window.waPiPet?.setEnabled(false));
+		await expect
+			.poll(async () => petExists(), { timeout: 15_000 })
+			.toBe(false);
+		expect(abnormal()).toEqual([]);
+	});
+
 	test("应用退出（销毁存量可见窗口）不产生主进程未捕获异常", async () => {
 		// 先确保有一个正在显示的宠物窗口
 		await main.evaluate(() => window.waPiPet?.setEnabled(true));
