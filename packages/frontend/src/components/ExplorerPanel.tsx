@@ -37,6 +37,12 @@ function normalizePath(p: string): string {
 	return n.length > 1 ? n.replace(/\/+$/, "") : n;
 }
 
+/** p 是否为 ancestor 的子孙：树内路径均由 joinPath 产出，边界分隔符恒为 "/"
+ *  （"src2/x" 不是 "src" 的子孙） */
+export function isDescendantPath(p: string, ancestor: string): boolean {
+	return p.startsWith(ancestor + "/");
+}
+
 /** 右键菜单：多选（sel.length > 1）时只显示「分享所选」，单选时显示原菜单 + 「分享」 */
 function ExplorerContextMenu({
 	x,
@@ -602,13 +608,22 @@ export function ExplorerPanel({
 		(node: FlatNode, e: React.MouseEvent) => {
 			// Ctrl/Cmd+点击：toggle 进出选中集（目录不展开，避免与多选冲突）
 			if (e.metaKey || e.ctrlKey) {
+				const path = node.entry.path;
 				setSelectedPaths((prev) => {
 					const next = new Set(prev);
-					if (next.has(node.entry.path)) next.delete(node.entry.path);
-					else next.add(node.entry.path);
+					if (next.has(path)) {
+						next.delete(path);
+						return next;
+					}
+					// 选中集不含父子同选：最后选中胜出——新节点的祖先与子孙一并退出
+					for (const q of prev) {
+						if (isDescendantPath(q, path) || isDescendantPath(path, q))
+							next.delete(q);
+					}
+					next.add(path);
 					return next;
 				});
-				lastSelectedRef.current = node.entry.path;
+				lastSelectedRef.current = path;
 				return;
 			}
 			// Shift+点击：从锚点到当前节点按 flatList 索引区间连选（经 latest ref 读最新列表）
@@ -622,7 +637,11 @@ export function ExplorerPanel({
 				if (startIdx !== -1 && endIdx !== -1) {
 					const [lo, hi] =
 						startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
-					setSelectedPaths(new Set(list.slice(lo, hi + 1).map((n) => n.entry.path)));
+					// 块内父目录胜出：已被选中祖先覆盖的子孙不再单独选中
+					const range = list.slice(lo, hi + 1).map((n) => n.entry.path);
+					setSelectedPaths(
+						new Set(range.filter((p) => !range.some((q) => isDescendantPath(p, q)))),
+					);
 				}
 				return;
 			}

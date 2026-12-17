@@ -5,7 +5,7 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { VirtuosoMockContext } from "react-virtuoso";
 import { _setFsTransport } from "../fs-client";
 import { _setShareTransport } from "../share-client";
-import { ExplorerPanel } from "./ExplorerPanel";
+import { ExplorerPanel, isDescendantPath } from "./ExplorerPanel";
 
 // 虚拟化列表在 happy-dom 无布局：必须用 VirtuosoMockContext 提供视口/行高测量值才渲染行
 function renderExplorer(ui: ReactElement) {
@@ -355,4 +355,101 @@ test("多选后无修饰键点击目录：清除多选、单选该目录（原�
 	fireEvent.click(src);
 	expect(a.dataset.selected).toBe("false");
 	expect(src.dataset.selected).toBe("true");
+});
+
+// 嵌套目录 mock：/proj → [src, a.ts]；/proj/src → [x.ts, y.ts]（按请求 path 分流）
+function mockNestedDir() {
+	_setFsTransport({
+		get: async () => ({}),
+		post: async (path: string, body?: unknown) => {
+			if (path !== "/api/fs/list-dir") return {};
+			const reqPath = (body as { path?: string } | undefined)?.path;
+			return {
+				entries:
+						reqPath === "/proj/src"
+							? [
+									{ name: "x.ts", isDir: false },
+									{ name: "y.ts", isDir: false },
+								]
+								: [
+									{ name: "src", isDir: true },
+									{ name: "a.ts", isDir: false },
+								],
+			};
+		},
+		del: async () => ({}),
+	});
+}
+
+test("isDescendantPath：直接/深层子孙为 true，自身、同级与前缀名兄弟为 false", () => {
+	expect(isDescendantPath("/proj/src/x.ts", "/proj/src")).toBe(true);
+	expect(isDescendantPath("/proj/src/lib/deep.ts", "/proj/src")).toBe(true);
+	expect(isDescendantPath("/proj/src", "/proj/src")).toBe(false);
+	expect(isDescendantPath("/proj/src2/x.ts", "/proj/src")).toBe(false);
+	expect(isDescendantPath("/proj/other.ts", "/proj/src")).toBe(false);
+});
+
+test("Ctrl+点击子文件：已选中的父目录退出选中（最后选中胜出）", async () => {
+	mockNestedDir();
+	renderExplorer(<ExplorerPanel workspaceDir="/proj" onOpenFile={() => {}} />);
+	await waitFor(() => expect(screen.getByText("src")).toBeTruthy());
+	// 普通点击 src：选中 + 展开
+	fireEvent.click(nodeOf("src"));
+	await waitFor(() => expect(screen.getByText("x.ts")).toBeTruthy());
+	const dir = nodeOf("src");
+	const x = nodeOf("x.ts");
+	const y = nodeOf("y.ts");
+	expect(dir.dataset.selected).toBe("true");
+
+	fireEvent.click(x, { ctrlKey: true });
+	expect(dir.dataset.selected).toBe("false");
+	expect(x.dataset.selected).toBe("true");
+
+	fireEvent.click(y, { ctrlKey: true });
+	expect(x.dataset.selected).toBe("true");
+	expect(y.dataset.selected).toBe("true");
+	expect(dir.dataset.selected).toBe("false");
+
+	// 再 Ctrl+点击 x 移出：只剩 y，父目录不复活
+	fireEvent.click(x, { ctrlKey: true });
+	expect(x.dataset.selected).toBe("false");
+	expect(y.dataset.selected).toBe("true");
+	expect(dir.dataset.selected).toBe("false");
+});
+
+test("Ctrl+点击父目录：已选中的子孙退出选中", async () => {
+	mockNestedDir();
+	renderExplorer(<ExplorerPanel workspaceDir="/proj" onOpenFile={() => {}} />);
+	await waitFor(() => expect(screen.getByText("src")).toBeTruthy());
+	fireEvent.click(nodeOf("src"));
+	await waitFor(() => expect(screen.getByText("y.ts")).toBeTruthy());
+	const dir = nodeOf("src");
+	const x = nodeOf("x.ts");
+	const y = nodeOf("y.ts");
+
+	fireEvent.click(x, { ctrlKey: true });
+	fireEvent.click(y, { ctrlKey: true });
+	expect(x.dataset.selected).toBe("true");
+	expect(y.dataset.selected).toBe("true");
+
+	// Ctrl+点击父目录：两个子文件退出，只剩父目录
+	fireEvent.click(dir, { ctrlKey: true });
+	expect(dir.dataset.selected).toBe("true");
+	expect(x.dataset.selected).toBe("false");
+	expect(y.dataset.selected).toBe("false");
+});
+
+test("Shift+连选含父目录：父目录保留，其子孙不选中", async () => {
+	mockNestedDir();
+	renderExplorer(<ExplorerPanel workspaceDir="/proj" onOpenFile={() => {}} />);
+	await waitFor(() => expect(screen.getByText("src")).toBeTruthy());
+	// 普通点击 src：锚点 = src，并展开
+	fireEvent.click(nodeOf("src"));
+	await waitFor(() => expect(screen.getByText("y.ts")).toBeTruthy());
+
+	// Shift+点击 y：区间 [src, x, y]，块内父目录胜出
+	fireEvent.click(nodeOf("y.ts"), { shiftKey: true });
+	expect(nodeOf("src").dataset.selected).toBe("true");
+	expect(nodeOf("x.ts").dataset.selected).toBe("false");
+	expect(nodeOf("y.ts").dataset.selected).toBe("false");
 });
