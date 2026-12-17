@@ -970,8 +970,19 @@ export function ShareSection() {
 					data-testid="share-space-modal"
 				>
 					<div className="flex flex-col gap-3 p-4">
-						<div className="text-sm font-bold text-primary">
-							{t("settings.share.spaceAdd")}
+						<div className="flex items-center justify-between">
+							<div className="text-sm font-bold text-primary">
+								{t("settings.share.spaceAdd")}
+							</div>
+							<button
+								type="button"
+								onClick={() => setAddSpaceOpen(false)}
+								className="w-7 h-7 rounded-sm flex items-center justify-center text-secondary hover:text-primary hover:bg-surface cursor-pointer text-lg leading-none"
+								data-testid="share-space-close"
+								aria-label={t("common.close")}
+							>
+								✕
+							</button>
 						</div>
 						<label className="flex flex-col gap-1">
 							<span className="text-xs text-secondary">

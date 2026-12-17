@@ -752,6 +752,38 @@ test("新增空间：弹窗填名称（项目名自动建议可改）→ 提交�
 	await waitFor(() => expect(shareSpacesFactoryMock).toHaveBeenCalledTimes(2));
 });
 
+// 打开「新增空间」弹窗的公共前置：切 CF 渠道 → 等空间列表 → 点新增
+async function openAddSpaceModal() {
+	getMock.mockImplementation(async (path: string) =>
+		path === "/api/settings/share"
+			? { share: { hasToken: true, channel: "cloudflare" } }
+			: {},
+	);
+	shareSpacesFactoryMock.mockResolvedValue(cfSpaces);
+	render(<ShareSection />);
+	await screen.findByTestId("share-section");
+	fireEvent.click(screen.getByTestId("share-channel-cloudflare"));
+	await screen.findByTestId("share-spaces");
+	fireEvent.click(screen.getByTestId("share-space-add"));
+	await screen.findByTestId("share-space-modal");
+}
+
+test("新增空间弹窗：有可见的关闭按钮，点击后关闭弹窗", async () => {
+	await openAddSpaceModal();
+	const closeBtn = screen.getByTestId("share-space-close");
+	// 无障碍名称走 common.close 国际化，而非硬编码中文
+	expect(closeBtn.getAttribute("aria-label")).toBe("关闭");
+	fireEvent.click(closeBtn);
+	await waitFor(() => expect(screen.queryByTestId("share-space-modal")).toBeNull());
+});
+
+test("新增空间弹窗：创建按钮文案已国际化，不显示原始 i18n key", async () => {
+	await openAddSpaceModal();
+	const text = (screen.getByTestId("share-space-submit") as HTMLButtonElement).textContent ?? "";
+	expect(text).not.toContain("settings.share");
+	expect(text).toBe("创建空间");
+});
+
 test("删除空间：确认弹窗后调用删除，toast 展示「不删云端」提示", async () => {
 	getMock.mockImplementation(async (path: string) =>
 		path === "/api/settings/share"

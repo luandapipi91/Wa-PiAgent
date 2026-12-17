@@ -1108,6 +1108,7 @@ const zh = {
 			spaceDeleteConfirm:
 				"仅删除本地空间映射，云端 Pages 项目不受影响。确定删除？",
 			spaceDeleted: "空间已删除（云端项目不受影响）",
+			spaceCreate: "创建空间",
 			spaceCreated: "空间已创建",
 			spaceHasSharesTitle: "该空间下还有分享，请先清空",
 		},

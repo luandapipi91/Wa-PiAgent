@@ -10,6 +10,8 @@ import { saveProvider } from "./helpers";
 // 3. 点击删除 → POST /api/share/delete 被调（携带 id）→ 再次 list 返回 1 条 → 列表剩 1 行
 // 4. pending>0 时显示「N 项变更未部署」；点击立即部署 → POST /api/share/deploy 被调 → 提示消失
 // 5. 清空：点击清空 → POST /api/share/clear 被调 → 列表回到「暂无分享」
+// 6. 新增空间弹窗（CF 渠道）：创建按钮文案已国际化（不显示原始 key）、标题栏有可见关闭按钮
+//    且点击后关闭；ESC 关闭路径仍可用
 //
 // 约定：
 // - kernel 对 EdgeOne 的 fetch 是服务端的，Playwright 拦不到；这里用 page.route 在浏览器侧
@@ -251,5 +253,54 @@ test.describe.serial("分享管理（设置-分享 tab）", () => {
 		// 空列表：显示「暂无分享」，清空按钮随列表一起隐藏
 		await expect(page.getByTestId("share-manage")).toContainText("暂无分享");
 		await expect(page.getByTestId("share-clear")).toHaveCount(0);
+	});
+
+	test("新增空间弹窗：创建按钮已国际化、有可见关闭按钮且可关闭（点 ✕ / ESC）", async ({ page }) => {
+		const state = makeState();
+		await mockShareApi(page, state);
+		// 空间列表走浏览器侧 mock：隔离 kernel 不拦截时 /api/share/spaces 会真打到 CF 配置流程
+		await page.route("**/api/share/spaces", (route) =>
+			route.fulfill({
+				contentType: "application/json",
+				body: JSON.stringify({
+					spaces: [
+						{
+							id: "default",
+							name: "默认空间",
+							projectName: "wapi-share-default",
+							createdAt: Date.parse("2026-12-17T00:00:00Z"),
+							shareCount: 0,
+						},
+					],
+				}),
+			}),
+		);
+		await openShareSection(page);
+		await page.getByTestId("share-tab-settings").click();
+		await page.getByTestId("share-channel-cloudflare").check();
+		await expect(page.getByTestId("share-spaces")).toBeVisible();
+
+		await page.getByTestId("share-space-add").click();
+		await expect(page.getByTestId("share-space-modal")).toBeVisible();
+
+		// 创建按钮文案已国际化：不显示原始 i18n key
+		const submit = page.getByTestId("share-space-submit");
+		await expect(submit).toHaveText("创建空间");
+		await expect(submit).not.toContainText("settings.share");
+
+		// 标题栏有可见关闭按钮，aria-label 走 common.close（中文）
+		const close = page.getByTestId("share-space-close");
+		await expect(close).toBeVisible();
+		await expect(close).toHaveAttribute("aria-label", "关闭");
+
+		// 点 ✕ 关闭
+		await close.click();
+		await expect(page.getByTestId("share-space-modal")).toHaveCount(0);
+
+		// 重开后 ESC 关闭路径仍可用（Modal 默认 closeOnEsc）
+		await page.getByTestId("share-space-add").click();
+		await expect(page.getByTestId("share-space-modal")).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(page.getByTestId("share-space-modal")).toHaveCount(0);
 	});
 });

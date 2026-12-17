@@ -1143,6 +1143,7 @@ const en = {
 			spaceDeleteConfirm:
 				"Only removes the local space mapping; the cloud Pages project is untouched. Delete?",
 			spaceDeleted: "Space removed (cloud project untouched)",
+			spaceCreate: "Create space",
 			spaceCreated: "Space created",
 			spaceHasSharesTitle:
 				"This space still has shares — clear them before deleting",
