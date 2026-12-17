@@ -759,3 +759,78 @@ describe("POST/PUT 校验", () => {
 		});
 	});
 });
+
+describe("继承上下文字段透传（inheritContext / contextEpoch）", () => {
+	/** 回读任务（GET 列表按 id 找）：断言落盘值而非单次响应体 */
+	async function readTask(base: string, id: string) {
+		const { body } = await json(base, "/api/scheduled-tasks");
+		return (body.tasks as ScheduledTask[]).find((t) => t.id === id);
+	}
+
+	const baseTask = {
+		schedule: { type: "daily", time: "09:00" },
+		agentId: "agent-1",
+		prompt: "x",
+		projectId: "pa",
+	};
+
+	test("POST 透传 inheritContext/contextEpoch；缺省分别为 true/1", async () => {
+		await withServer(async (base) => {
+			// 显式传 inheritContext:false + contextEpoch:2 → 原样落盘
+			const { body: created } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({
+					...baseTask,
+					name: "不继承",
+					inheritContext: false,
+					contextEpoch: 2,
+				}),
+			});
+			// 创建响应本身也带两字段（与 GET 回读一致，前端存后无需再猜）
+			expect(created.task.inheritContext).toBe(false);
+			expect(created.task.contextEpoch).toBe(2);
+			const off = await readTask(base, created.task.id);
+			expect(off?.inheritContext).toBe(false);
+			expect(off?.contextEpoch).toBe(2);
+
+			// 不传 → 缺省 true / 1
+			const { body: plain } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({ ...baseTask, name: "默认继承" }),
+			});
+			expect(plain.task.inheritContext).toBe(true);
+			expect(plain.task.contextEpoch).toBe(1);
+			const on = await readTask(base, plain.task.id);
+			expect(on?.inheritContext).toBe(true);
+			expect(on?.contextEpoch).toBe(1);
+		});
+	});
+
+	test("PUT 只传 enabled 时不清掉 inheritContext/contextEpoch", async () => {
+		await withServer(async (base) => {
+			const { body: created } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({
+					...baseTask,
+					name: "只改开关",
+					inheritContext: false,
+					contextEpoch: 2,
+				}),
+			});
+			const { status, body: updated } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent(created.task.id)}`,
+				{ method: "PUT", body: JSON.stringify({ enabled: false }) },
+			);
+			expect(status).toBe(200);
+			expect(updated.task.enabled).toBe(false);
+			expect(updated.task.inheritContext).toBe(false);
+			expect(updated.task.contextEpoch).toBe(2);
+
+			// 落盘也未被复位（回读确认）
+			const back = await readTask(base, created.task.id);
+			expect(back?.inheritContext).toBe(false);
+			expect(back?.contextEpoch).toBe(2);
+		});
+	});
+});

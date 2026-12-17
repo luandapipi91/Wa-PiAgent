@@ -73,6 +73,10 @@ export function createSchedulerRoutes(
 						agentId: body.agentId,
 						model: typeof body.model === "string" ? body.model : undefined,
 						enabled: body.enabled ?? true,
+						// 继承字段：未传按缺省（继承开 / 第 1 代）落盘
+						inheritContext: body.inheritContext ?? true,
+						contextEpoch:
+							typeof body.contextEpoch === "number" ? body.contextEpoch : 1,
 						projectId,
 						prompt: body.prompt,
 					},
@@ -109,6 +113,9 @@ export function createSchedulerRoutes(
 						agentId: body.agentId,
 						model: typeof body.model === "string" ? body.model : undefined,
 						enabled: body.enabled ?? true,
+						inheritContext: body.inheritContext ?? true,
+						contextEpoch:
+							typeof body.contextEpoch === "number" ? body.contextEpoch : 1,
 						projectId,
 						prompt: body.prompt,
 					});
@@ -139,6 +146,10 @@ export function createSchedulerRoutes(
 				// model null（前端「跟随默认」）归一为 undefined，保持存储里 model 仅 string|undefined
 				model: typeof merged.model === "string" ? merged.model : undefined,
 				enabled: merged.enabled ?? true,
+				// 继承字段回写合并结果：body 未传时沿用原任务（已在上面合并进 merged），不清成默认值
+				inheritContext: merged.inheritContext ?? true,
+				contextEpoch:
+					typeof merged.contextEpoch === "number" ? merged.contextEpoch : 1,
 				projectId: merged.projectId,
 				prompt: merged.prompt,
 			});

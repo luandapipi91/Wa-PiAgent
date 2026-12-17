@@ -85,6 +85,7 @@ import {
 	KERNEL_INFO_FILE,
 	assertBunVersionOrExit,
 	ensureBunBeBunEnv,
+	buildContextInheritPrefix,
 } from "@wa-pi/shared";
 import { KernelError, toKernelPayload } from "./kernel-error";
 import { restoreWatchers } from "./knowledge/watcher";
@@ -821,7 +822,7 @@ export async function startKernel(opts?: {
 			try {
 				// 1. 准备会话：继承开且同代际会话已存在 → 复用（保留历史，先拆掉残留进程）；
 				//    否则新建（默认工作区需先生成 workdir 子目录）。
-				const { sessionId, createdAt } = await prepareSchedulerSession(
+				const { sessionId, createdAt, hasHistory } = await prepareSchedulerSession(
 					{
 						loadSessions: async () => (await projectStore.load()).sessions,
 						isSystemProject: projectId === SYSTEM_PROJECT_ID,
@@ -835,8 +836,8 @@ export async function startKernel(opts?: {
 						disposeSession: (id) => agentManager.disposeSession(id),
 						// 任务被移动到别的项目后复用同一会话：先把会话归属改到新项目，
 						// 否则 agent 侧仍按旧归属算 cwd（会污染新项目目录）
-						setSessionProjectId: (id, projectId) =>
-							projectStore.setSessionProjectId(id, projectId),
+						setSessionProjectId: (id, nextProjectId) =>
+							projectStore.setSessionProjectId(id, nextProjectId),
 					},
 					// projectId 传归一后的值（缺省项目即默认工作区），与上面判定同一口径
 					{
@@ -917,6 +918,13 @@ export async function startKernel(opts?: {
 					const projectCwd = projects.find((p) => p.id === projectId)?.cwd;
 					const skills = await channelManager.loadSkillContents(projectCwd);
 					promptToSend = expandSkillTokens(promptToSend, skills);
+				}
+				// 继承上下文：复用历史会话时，在指令前加一段说明提醒「上文是历史，以本次为准」。
+				// 前缀拼在技能展开之后（技能标记已解析完毕），@im-push-to 解析在第 2 步用的是
+				// 未加前缀的原文，不受影响。
+				const inheritPrefix = buildContextInheritPrefix(task, hasHistory);
+				if (inheritPrefix) {
+					promptToSend = `${inheritPrefix}\n\n${promptToSend}`;
 				}
 				// 取消检查点：等待期间被请求取消 → 让会话收敛（中止已由 scheduler 发出）
 				if (ctx.isCancelled()) {

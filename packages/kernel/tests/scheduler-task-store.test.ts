@@ -160,6 +160,33 @@ describe("update/remove/findById", () => {
 		expect(found?.task.prompt).toBe("p2");
 		expect(found?.projectId).toBe("pa");
 	});
+	test("update 只改 name 时不清掉 inheritContext/contextEpoch（回退原值）", async () => {
+		const store = createFolderTaskStore({ projectsProvider: projects });
+		const t = await store.create(
+			{
+				...DATA,
+				prompt: "p",
+				projectId: "pa",
+				inheritContext: false,
+				contextEpoch: 2,
+			},
+			"pa",
+		);
+		// 只改 name：projectId 传空串模拟「未传」（与 inheritContext/contextEpoch 同一兑底路径）
+		const updated = await store.update(t.id, {
+			...DATA,
+			name: "改名后",
+			prompt: "p",
+			projectId: "",
+		});
+		expect(updated?.name).toBe("改名后");
+		expect(updated?.inheritContext).toBe(false);
+		expect(updated?.contextEpoch).toBe(2);
+		const found = await store.findById(t.id);
+		expect(found?.task.inheritContext).toBe(false);
+		expect(found?.task.contextEpoch).toBe(2);
+		expect(found?.task.projectId).toBe("pa");
+	});
 	test("remove 不存在的 id 返回 false", async () => {
 		const store = createFolderTaskStore({ projectsProvider: projects });
 		expect(await store.remove("不存在")).toBe(false);

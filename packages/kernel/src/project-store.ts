@@ -255,8 +255,10 @@ export class ProjectStore {
 		});
 	}
 
-	/** 纠正会话归属项目（agent:prompt 一致性：占位会话被另一项目接管时以请求为准）。
-	 *  仅用于无真实内容的占位会话；真实会话跨项目由上层拒绝，不调用本方法。 */
+	/** 纠正会话归属项目。两类调用方：
+	 *  1) 占位会话被另一项目接管（agent:prompt 一致性，以请求为准）；
+	 *  2) 定时任务的真实会话被复用时，任务已移动到别的项目——先把会话归属改到新项目，
+	 *     否则 agent 侧仍按旧归属算 cwd（会污染目录）。 */
 	async setSessionProjectId(id: string, projectId: string): Promise<void> {
 		return this.serialized(async () => {
 			const data = await this.loadStrict();
