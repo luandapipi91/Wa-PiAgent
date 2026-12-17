@@ -266,3 +266,45 @@ test("switchMethod 带 draft：重新发起的登录仍走草稿（不写 auth.j
     { method: "post", path: "/api/providers/radius/login", body: { prefer: "browser", draft: true } },
   ]);
 });
+
+// ===== 受理响应与 SSE 相位帧的到达顺序 =====
+
+test("SSE 的 error 先于 HTTP 受理响应到达：错误不能被抹成「已登录」", async () => {
+  // 受理响应挂起：模拟 SSE 帧比 HTTP 回包先到（内核里登录一启动就失败时必然如此）
+  let release!: (v: any) => void;
+  postResult = new Promise<any>((r) => {
+    release = r;
+  });
+  const pending = useProvidersStore.getState().login("radius");
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login", slug: "radius", loginId: "l1", phase: "error",
+    message: "Cannot find module 'radius.ts'",
+  } as any);
+  release({ loginId: "l1" });
+  await pending;
+  const s = useProvidersStore.getState().loginStates.radius;
+  // 弹窗的 done 判定 = !pending && !error && !prompt && !device：
+  // error 被清掉就恰好显示「✓ 已登录」，把登录失败伪装成成功
+  expect(s?.error).toBe("Cannot find module 'radius.ts'");
+  expect(s?.pending).toBe(false);
+  // loginId 仍要写回：用户点取消时才能取消内核里的会话
+  expect(s?.loginId).toBe("l1");
+});
+
+test("受理响应到达时会话仍在进行：写回 loginId，不破坏已到达的相位", async () => {
+  let release!: (v: any) => void;
+  postResult = new Promise<any>((r) => {
+    release = r;
+  });
+  const pending = useProvidersStore.getState().login("radius");
+  useProvidersStore.getState().setLoginEvent({
+    type: "provider:login", slug: "radius", loginId: "l2", phase: "prompt",
+    prompt: { promptId: "p1", kind: "select", message: "Sign in to Radius:" },
+  } as any);
+  release({ loginId: "l2" });
+  await pending;
+  const s = useProvidersStore.getState().loginStates.radius;
+  expect(s?.loginId).toBe("l2");
+  expect(s?.pending).toBe(true);
+  expect(s?.prompt?.promptId).toBe("p1");
+});

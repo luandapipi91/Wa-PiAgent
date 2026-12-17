@@ -441,6 +441,11 @@ export class LoginManager {
 				Promise.all([
 					import("@earendil-works/pi-ai/models"),
 					import("@earendil-works/pi-ai/providers/all"),
+					// 打包产物（bun --compile）里 pi 用变量说明符动态 import 各家 OAuth 流程，
+					// 虚拟文件系统上没有这些文件 → 点登录立刻 "Cannot find module 'B:\\~BUN\\root\\radius.ts'"
+					// （源码形态不复现）。bun-oauth 是 pi 为单文件二进制提供的静态注册入口；
+					// 源码形态下调用它只是换成同一份静态 import，无副作用。
+					import("@earendil-works/pi-ai/bun-oauth").then((m) => m.registerBunOAuthFlows()),
 				]),
 				timeoutMs,
 				`登录模块加载超时（${Math.round(timeoutMs / 1000)}s）`,

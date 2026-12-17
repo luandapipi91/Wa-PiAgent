@@ -23,6 +23,8 @@ import {
 const KERNEL_PKG_DIR = join(import.meta.dir, "..");
 const cleanup: string[] = [];
 let child: ChildProcess | null = null;
+/** 第一个用例启动的编译产物端口；后续用例复用同一个进程，不重复编译 */
+let port = 0;
 
 afterAll(async () => {
   if (child && !child.killed) {
@@ -105,7 +107,7 @@ test(
     cleanup.push(waDir);
     const webDir = join(waDir, "web");
     mkdirSync(webDir, { recursive: true });
-    const port = await freePort();
+    port = await freePort();
 
     let output = "";
     child = spawn(outfile, [], {
@@ -148,4 +150,84 @@ test(
     expect(readFileSync(webAccessExt, "utf8").length).toBeGreaterThan(sourceLen);
   },
   180000,
+);
+
+test(
+  "打包形态：账号登录能加载 OAuth 流程（首个相位是选登录方式，而不是 Cannot find module）",
+  async () => {
+    if (!port) {
+      console.warn("[skip] 编译产物未启动（上一个用例被跳过）——跳过本冒烟。");
+      return;
+    }
+    // 先连上 SSE 再发起登录：pi 用变量说明符动态 import 各家 OAuth 流程，
+    // bun --compile 产物里这些文件不在虚拟文件系统上 → 点登录立刻报
+    // Cannot find module 'B:\\~BUN\\root\\radius.ts'（源码形态不复现）。
+    // 能收到「选登录方式」的 prompt = OAuth 流程模块已随产物打进去并能加载。
+    // fetch 在收到响应头时返回，此时服务端已把本连接挂上事件总线，后续帧不会漏。
+    const ac = new AbortController();
+    const sse = await fetch(`http://127.0.0.1:${port}/api/events`, {
+      signal: ac.signal,
+    });
+    expect(sse.ok).toBe(true);
+    const frames: any[] = [];
+    const reading = (async () => {
+      const reader = sse.body!.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let idx: number;
+          while ((idx = buf.indexOf("\n\n")) >= 0) {
+            const frame = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            for (const line of frame.split("\n")) {
+              if (!line.startsWith("data: ")) continue;
+              try {
+                frames.push(JSON.parse(line.slice(6)));
+              } catch {
+                /* 非 JSON 帧 */
+              }
+            }
+          }
+        }
+      } catch {
+        /* 被 abort：正常收尾 */
+      }
+    })();
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/providers/radius/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(res.status).toBe(200);
+      const { loginId } = (await res.json()) as { loginId: string };
+      const mine = () =>
+        frames.filter((f) => f.type === "provider:login" && f.loginId === loginId);
+      // 首个相位要等登录模块动态 import（产物内 15s 超时兜底），轮询而不是固定 sleep
+      const deadline = Date.now() + 30000;
+      while (Date.now() < deadline && mine().length === 0) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const first = mine()[0];
+      expect(first, JSON.stringify(mine())).toBeDefined();
+      expect(first.phase, JSON.stringify(first)).toBe("prompt");
+      expect(first.prompt?.options?.map((o: any) => o.id)).toEqual([
+        "browser",
+        "device-code",
+      ]);
+      // 收尾：取消会话（停在选登录方式这一步不占端口，但不能留着等 TTL）
+      await fetch(
+        `http://127.0.0.1:${port}/api/providers/radius/login/${loginId}/cancel`,
+        { method: "POST" },
+      );
+    } finally {
+      ac.abort();
+      await reading;
+    }
+  },
+  60000,
 );

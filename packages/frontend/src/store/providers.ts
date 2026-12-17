@@ -182,18 +182,25 @@ export const useProvidersStore = create<ProvidersState>((set, get) => ({
         ? { ...(prefer ? { prefer } : {}), ...(options?.draft ? { draft: true } : {}) }
         : undefined,
       )) as { loginId?: string };
-      set((s) => ({
-        loginStates: {
-          ...s.loginStates,
-          // error 清掉：切换登录方式时旧会话的「已取消」可能刚好报到，
-          // 不能让它挂在新会话上
-          [slug]: {
-            ...(s.loginStates[slug] ?? { pending: true }),
-            error: undefined,
-            loginId: res?.loginId,
+      set((s) => {
+        const cur = s.loginStates[slug];
+        // SSE 的终态帧（error / ok）可能先于本次 HTTP 受理响应到达——内核里登录一启动
+        // 就失败时必然如此。会话已结束就只补 loginId、保留终态：此时若照常清 error，
+        // 会留下 pending=false + error=undefined，恰好命中弹窗的「✓ 已登录」判定，
+        // 把登录失败显示成登录成功（打包版 Radius 登录事故）。
+        const settled = cur !== undefined && !cur.pending;
+        return {
+          loginStates: {
+            ...s.loginStates,
+            [slug]: {
+              ...(cur ?? { pending: true }),
+              // 会话仍在进行：清掉旧会话迟到的「已取消」，不能让它挂在新会话上
+              ...(settled ? {} : { error: undefined }),
+              loginId: res?.loginId,
+            },
           },
-        },
-      }));
+        };
+      });
     } catch (e) {
       set((s) => ({
         loginStates: {
