@@ -1,0 +1,50 @@
+/**
+ * 定时任务执行前的会话准备：决定本次执行复用已有会话（继承上下文）还是新建会话。
+ *
+ * 规则集中在 @wa-pi/shared 的 buildSchedulerSessionId（继承开用代际号、关用时间戳），
+ * 这里只负责「查会话是否存在 → 建目录 / 拆残留进程」这些带副作用的编排，
+ * 不依赖 kernel 的 index.ts（真实依赖由调用方以 deps 注入，便于单测）。
+ */
+import { buildSchedulerSessionId } from "@wa-pi/shared";
+import type { ScheduledTask } from "@wa-pi/shared";
+
+export interface SchedulerSessionDeps {
+	/** 读取已有会话（只用到 id） */
+	loadSessions(): Promise<{ id: string }[]>;
+	/** 任务是否归属默认工作区（默认工作区需要为每个新会话建 workdir 子目录） */
+	isSystemProject: boolean;
+	/** 为新会话创建默认工作区的 workdir 子目录 */
+	makeWorkdir(createdAt: number): Promise<void>;
+	/** 会话进程是否还活着 */
+	isSessionAlive(sessionId: string): boolean;
+	/** 拆掉会话进程（复用会话前先清掉上次执行的残留进程） */
+	disposeSession(sessionId: string): Promise<void>;
+}
+
+/**
+ * 准备本次执行的会话。
+ * - 会话已存在且继承开：复用会话（保留历史），不建目录，先拆掉残留进程；
+ * - 否则：新建会话（默认工作区建目录），无历史。
+ */
+export async function prepareSchedulerSession(
+	deps: SchedulerSessionDeps,
+	task: Pick<
+		ScheduledTask,
+		"id" | "inheritContext" | "contextEpoch" | "projectId"
+	>,
+	now: number = Date.now(),
+): Promise<{ sessionId: string; createdAt?: number; hasHistory: boolean }> {
+	const sessionId = buildSchedulerSessionId(task, now);
+	const exists = (await deps.loadSessions()).some((s) => s.id === sessionId);
+	// 继承关（显式 false）时即使同 id 会话存在也不注入历史
+	const hasHistory = exists && task.inheritContext !== false;
+	// 复用会话不需要新的 createdAt（沿用会话记录里原有的值）
+	const createdAt = exists ? undefined : now;
+	// 只有新建会话才需要工作区目录
+	if (!exists && deps.isSystemProject) await deps.makeWorkdir(now);
+	// 复用会话：先拆掉可能残留的进程，避免旧进程占着同一会话 id
+	if (hasHistory && deps.isSessionAlive(sessionId)) {
+		await deps.disposeSession(sessionId);
+	}
+	return { sessionId, createdAt, hasHistory };
+}

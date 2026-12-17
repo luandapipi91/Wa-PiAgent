@@ -60,6 +60,7 @@ import {
 } from "./scheduler";
 import { createFolderTaskStore } from "./scheduler-task-store";
 import { TaskFolderWatcher } from "./scheduler-watcher";
+import { prepareSchedulerSession } from "./scheduler-session";
 import { migrateLegacySchedulerFiles } from "./scheduler-migrate";
 import { atomicWrite, ensureScheduledTasksAssets } from "./scheduler-assets";
 import { buildSchedulerProjects } from "./scheduler-projects";
@@ -815,18 +816,30 @@ export async function startKernel(opts?: {
 		},
 		// 阶段二：执行链（长跑，后台进行；结束时把终态写回同 id 记录）
 		executeRun: async (task, record, ctx): Promise<ExecutionRecord> => {
-			const sessionId = `sched-${task.id}-${Date.now()}`;
 			const projectId = task.projectId ?? SYSTEM_PROJECT_ID;
 
 			try {
-				// 1. 创建会话记录（默认工作区需先生成 workdir 子目录）
-				let createdAt: number | undefined;
-				if (projectId === SYSTEM_PROJECT_ID) {
-					createdAt = Date.now();
-					await mkdir(join(SYSTEM_PROJECT_CWD, String(createdAt)), {
-						recursive: true,
-					});
-				}
+				// 1. 准备会话：继承开且同代际会话已存在 → 复用（保留历史，先拆掉残留进程）；
+				//    否则新建（默认工作区需先生成 workdir 子目录）。
+				const { sessionId, createdAt, hasHistory } =
+					await prepareSchedulerSession(
+						{
+							loadSessions: async () => (await projectStore.load()).sessions,
+							isSystemProject: projectId === SYSTEM_PROJECT_ID,
+							makeWorkdir: async (createdAt) => {
+								await mkdir(join(SYSTEM_PROJECT_CWD, String(createdAt)), {
+									recursive: true,
+								});
+							},
+							isSessionAlive: (id) => agentManager.isSessionAlive(id),
+							// 复用会话时先拆掉残留进程；这不是删除会话，不传 dropPending
+							disposeSession: (id) => agentManager.disposeSession(id),
+						},
+						task,
+					);
+				// 复用会话时 createdAt 为 undefined（沿用会话原值），新建时为本次时间戳
+				// hasHistory：继承开且复用会话时为 true，任务 3 用它拼上下文继承前缀
+				void hasHistory;
 				await projectStore.createSession({
 					projectId,
 					primaryAgent: task.agentId as any,
