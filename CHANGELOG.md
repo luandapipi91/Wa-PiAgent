@@ -1,3 +1,6 @@
+## 2026-12-18
+- feat(scheduler): 新增清空上下文接口，删除任务时连带清理历史执行会话
+
 ## 2026-12-17
 - feat(kernel): 定时任务「继承上下文」接口与执行链路打通——POST/PUT 透传 `inheritContext`/`contextEpoch`（PUT 未传时沿用合并后的原值，不清成默认）；执行链在复用历史会话时于指令前注入「上文是历史、以本次为准」前缀（拼在 `$[技能]` 展开之后，`@im-push-to` 解析仍用未加前缀的原文）；`scheduler-task-store` 对两个新字段补「未传则回读原值」兑底（create 响应也回填缺省值，与 GET 同形状）——修复只改 name 会把两字段静默复位。新增测试 3 例（先红后绿：POST 透传与缺省 true/1、PUT 只传 enabled 不丢字段、store 只改 name 不丢字段）；调度相关 62 + 91 pass，tsc 无新增错误（9 条 `@huggingface/transformers` 缺模块为基线已有）
 - feat(shared): 定时任务新增「继承上下文」与「上下文代际」两字段的地基——`ScheduledTask`/`TaskFileData` 加 `inheritContext?`（缺省 true）与 `contextEpoch?`（缺省 1），missing 字段的旧文件解析后等价于继承开、代际 1，序列化仅在偏离默认值（false / >1）时写行，旧文件零噪音；`validateTaskData` 拒绝非布尔 inheritContext 与 <1 非整数 contextEpoch；新增纯函数 `buildSchedulerSessionId`（继承开固定 `sched-<id>-<epoch>`、继承关用时间戳）、`buildContextInheritPrefix`（仅继承开且有历史时返回 `CONTEXT_INHERIT_PROMPT_PREFIX`）、`matchTaskSessionIds`（转义正则元字符后 `^sched-<id>-(\d+)$` 匹配，避免 `站会` 误牵连 `站会-2`）。新增 task-file-context 测试 6 例（先红后绿）；存量「完整字段往返」断言补两默认字段；shared 全量 238 pass，kernel 调度相关 52 pass，tsc 干净

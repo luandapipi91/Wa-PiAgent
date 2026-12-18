@@ -43,11 +43,12 @@ export function jsonError(
 export function createSchedulerRoutes(
 	store: FolderTaskStore,
 	onTaskChanged: (task: ScheduledTask) => void,
-	onTaskDeleted: (taskId: string) => void,
+	onTaskDeleted: (taskId: string) => Promise<void> | void,
 	onRunNow: (taskId: string) => Promise<{ record: ExecutionRecord }>,
 	onCancelRun: (
 		taskId: string,
 	) => Promise<{ cancelled: boolean; reconciled: number }>,
+	onResetContext: (taskId: string) => Promise<ScheduledTask>,
 ): RouteRegistrar {
 	return (r, _callApi) => {
 		// GET /api/scheduled-tasks — 任务列表（按 createdAt 倒序：新建任务排最前）
@@ -159,9 +160,10 @@ export function createSchedulerRoutes(
 		});
 
 		// DELETE /api/scheduled-tasks/:id — 删除任务（幂等；解析失败的文件也可删）
+		// await 等清理回调完成再响应：删后立刻重建同名任务不能接上旧历史会话
 		r.add("DELETE", "/api/scheduled-tasks/:id", async (_req, params) => {
 			await store.remove(params.id);
-			onTaskDeleted(params.id);
+			await onTaskDeleted(params.id);
 			return json({ ok: true });
 		});
 
@@ -204,6 +206,30 @@ export function createSchedulerRoutes(
 				);
 			}
 		});
+
+		// POST /api/scheduled-tasks/:id/reset-context — 清空上下文
+		// 删除该任务的历史执行会话（进程/转录文件/会话记录）并递增 contextEpoch，
+		// 下次执行从全新会话开始。任务不存在 → 404 scheduler.taskNotFound
+		r.add(
+			"POST",
+			"/api/scheduled-tasks/:id/reset-context",
+			async (_req, params) => {
+				try {
+					const task = await onResetContext(params.id);
+					return json({ task });
+				} catch (err) {
+					const payload = toKernelPayload(err);
+					if (payload?.code === "scheduler.taskNotFound") {
+						return jsonError("任务不存在", 404, payload);
+					}
+					return jsonError(
+						err instanceof Error ? err.message : String(err),
+						500,
+						payload ?? undefined,
+					);
+				}
+			},
+		);
 
 		// GET /api/execution-records — 执行记录（支持 taskId/status 筛选，倒序，默认最多 200 条）
 		// 可选参数：limit=N（上限 200）、since=<ms 时间戳>、latest=1（每任务最新一条，读索引）

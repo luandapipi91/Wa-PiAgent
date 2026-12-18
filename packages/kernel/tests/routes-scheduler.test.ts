@@ -67,11 +67,12 @@ async function withServer<T>(
 	fn: (base: string) => Promise<T>,
 	opts?: {
 		onTaskChanged?: (t: ScheduledTask) => void;
-		onTaskDeleted?: (id: string) => void;
+		onTaskDeleted?: (id: string) => Promise<void> | void;
 		onRunNow?: (id: string) => Promise<{ record: ExecutionRecord }>;
 		onCancelRun?: (
 			id: string,
 		) => Promise<{ cancelled: boolean; reconciled: number }>;
+		onResetContext?: (id: string) => Promise<ScheduledTask>;
 	},
 ): Promise<T> {
 	const router = new HttpRouter();
@@ -90,6 +91,10 @@ async function withServer<T>(
 				},
 			})),
 		opts?.onCancelRun ?? (async () => ({ cancelled: true, reconciled: 0 })),
+		opts?.onResetContext ??
+			(async (id) => {
+				throw new KernelError("scheduler.taskNotFound", { taskId: id });
+			}),
 	);
 	registrar(router, (async () => new Response()) as any, {} as any);
 
@@ -389,7 +394,11 @@ test("DELETE 触发 onTaskDeleted 回调", async () => {
 			);
 			expect(deletedId).toBe(created.task.id);
 		},
-		{ onTaskDeleted: (id) => (deletedId = id) },
+		{
+			onTaskDeleted: (id) => {
+				deletedId = id;
+			},
+		},
 	);
 });
 
@@ -864,4 +873,86 @@ describe("继承上下文字段透传（inheritContext / contextEpoch）", () =>
 			expect(back?.contextEpoch).toBe(2);
 		});
 	});
+});
+
+// POST /:id/reset-context — 清空上下文：路由委托注入的 onResetContext，成功回显 { task }
+test("POST /:id/reset-context 调用注入的 onResetContext 并回显 { task }", async () => {
+	writeTaskFile("每日站会");
+	const resetCalls: string[] = [];
+	await withServer(
+		async (base) => {
+			const { status, body } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent("每日站会")}/reset-context`,
+				{ method: "POST" },
+			);
+			expect(status).toBe(200);
+			// 注入的回调收到任务 id
+			expect(resetCalls).toEqual(["每日站会"]);
+			// 响应回显回调返回的任务（新代际）
+			expect(body.task.id).toBe("每日站会");
+			expect(body.task.contextEpoch).toBe(2);
+		},
+		{
+			onResetContext: async (id) => {
+				resetCalls.push(id);
+				return {
+					id,
+					name: id,
+					schedule: { type: "daily", time: "09:00" },
+					agentId: "agent-1",
+					prompt: "x",
+					projectId: "pa",
+					enabled: true,
+					createdAt: 1,
+					updatedAt: 2,
+					inheritContext: true,
+					contextEpoch: 2,
+				};
+			},
+		},
+	);
+});
+
+// 注入回调抛 scheduler.taskNotFound → 404（沿用 run 路由的 404 语义）
+test("POST /:id/reset-context 任务不存在 → 404 scheduler.taskNotFound", async () => {
+	await withServer(
+		async (base) => {
+			const res = await fetch(
+				`${base}/api/scheduled-tasks/${encodeURIComponent("missing")}/reset-context`,
+				{ method: "POST" },
+			);
+			expect(res.status).toBe(404);
+			expect((await res.json()).failure?.code).toBe("scheduler.taskNotFound");
+		},
+		{
+			onResetContext: async (id) => {
+				throw new KernelError("scheduler.taskNotFound", { taskId: id });
+			},
+		},
+	);
+});
+
+// DELETE 路由必须 await onTaskDeleted：删除响应回来时清理已完成
+// （否则删后立刻重建同名任务会接上旧历史会话）
+test("DELETE 路由等待 onTaskDeleted 完成后才响应", async () => {
+	writeTaskFile("待删除任务");
+	let cleaned = false;
+	await withServer(
+		async (base) => {
+			const res = await fetch(
+				`${base}/api/scheduled-tasks/${encodeURIComponent("待删除任务")}`,
+				{ method: "DELETE" },
+			);
+			expect(res.status).toBe(200);
+			// 响应到达时回调的 Promise 已 resolve
+			expect(cleaned).toBe(true);
+		},
+		{
+			onTaskDeleted: async () => {
+				await sleep(30);
+				cleaned = true;
+			},
+		},
+	);
 });
