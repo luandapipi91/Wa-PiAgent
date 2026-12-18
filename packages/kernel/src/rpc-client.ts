@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { isBashAvailable } from "./shell-detect";
+import { killProcessTree } from "./process-tree";
 
 /**
  * Bun 的 process.env 对代理变量（HTTP_PROXY/HTTPS_PROXY/NO_PROXY 等）有特殊处理：
@@ -98,6 +99,8 @@ export interface RpcClientOpts {
 	commandTimeoutMs?: number;
 	/** 测试注入：替换 Bun.spawn */
 	spawnFn?: SpawnFn;
+	/** 测试注入：替换 Windows 下的进程树终止（默认 taskkill /T /F，见 process-tree.ts） */
+	killTreeFn?: (pid: number) => void;
 }
 
 /** 需回复 extension_ui_response 的对话类方法（pi 会挂起等待）；fire-and-forget 方法不回复 */
@@ -420,7 +423,8 @@ export class RpcClient {
 		return this.command({ type: "get_session_stats" });
 	}
 
-	/** 终止子进程。先 SIGTERM，3s 未退出则 SIGKILL。 */
+	/** 终止子进程。Windows 下先杀整棵进程树（pi 拉起的 MCP server 子进程一并回收——
+	 *  单杀 pi 会把它们留成孤儿），3s 未退出则 SIGKILL 兜底。 */
 	async dispose(): Promise<void> {
 		const proc = this.proc;
 		if (!proc || !this.isAlive()) return;
@@ -428,10 +432,22 @@ export class RpcClient {
 			() => undefined,
 			() => undefined,
 		);
-		try {
-			proc.kill();
-		} catch {
-			/* 已退出 */
+		const pid = typeof proc.pid === "number" ? proc.pid : null;
+		if (process.platform === "win32" && pid !== null) {
+			// Windows 没有进程组可杀：TerminateProcess 单杀只结束 pi 本体，pi 按 mcp.json 拉起的
+			// 一整套 MCP server 子进程会留下。taskkill /T 要靠活着的 pi 枚举子孙 → 必须先杀树，
+			// 不能先 proc.kill() 把 pi 杀掉（那样 taskkill 找不到这棵树）。
+			try {
+				(this.opts.killTreeFn ?? killProcessTree)(pid);
+			} catch {
+				/* 发令失败：下面 3s 未退出走 proc.kill("SIGKILL") 兜底 */
+			}
+		} else {
+			try {
+				proc.kill();
+			} catch {
+				/* 已退出 */
+			}
 		}
 		const killed = await Promise.race([
 			exitPromise.then(() => true),

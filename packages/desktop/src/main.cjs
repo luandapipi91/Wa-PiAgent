@@ -206,6 +206,8 @@ let filePreviewReadyTimer = null;
 // 桌面宠物窗口（呱呱）：透明无边框单例，由「外观 → 桌面宠物」开关控制；主窗口收起时不跟随隐藏
 let petWindow = null;
 let sidecar = null;
+// 当前已登记进进程登记簿的 kernel pid（respawn 换 pid 时跟着换，退出时按它注销）
+let registeredKernelPid = null;
 let isQuitting = false;
 let isUpdating = false;
 let trayInstance = null;
@@ -819,7 +821,7 @@ app.whenReady().then(async () => {
 				} catch (e) {
 					log.error("[registry] 升级前清扫失败", e);
 				}
-				if (sc) unregisterProcess(sc.pid, registryOpts);
+				if (sc) unregisterProcess(registeredKernelPid ?? sc.pid, registryOpts);
 			} catch (e) {
 				log.error("[updater] 升级前清理失败（继续安装）", e);
 			}
@@ -892,6 +894,7 @@ app.whenReady().then(async () => {
 			}
 			return;
 		}
+		syncExitCleanup();
 		app.relaunch();
 		app.exit(0);
 	});
@@ -914,6 +917,7 @@ app.whenReady().then(async () => {
 	// 依赖安装失败错误页「重试」按钮：重启应用，启动流程会重新执行依赖安装。
 	// （失败时不写 .installed-version 标记，重启即自动重试——这里的按钮省去手动关闭重开）
 	ipcMain.handle("app:retry-install", () => {
+		syncExitCleanup();
 		app.relaunch();
 		app.exit(0);
 	});
@@ -1666,20 +1670,28 @@ document.getElementById('quit').onclick = () => window.waPiApp.quit();
 			sqliteDylib,
 			// sharp libvips 分包兑底 lib 目录：存在时注入 DYLD_FALLBACK_LIBRARY_PATH。
 			libvipsLibDir,
+			// 每次真正 spawn 出 kernel（含崩溃后自动重启换了新 pid）时登记：注销旧 pid 的登记、
+			// 登记新 pid——否则登记簿只认得首启 pid，respawn 后的 kernel 树在退出/启动清扫时无人认领。
+			onSpawn: (info) => {
+				if (registeredKernelPid != null && registeredKernelPid !== info.pid) {
+					try {
+						unregisterProcess(registeredKernelPid, registryOpts);
+					} catch {}
+				}
+				try {
+					registerProcess(
+						info.pid,
+						{ exe: kernelExe, createdAt: info.createdAt },
+						registryOpts,
+					);
+					registeredKernelPid = info.pid;
+				} catch (e) {
+					log.error("[registry] 登记 kernel 进程失败", e);
+				}
+			},
 		});
 		startup.mark("kernelReady");
-		// 登记 kernel 进程（createdAt 用 sidecar 返回的 spawn 时刻：进程真实创建时刻，
-		// 而非 startSidecar 等端口就绪后的时刻——启动耗时 >2s 时后者会让下轮清扫的
-		// isOurs 时间一致性校验误判 PID 复用，登记簿核心目标静默失效）
-		try {
-			registerProcess(
-				sidecar.pid,
-				{ exe: kernelExe, createdAt: sidecar.createdAt },
-				registryOpts,
-			);
-		} catch (e) {
-			log.error("[registry] 登记 kernel 进程失败", e);
-		}
+		// 进程登记已在 onSpawn 回调完成（首启 spawn 时即登记，respawn 换 pid 时重登）。
 		clearInterval(trickle);
 		setProgress(98, t("loadingInterface"));
 		// 内核页面渲染完成 → 关启动页、显示主窗口
@@ -1751,6 +1763,17 @@ document.getElementById('quit').onclick = () => window.waPiApp.quit();
 	}
 });
 
+/** 立即退出（app.exit / process.exit）前的同步收尾：这些路径**不会**触发 before-quit，
+ *  必须手动停 kernel 进程树并注销登记——否则整个 kernel 树成为无人回收的孤儿。 */
+function syncExitCleanup() {
+	try {
+		if (sidecar) sidecar.stop();
+	} catch {}
+	try {
+		const pid = registeredKernelPid ?? sidecar?.pid;
+		if (pid != null) unregisterProcess(pid, registryOpts);
+	} catch {}
+}
 async function cleanup() {
 	log.info("退出清理");
 	try {
@@ -1764,7 +1787,8 @@ async function cleanup() {
 	}
 	// best-effort 自删：进程退出时清掉登记，避免残留（即使自删失败，下次启动清扫也会兜底）
 	try {
-		if (sidecar) unregisterProcess(sidecar.pid, registryOpts);
+		const pid = registeredKernelPid ?? sidecar?.pid;
+		if (pid != null) unregisterProcess(pid, registryOpts);
 	} catch {}
 	await log.flush();
 }
@@ -1825,5 +1849,7 @@ process.on("uncaughtException", (err) => {
 		return;
 	}
 	log.error(`未捕获异常：${(err && err.stack) || msg}`);
+	// 立即退出不触发 before-quit：先停 kernel 进程树、注销登记（否则整树孤儿化）
+	syncExitCleanup();
 	process.exit(1);
 });

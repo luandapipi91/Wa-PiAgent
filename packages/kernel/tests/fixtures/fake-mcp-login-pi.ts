@@ -112,6 +112,21 @@ if (mode === "timeout") {
   process.exitCode = 1;
 } else if (mode === "hang") {
   // 永不退出、持续留痕：模拟 pi 卡死在等待上（只能靠 runner 的宽限 kill 收场）
+  // 可选：设置 MCP_LOGIN_CHILD_PID_FILE 时再起一个常驻子进程（模拟 MCP server 子树），
+  // 供「超时终止必须连树一起回收」的用例断言。
+  const childPidFile = process.env.MCP_LOGIN_CHILD_PID_FILE;
+  if (childPidFile) {
+    const child = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    try {
+      writeFileSync(childPidFile, String(child.pid));
+    } catch {
+      /* 留痕失败不影响被测行为 */
+    }
+  }
   setInterval(tick, 20);
 } else if (mode === "logout-ok") {
   const removed = removeAuthEntry();

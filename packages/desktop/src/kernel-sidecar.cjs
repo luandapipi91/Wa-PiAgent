@@ -64,6 +64,10 @@ async function startSidecar({
   // 历史安装包未随包携带 @img/sharp-libvips-darwin-<arch>，rpath 候选全 miss 后 dyld
   // 在该目录兜底搜索，sharp.node 才能加载（否则深度重排模型不可用）。见 util/libvips-runtime.cjs。
   libvipsLibDir = undefined,
+  // 每次真正 spawn 出 kernel 进程（含崩溃后的自动重启）时回调 { pid, createdAt }。
+  // main.cjs 用它把「重启后的新 pid」也登记进进程登记簿——否则登记簿只认得首启 pid，
+  // respawn 后对当前 kernel 失联，退出/启动清扫都无法认领这棵树。
+  onSpawn = undefined,
   deps = {},
 }) {
   // 依赖注入（测试用，可选）：默认全走真实实现，生产行为不变。
@@ -210,6 +214,13 @@ async function startSidecar({
       // 与 lastPid 同步捕获进程创建时刻：main.cjs 用它登记 createdAt，避免启动耗时 >2s
       // 时下轮清扫的 isOurs 时间一致性校验误判 PID 复用（登记簿核心目标静默失效）
       currentSpawnedAt = now();
+      // 通知调用方（main.cjs 进程登记）：首启与崩溃重启后的新 pid 都要登记——
+      // 否则登记簿仍指着已死的旧 pid，sweep 只删登记、认领不了新 kernel 这棵树。
+      try {
+        onSpawn?.({ pid: child.pid, createdAt: currentSpawnedAt });
+      } catch (e) {
+        log.error(`[kernel] onSpawn 回调失败: ${e?.message ?? e}`);
+      }
     }
     child.on("error", (e) => {
       childExited = true;

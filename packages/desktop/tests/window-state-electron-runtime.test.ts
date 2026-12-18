@@ -39,6 +39,10 @@ function runFixture(phase: string, stateFile: string): Record<string, unknown> {
 	writeFileSync(
 		fixture,
 		`const { app, BrowserWindow, screen } = require("electron");
+// 固定 1x 缩放：排除 Windows 高 DPI（如 125%）下 Electron 对 BrowserWindow bounds 的取整漂移
+// （同一 800x600 在 1.25 缩放下 getBounds 得 805~808，且每次构造还会再涨几 px），
+// 否则精确断言 bounds 的用例只在 1x 缩放 / macOS 上成立，Windows 开发机恒红。
+app.commandLine.appendSwitch("force-device-scale-factor", "1");
 const fs = require("node:fs");
 const { createWindowStateStore, sanitizeWindowState } = require(${JSON.stringify(MODULE)});
 const phase = process.argv[2];

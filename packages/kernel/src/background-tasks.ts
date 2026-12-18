@@ -116,25 +116,10 @@ export function tailOf(text: string): string[] {
 	return result;
 }
 
-/** 杀进程树：win32 用 taskkill /T /F；POSIX 杀进程组（detached 子进程是组 leader），失败回退单杀 */
-export function killProcessTree(pid: number): void {
-	if (process.platform === "win32") {
-		spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-			stdio: "ignore",
-			windowsHide: true,
-		});
-		return;
-	}
-	try {
-		process.kill(-pid, "SIGKILL");
-	} catch {
-		try {
-			process.kill(pid, "SIGKILL");
-		} catch {
-			// 进程已退出
-		}
-	}
-}
+// 杀进程树：win32 用 taskkill /T /F；POSIX 杀进程组/单杀。实现在 process-tree.ts（供
+// rpc-client / mcp-probe / mcp-admin 等共用），此处 re-export 保持既有导出面。
+import { killProcessTree } from "./process-tree";
+export { killProcessTree };
 
 /** settle 时从 .log 尾部读的窗口大小（≥ tail 预算的 20 倍，保证裁剪结果与全量一致） */
 const TAIL_WINDOW_BYTES = 65536;

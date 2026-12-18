@@ -4,6 +4,7 @@
 // 盘上配置的写入归 mcp-file.ts、受信归 mcp-trust.ts：这里是只读面。
 import type { McpExposure } from "@wa-pi/shared";
 import { normalizeMcpExposure } from "@wa-pi/shared";
+import { killProcessTree } from "./process-tree";
 
 /**
  * server URL → pi 存在 mcp-auth.json 里的**旧**键（legacy 键）。
@@ -331,6 +332,8 @@ export class McpAdmin {
         // （真 pi 实测，见 tests/mcp-admin-spawn.test.ts）；若留着 "pipe" 不读，任一台 server
         // 刷满 stderr 管道就会把 pi 阻塞在写 stderr 上，只能等超时。
         stderr: "ignore",
+        // Windows：不带 windowsHide 会给每个 console 子进程（含它拉起的 MCP server）附带 conhost
+        windowsHide: true,
       },
     );
     const done = Promise.all([new Response(proc.stdout).text(), proc.exited]).then(
@@ -351,8 +354,14 @@ export class McpAdmin {
       }
       // 到点：kill 掉子进程，但**不** await proc.exited —— 连 kill 都杀不动的子进程
       // 不该把调用方继续挂住，这里只保证「不再等它」。
+      // Windows：`pi mcp list` 起来后会真连每一台 MCP server（都是它的子进程），
+      // 单杀 pi 会把整树留在原地 → taskkill /T /F 连树一起回收。
       try {
-        proc.kill();
+        if (process.platform === "win32" && typeof proc.pid === "number") {
+          killProcessTree(proc.pid);
+        } else {
+          proc.kill();
+        }
       } catch {
         /* 已经退出 */
       }

@@ -571,3 +571,64 @@ test("stopAndWait(): 置位 stopped 守护 → exit 事件不会触发自动重�
   // 关键验证是 stopAndWait 置位 stopped 后 scheduleRespawn 早退（内部守卫），无异常即通过
   expect(children).toHaveLength(1);
 });
+
+test("onSpawn: 首启与崩溃 respawn 换 pid 都会回调（main.cjs 据此重新登记当前 kernel pid）", async () => {
+  // 背景：登记簿原只认首启 pid。kernel 崩溃自动重启后新 pid 未登记 → 之后 app 异常退出时
+  // 这棵树失联（sweep 只删旧登记、认领不到新树）。onSpawn 让每次 spawn 后都能登记。
+  const children = [fakeChild(1111), fakeChild(2222)];
+  const spawned: { pid: number; createdAt: number }[] = [];
+  let i = 0;
+  const sidecar = await startSidecar({
+    isPackaged: false,
+    kernelDir: "/fake/kernel",
+    webDir: "/fake/web",
+    kernelExe: "/fake/kernel/wa-pi-kernel",
+    port: 9778,
+    log: { info() {}, error() {} },
+    onSpawn: (info: { pid: number; createdAt: number }) => spawned.push(info),
+    deps: {
+      spawnFn: (() => children[Math.min(i++, children.length - 1)]) as any,
+      waitForPortFn: (async () => true) as any,
+      checkPortFn: (async () => true) as any,
+      killFn: (() => {}) as any,
+      respawnDelayMs: 5,
+      isPortInUseFn: async () => false,
+      killPortOccupantsFn: async () => [],
+    },
+  });
+  expect(spawned.map((s) => s.pid)).toEqual([1111]);
+  expect(typeof spawned[0].createdAt).toBe("number");
+
+  children[0].emit("exit", null, "SIGKILL"); // 崩溃 → scheduleRespawn → 5ms 后重新 spawn
+  await new Promise((r) => setTimeout(r, 30));
+  expect(spawned.map((s) => s.pid)).toEqual([1111, 2222]);
+  expect(spawned[1].createdAt).toBeGreaterThanOrEqual(spawned[0].createdAt);
+  sidecar.stop();
+});
+
+test("onSpawn: spawn 失败（无 pid）不回调；回调抛异常不打断启动", async () => {
+  const spawned: number[] = [];
+  const sidecar = await startSidecar({
+    isPackaged: false,
+    kernelDir: "/fake/kernel",
+    webDir: "/fake/web",
+    kernelExe: "/fake/kernel/wa-pi-kernel",
+    port: 9778,
+    log: { info() {}, error() {} },
+    onSpawn: (info: { pid: number }) => {
+      spawned.push(info.pid);
+      throw new Error("回调故障");
+    },
+    deps: {
+      spawnFn: (() => fakeChild(undefined)) as any,
+      waitForPortFn: (async () => true) as any,
+      checkPortFn: (async () => true) as any,
+      killFn: (() => {}) as any,
+      respawnDelayMs: 5,
+      isPortInUseFn: async () => false,
+      killPortOccupantsFn: async () => [],
+    },
+  });
+  expect(spawned).toEqual([]); // 没 pid 不回调
+  sidecar.stop();
+});

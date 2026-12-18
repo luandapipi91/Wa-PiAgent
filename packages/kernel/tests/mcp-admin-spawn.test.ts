@@ -319,7 +319,7 @@ describe("McpAdmin 真实 spawn（真 pi，F14）", () => {
     expect(trusted.servers.find((s) => s.name === "proj_srv")?.scope).toBe(
       "project",
     );
-  });
+  }, 20_000);
 
   test("空配置下返回空列表且命令成功", async () => {
     const admin = await realAdmin({ mcpServers: {} });

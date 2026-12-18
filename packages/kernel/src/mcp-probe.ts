@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { WA_PI_DIR, toolParamsFromSchema } from "@wa-pi/shared";
 import type { McpServerConfig, McpToolSummary } from "@wa-pi/shared";
 import { canUseOAuth, mcpNamespace, normalizeMcpAuthKey } from "./mcp-admin";
+import { killProcessTree } from "./process-tree";
 
 export type McpProbeState = "connected" | "needs-auth" | "failed" | "disabled";
 
@@ -302,6 +303,11 @@ function killProcTree(proc: Bun.Subprocess<"pipe", "pipe", "ignore">): void {
     } catch {
       /* 没有这个进程组（未 detached / 已回收）：回退只杀直接子进程 */
     }
+  } else if (process.platform === "win32" && typeof proc.pid === "number") {
+    // Windows 没有进程组：单杀只会结束被探测命令本身，它拉起的孙进程（npx wrapper、
+    // agent-browser daemon 等）会留下。taskkill /T /F 连整棵树一起回收。
+    killProcessTree(proc.pid);
+    return;
   }
   try {
     proc.kill();
@@ -324,6 +330,8 @@ async function probeStdio(
       // stderr 直接丢弃：mock server 与真 server 的调试输出不应阻塞管道（同 McpAdmin 的取舍）
       stderr: "ignore",
       detached: USE_PROCESS_GROUPS,
+      // Windows：不带 windowsHide 会给每个 console 子进程附带一个 conhost（「控制台窗口主机」）
+      windowsHide: true,
     });
   let proc: Bun.Subprocess<"pipe", "pipe", "ignore">;
   try {

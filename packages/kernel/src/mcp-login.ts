@@ -14,6 +14,7 @@
 //     （否则必然是两个标签页，见 components/mcp/McpCard.tsx）。
 import { stripAnsi } from "./rpc-client.ts";
 import type { McpAdmin } from "./mcp-admin.ts";
+import { killProcessTree } from "./process-tree.ts";
 
 /** 前端没有指定超时秒数时用的缺省值（够用户在浏览器里走完一次授权） */
 export const DEFAULT_LOGIN_TIMEOUT_SEC = 300;
@@ -124,6 +125,8 @@ export interface McpLoginProcess {
   /** 退出码（进程未退出时永不兼现） */
   exited: Promise<number>;
   exitCode: number | null;
+  /** 进程号（真实现 = Bun.spawn 的 pid；测试注入的假件可缺省——缺省时走原信号路径） */
+  pid?: number;
   /** 不带参数 = SIGTERM（同 Bun 的语义）；SIGKILL 是「连 SIGTERM 都不理」时的第二道防线 */
   kill(signal?: "SIGKILL"): void;
 }
@@ -302,7 +305,13 @@ export class McpLoginRunner {
    * pi 卡在不可中断的调用里时 SIGTERM 会被忽略），两道都不生效就**不再等它**。
    */
   private async terminate(proc: McpLoginProcess): Promise<void> {
-    this.signal(proc, undefined);
+    // Windows：pi 起来后会按 mcp.json 把 stdio MCP server 全部拉起来（都是 pi 的子进程）；
+    // 单杀 pi 会把整树留在原地 → taskkill /T /F 连树一起回收。假件无 pid 时走原信号路径。
+    if (process.platform === "win32" && typeof proc.pid === "number") {
+      killProcessTree(proc.pid);
+    } else {
+      this.signal(proc, undefined);
+    }
     if (await waitFor(proc.exited, KILL_SETTLE_MS)) return;
     this.signal(proc, "SIGKILL");
     await waitFor(proc.exited, KILL_SETTLE_MS);
@@ -341,6 +350,8 @@ export class McpLoginRunner {
         },
         stdout: "pipe",
         stderr: "pipe",
+        // Windows：不带 windowsHide 会给每个 console 子进程（含它拉起的 MCP server）附带 conhost
+        windowsHide: true,
       });
     } catch {
       return null;
