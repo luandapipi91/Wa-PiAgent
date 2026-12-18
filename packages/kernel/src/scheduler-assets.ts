@@ -27,7 +27,9 @@ import readmeSource from "../assets/scheduled-tasks/README.md" with {
 
 // v4：CLI 的 run 子命令识别 409/404（任务已在执行 / 任务不存在），
 // 不再把「未触发」报成已触发（见 assets/scheduled-tasks/cron-task.ts run 分支）
-export const SCHEDULER_ASSET_VERSION = 4;
+// v5：CLI 同步任务文件新字段 inheritContext/contextEpoch（serialize/parse/set 与 shared 同口径），
+// 新增 reset-context 子命令（内核在线走 REST 清理历史会话并 +1，离线仅递增代际）；README 补格式说明
+export const SCHEDULER_ASSET_VERSION = 5;
 
 const STAMP_CLI = `// wa-pi-cron-task-asset v${SCHEDULER_ASSET_VERSION}`;
 const STAMP_README = `<!-- wa-pi-scheduled-tasks-assets v${SCHEDULER_ASSET_VERSION} -->`;

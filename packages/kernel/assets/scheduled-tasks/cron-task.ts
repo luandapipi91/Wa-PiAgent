@@ -1,4 +1,4 @@
-// wa-pi-cron-task-asset v4
+// wa-pi-cron-task-asset v5
 /**
  * wa-pi 定时任务 CLI（由 wa-pi kernel 自动分发到全局目录，请勿手工编辑——旧版会被自动覆盖升级）。
  *
@@ -12,7 +12,8 @@
  *        kernel 在线时会校验角色存在（不存在报错并列出可用值），离线时跳过校验
  *        --im-push 可重复，把 @im-push-to(渠道,ct_xxx) 推送到标记注入 prompt（执行时注册 im_push_to 工具）
  *        --no-im-push 显式关闭推送（默认自动用 env 的默认推送目标，无需显式传 --im-push）
- *   set <id> <key> <value>        修改字段（key: name/enabled/time/agent/model/project/prompt/im-push）
+ *   set <id> <key> <value>        修改字段（key: name/enabled/time/agent/model/project/prompt/im-push/inheritContext/contextEpoch）
+ *   reset-context <id>            清空任务上下文（代际+1；wa-pi 在线时连历史会话一起清理，离线仅重置代际）
  *   delete <id>                   删除任务（项目隔离：agent 场景只能删本项目任务）
  *   validate <id>                 校验任务文件
  *   test <id>                     校验 + 显示未来 5 次触发时间（不执行）
@@ -28,6 +29,9 @@
  *   # 改时间 / 生效
  *   bun cron-task.ts set 每日巡检 time 10:00
  *   bun cron-task.ts set 每日巡检 im-push ch_企微,ct_123
+ *   # 关闭上下文继承（每次执行都是全新会话）/ 清空上下文（代际+1，下次从新会话开始）
+ *   bun cron-task.ts set 每日巡检 inheritContext false
+ *   bun cron-task.ts reset-context 每日巡检
  *   bun cron-task.ts run 每日巡检
  *   bun cron-task.ts delete 每日巡检
  *
@@ -71,6 +75,11 @@ function serializeTask(data: any, prompt: string): string {
 		`agentId: ${JSON.stringify(data.agentId)}`,
 	];
 	if (data.model != null) lines.push(`model: ${JSON.stringify(data.model)}`);
+	// 两个新字段只在偏离默认值时写盘：false 才写继承开关，>1 才写代际（与 shared/task-file.ts 同规则，旧文件零噪音）
+	if (data.inheritContext === false)
+		lines.push(`inheritContext: ${JSON.stringify(false)}`);
+	if (typeof data.contextEpoch === "number" && data.contextEpoch > 1)
+		lines.push(`contextEpoch: ${JSON.stringify(data.contextEpoch)}`);
 	lines.push(
 		`projectId: ${JSON.stringify(data.projectId ?? DEFAULT_PROJECT_ID)}`,
 	);
@@ -122,6 +131,14 @@ function parseTask(content: string, id: string, file: string): any {
 	if (!prompt) throw new Error("prompt 不能为空（正文）");
 	if (data.model != null && typeof data.model !== "string")
 		throw new Error("model 必须是字符串（providerSlug/modelId）");
+	// 新字段校验（与 shared validateTaskData 同口径）：出现则必须布尔 / ≥1 整数
+	if (data.inheritContext != null && typeof data.inheritContext !== "boolean")
+		throw new Error("inheritContext 必须是布尔值（true/false）");
+	if (
+		data.contextEpoch != null &&
+		!(Number.isInteger(data.contextEpoch) && (data.contextEpoch as number) >= 1)
+	)
+		throw new Error("contextEpoch 必须是大于等于 1 的整数");
 	if (!schedule || typeof schedule !== "object")
 		throw new Error("schedule 不能为空");
 	if (!SCHEDULE_TYPES.includes(schedule.type))
@@ -133,7 +150,23 @@ function parseTask(content: string, id: string, file: string): any {
 		throw new Error("schedule.time 必须是 HH:MM 格式（如 09:30，00-23:00-59）");
 	if (schedule.type === "custom" && !schedule.cronExpression)
 		throw new Error("schedule.type 为 custom 时 cronExpression 不能为空");
-	return { id, file, ...data, projectId, enabled: data.enabled ?? true, prompt };
+	// 缺省归一（与 shared parseTaskFile 同口径）：继承开关缺省 true、代际缺省 1；
+	// 归一后 serializeTask 的省略规则天然不写默认行（true / 1 不落盘）
+	return {
+		id,
+		file,
+		...data,
+		projectId,
+		enabled: data.enabled ?? true,
+		prompt,
+		inheritContext: data.inheritContext !== false,
+		contextEpoch:
+			typeof data.contextEpoch === "number" &&
+			Number.isInteger(data.contextEpoch) &&
+			data.contextEpoch >= 1
+				? data.contextEpoch
+				: 1,
+	};
 }
 
 function toCron(schedule: any): string {
@@ -476,7 +509,7 @@ function main(): void {
 			const value = rest.join(" ");
 			if (!id || !key || !value)
 				fail(
-					"用法: set <id> <key> <value>（key: name/enabled/time/agent/model/prompt）",
+					"用法: set <id> <key> <value>（key: name/enabled/time/agent/model/prompt/im-push/inheritContext/contextEpoch）",
 				);
 			const t = loadTask(id);
 			assertOwnProject(t, id); // 编辑属写操作：项目隔离，禁止改其他项目任务
@@ -489,7 +522,18 @@ function main(): void {
 			else if (key === "prompt") t.prompt = value;
 			else if (key === "im-push")
 				t.prompt = injectImPushMentions(t.prompt, [value]);
-			else fail(`不支持的字段: ${key}`);
+			else if (key === "inheritContext") {
+				// 只接受字面 true/false，"yes"/"1" 之类写盘后两端解析口径会漂移
+				if (value !== "true" && value !== "false")
+					fail("inheritContext 只接受 true 或 false");
+				t.inheritContext = value === "true";
+			} else if (key === "contextEpoch") {
+				// 必须是 ≥1 整数（与 shared validateTaskData 同口径）
+				const n = Number(value);
+				if (!Number.isInteger(n) || n < 1)
+					fail("contextEpoch 必须是大于等于 1 的整数");
+				t.contextEpoch = n;
+			} else fail(`不支持的字段: ${key}`);
 			const content = serializeTask(t, t.prompt);
 			parseTask(content, id, t.file); // 写前校验
 			atomicWrite(t.file, content);
@@ -535,6 +579,44 @@ function main(): void {
 				);
 			if (code !== "200") fail(`触发失败（HTTP ${code || "?"}）: ${out.slice(0, nl).trim()}`);
 			console.log(`已触发任务: ${id}（执行日志见 logs/${id}.log）`);
+			return;
+		}
+		case "reset-context": {
+			// 清空任务上下文：与界面「清空上下文」同一语义——内核在线时清理历史会话并把代际 +1
+			const id = args[0] ?? fail("缺少任务 id");
+			let base: string;
+			try {
+				base = kernelBaseUrl();
+			} catch {
+				// 内核离线：回退为纯文件操作，仅递增代际（旧会话文件不动，新会话 id 带新代际，不会再被复用）
+				const t = loadTask(id);
+				assertOwnProject(t, id);
+				t.contextEpoch = (t.contextEpoch ?? 1) + 1;
+				const content = serializeTask(t, t.prompt);
+				parseTask(content, id, t.file); // 写前校验
+				atomicWrite(t.file, content);
+				console.log(
+					`wa-pi 未运行：仅重置了代际（→ ${t.contextEpoch}），旧会话未清理，但不会被再次使用`,
+				);
+				return;
+			}
+			const res = Bun.spawnSync([
+				"curl",
+				"-s",
+				"-w",
+				"\n%{http_code}",
+				"-X",
+				"POST",
+				`${base}/api/scheduled-tasks/${encodeURIComponent(id)}/reset-context`,
+			]);
+			if (res.exitCode !== 0) fail("清空上下文请求失败（kernel 不可达？）");
+			const out = res.stdout.toString();
+			const nl = out.lastIndexOf("\n");
+			const code = nl >= 0 ? out.slice(nl + 1).trim() : "";
+			if (code === "404") fail("任务不存在");
+			if (code !== "200")
+				fail(`清空上下文失败（HTTP ${code || "?"}）: ${out.slice(0, nl).trim()}`);
+			console.log(`已清空任务上下文: ${id}`);
 			return;
 		}
 		case "delete": {

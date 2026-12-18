@@ -1,4 +1,5 @@
 ## 2026-12-18
+- feat(scheduler): 定时任务 CLI 同步上下文继承字段并新增 reset-context 命令
 - feat(scheduler): 新增清空上下文接口，删除任务时连带清理历史执行会话
 
 ## 2026-12-17

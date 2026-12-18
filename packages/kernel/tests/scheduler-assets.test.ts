@@ -9,6 +9,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ensureScheduledTasksAssets } from "../src/scheduler-assets";
+import { parseTaskFile } from "@wa-pi/shared";
 
 let dir: string;
 beforeEach(() => {
@@ -676,5 +677,126 @@ describe("cron-task.ts CLI", () => {
 		} finally {
 			server.stop(true);
 		}
+	});
+
+	// —— 上下文继承字段（inheritContext/contextEpoch）CLI 同步 ——
+
+	// set inheritContext false → 文件写行且其它字段不变；非 true/false 字面量 → 非零退出 + 中文提示
+	test("set inheritContext false 写入文件；非法值 yes 报错", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		const file = join(dir, "tasks", "继承开关.md");
+		writeFileSync(
+			file,
+			'---\nname: "继承开关"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "老角色"\nprojectId: "__system__"\nenabled: true\n---\n\n原始指令\n',
+		);
+		const run = (args: string[]) =>
+			Bun.spawnSync([process.execPath, cli, ...args], {
+				cwd: dir,
+				env: CLI_ENV,
+			});
+
+		const ok = run(["set", "继承开关", "inheritContext", "false"]);
+		expect(ok.exitCode).toBe(0);
+		const md = readFileSync(file, "utf8");
+		expect(md).toContain("inheritContext: false");
+		// 其它字段（name/agentId/prompt）不受影响
+		expect(md).toContain('name: "继承开关"');
+		expect(md).toContain('agentId: "老角色"');
+		expect(md).toContain("原始指令");
+
+		// 非法值：只接受字面 true/false
+		const bad = run(["set", "继承开关", "inheritContext", "yes"]);
+		expect(bad.exitCode).toBe(1);
+		expect(bad.stderr.toString() + bad.stdout.toString()).toContain(
+			"inheritContext",
+		);
+	});
+
+	// set contextEpoch：必须 ≥1 整数，0 / 1.5 均拒绝
+	test("set contextEpoch 0 与 1.5 报错退出", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		writeFileSync(
+			join(dir, "tasks", "代际.md"),
+			'---\nname: "代际"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "__system__"\nenabled: true\n---\n\n正文\n',
+		);
+		const run = (args: string[]) =>
+			Bun.spawnSync([process.execPath, cli, ...args], {
+				cwd: dir,
+				env: CLI_ENV,
+			});
+		for (const v of ["0", "1.5"]) {
+			const r = run(["set", "代际", "contextEpoch", v]);
+			expect(r.exitCode).toBe(1);
+			expect(r.stderr.toString() + r.stdout.toString()).toContain(
+				"contextEpoch",
+			);
+		}
+	});
+
+	// 内核离线 reset-context：纯文件回退，代际逐次 +1、其它字段不变，
+	// 且写出的文件必须能被 shared 的 parseTaskFile 解析（CLI 与 shared 同口径的硬校验）
+	test("内核离线 reset-context：代际 1→2→3，shared parseTaskFile 读回一致", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		const file = join(dir, "tasks", "清上下文.md");
+		writeFileSync(
+			file,
+			'---\nname: "清上下文"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "__system__"\nenabled: true\n---\n\n任务正文\n',
+		);
+		// WA_PI_DIR 指向无 kernel.json 的目录 → kernelBaseUrl 抛错 → 走离线文件回退
+		const run = (args: string[]) =>
+			Bun.spawnSync([process.execPath, cli, ...args], {
+				cwd: dir,
+				env: { ...CLI_ENV, WA_PI_DIR: join(dir, "no-kernel") },
+			});
+		const read = () => readFileSync(file, "utf8");
+
+		const first = run(["reset-context", "清上下文"]);
+		expect(first.exitCode).toBe(0);
+		expect(first.stdout.toString() + first.stderr.toString()).toContain(
+			"wa-pi 未运行",
+		);
+		expect(read()).toContain("contextEpoch: 2");
+
+		const second = run(["reset-context", "清上下文"]);
+		expect(second.exitCode).toBe(0);
+		const afterSecond = read();
+		expect(afterSecond).toContain("contextEpoch: 3");
+		// 其它字段不变
+		expect(afterSecond).toContain('name: "清上下文"');
+		expect(afterSecond).toContain('agentId: "a"');
+		expect(afterSecond).toContain("任务正文");
+
+		// CLI 写出的文件能被 shared parseTaskFile 解析且读回一致
+		const parsed = parseTaskFile(afterSecond, {
+			taskId: "清上下文",
+			projectId: "__system__",
+			createdAt: 0,
+			updatedAt: 0,
+		});
+		expect(parsed.contextEpoch).toBe(3);
+		expect(parsed.inheritContext).toBe(true);
+	});
+
+	// 旧文件（无新字段）经任意 set 写回后不制造 inheritContext/contextEpoch 行（与 shared 同规零噪音）
+	test("旧文件经 set 写回后不含 inheritContext/contextEpoch 行", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		const file = join(dir, "tasks", "旧格式.md");
+		writeFileSync(
+			file,
+			'---\nname: "旧格式"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "__system__"\nenabled: true\n---\n\n正文\n',
+		);
+		const r = Bun.spawnSync(
+			[process.execPath, cli, "set", "旧格式", "name", "改名"],
+			{ cwd: dir, env: CLI_ENV },
+		);
+		expect(r.exitCode).toBe(0);
+		const md = readFileSync(file, "utf8");
+		expect(md).not.toContain("inheritContext");
+		expect(md).not.toContain("contextEpoch");
+		expect(md).toContain('name: "改名"');
 	});
 });
