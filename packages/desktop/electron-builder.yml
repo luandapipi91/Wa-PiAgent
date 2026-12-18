@@ -37,6 +37,16 @@ win:
   # （winCodeSign 缓存自带，不依赖系统 openssl）。证书由 build.ts 注入
   # WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD（p12 在仓库外 ~/.wa-pi-ac，私钥不进 git）。
   # ⚠️ 不要加回 signExecutable: false —— 该开关连安装包签名一起跳过（signIf 直接 return）。
+  # 桌宠呱呱原生 exe（任务 12）：构建期由 `bun run build:native` 产出到 native/pet/dist/，
+  # 打包落位 <resourcesPath>/pet/guagua.exe（与 pet-window.cjs resolveNativeExe 打包态探测一致）；
+  # 仅 Windows 包携带（native 主路径只存在 win32）——mac/linux 无此文件走 BrowserWindow fallback；
+  # 放 win 段而非顶层：双架构 mac 包/ linux 包不应带上 win32 可执行文件。
+  # dist 只含 guagua.exe 单文件（build:native 用 copy_if_different 而非 copy_directory，
+  # 避免 CMakeCache/CMakeFiles 中间产物混进安装包）。
+  extraResources:
+    - from: native/pet/dist
+      to: pet
+      filter: ["guagua.exe"]
   signtoolOptions:
     # 默认 ["sha1","sha256"] 会每个文件签两遍（sha1 早已无意义，且双签块易踩 osslsigncode 覆盖限制）
     signingHashAlgorithms: [sha256]
