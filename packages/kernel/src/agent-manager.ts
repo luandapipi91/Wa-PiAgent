@@ -1465,6 +1465,8 @@ export class AgentManager {
 			delegations: DelegationSpec[],
 			history: AgentMessage[],
 		): Promise<{ message: HostDelegationCustomMessage; userAborted: boolean }> => {
+			// 委派开始时刻：卡片行头「委派时间」用它（结果消息的 timestamp 是跑完回注时刻）
+			const startedAt = Date.now();
 			// 中止登记：与 delegate 派发同一张表——用户点停止时 abort()/_teardownSession 对全表 abort；
 			// 下面的 currentCallSignal 让 delegateTool.execute 经 getCallSignal 拿到本信号，
 			// 既有中止级联（中止占位快照 + 子代理优雅中止）原样生效。
@@ -1534,6 +1536,7 @@ export class AgentManager {
 								delegations,
 								subagents: r.details?.subagents ?? [],
 								interrupted: r.details?.interrupted ?? false,
+								startedAt,
 							},
 						},
 						userAborted,

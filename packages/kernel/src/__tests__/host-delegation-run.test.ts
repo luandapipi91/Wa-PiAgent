@@ -199,6 +199,9 @@ test("runHostDelegations：两任务并行执行，发 subagent:progress（taskI
 	expect(m.customType).toBe(HOST_DELEGATION_CUSTOM_TYPE);
 	expect(m.display).toBe(true);
 	expect(typeof m.timestamp).toBe("number");
+	// 委派开始时刻（行头「委派时间」来源）：早于结果消息落盘时刻（子代理跑完才生成）
+	expect(typeof m.details.startedAt).toBe("number");
+	expect(m.details.startedAt!).toBeLessThanOrEqual(m.timestamp);
 	// details 与 delegations 对齐
 	expect(m.details.toolCallId).toBe("host_par");
 	expect(m.details.delegations).toEqual(delegations);

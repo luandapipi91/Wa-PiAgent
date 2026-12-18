@@ -596,6 +596,10 @@ test("subagent:progress：有回滚凭据无卡片行 → 合成执行中乐观�
 		messagesBySession: { s1: [] },
 		hostEchoBySession: { s1: { host_a: [synthDraft] } },
 	});
+	// 卡片行行头需要主代理名：从会话实体取
+	useProjectsStore.setState({
+		sessions: [{ id: "s1", projectId: "p1", primaryAgent: "dev" } as any],
+	});
 	useSessionStore
 		.getState()
 		.handleSubagentProgress("s1", "host_a", synthProgress);
@@ -613,6 +617,7 @@ test("subagent:progress：有回滚凭据无卡片行 → 合成执行中乐观�
 	expect(row.details.subagents).toEqual([]);
 	expect(row.details.interrupted).toBe(false);
 	expect(list[0]!.sessionId).toBe("s1");
+	expect(list[0]!.agentName).toBe("dev");
 	// 进度照常记录（卡片「执行中」状态行依赖它）
 	expect(useSessionStore.getState().progressByToolCall["host_a"]).toBeDefined();
 	useSessionStore.setState({ hostEchoBySession: {} });

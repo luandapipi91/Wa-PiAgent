@@ -44,21 +44,25 @@ function appendOptimisticHostRow(
 	sessionId: string,
 	delegationId: string,
 	drafts: readonly DelegationDraft[],
+	agentName?: AgentName,
 ): SessionMessage {
+	const timestamp = Date.now();
 	const message: import("@wa-pi/shared").HostDelegationCustomMessage = {
 		role: "custom",
 		customType: HOST_DELEGATION_CUSTOM_TYPE,
 		content: "",
 		display: true,
-		timestamp: Date.now(),
+		timestamp,
 		details: {
 			toolCallId: delegationId,
 			delegations: drafts.map(toDelegationSpec),
 			subagents: [],
 			interrupted: false,
+			// 乐观行即发送时刻：行头「委派时间」用它（与历史行 details.startedAt 同字段）
+			startedAt: timestamp,
 		},
 	};
-	return { message, sessionId };
+	return { message, sessionId, agentName };
 }
 
 interface SessionState {
@@ -956,8 +960,8 @@ export const useSessionStore = create<SessionState>((set) => {
 						...appended,
 						// host 存在（@ 智能体直达委派）：user 行后追加委派卡片行（role=custom），
 						// 与 kernel 真实落盘的 HostDelegationCustomMessage 同构，校验失败时可整行回滚
-						// （行构造抽 appendOptimisticHostRow 共用，见函数注释）
-						appendOptimisticHostRow(sessionId, host.delegationId, host.drafts),
+						// （行构造抽 appendOptimisticHostRow 共用，见函数注释）；带 agentName 供卡片行行头显示
+						appendOptimisticHostRow(sessionId, host.delegationId, host.drafts, agentName),
 					] as SessionMessage[])
 					: appended;
 				return {
@@ -1143,11 +1147,14 @@ export const useSessionStore = create<SessionState>((set) => {
 						);
 					});
 					if (!hasRow) {
+						const primaryAgent = useProjectsStore
+							.getState()
+							.sessions.find((x) => x.id === sessionId)?.primaryAgent;
 						messagesBySession = {
 							...s.messagesBySession,
 							[sessionId]: [
 								...list,
-								appendOptimisticHostRow(sessionId, toolCallId, drafts),
+								appendOptimisticHostRow(sessionId, toolCallId, drafts, primaryAgent),
 							],
 						};
 					}

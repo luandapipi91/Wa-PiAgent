@@ -1886,10 +1886,15 @@ export const MessageRow = memo(function MessageRow({
 			Array.isArray(m.details?.subagents)
 		) {
 			const card = <HostDelegationCard sessionId={sessionId} message={m} />;
+			// 行头时间 = 委派开始时刻（details.startedAt）：自定义消息落盘的 timestamp 是结果回注
+			// （子代理跑完）的时刻，会与下方续写回复同分钟；旧数据无 startedAt 时回落 timestamp。
+			const delegatedAt =
+				typeof m.details?.startedAt === "number" ? m.details.startedAt : m.timestamp;
 			// 重试锚点落在被隐藏摘要行之后的本卡片行时（委派错误轮），
 			// 按钮渲染在卡片下方——锚点 user 行已隐藏无处可挂
-			if (!showResend) return card;
-			return (
+			// 列包裹与 assistant 行同构（flex gap-2.5 > w-[90%] min-w-0）：过程卡片固定 90% 列宽，
+			// 左右边缘与上下正文对齐。此前裸 return 铺满整行，手动委派卡片比上方正文宽出一截。
+			const body = showResend ? (
 				<div className="flex flex-col items-start gap-1">
 					{card}
 					<button
@@ -1900,6 +1905,22 @@ export const MessageRow = memo(function MessageRow({
 					>
 						<Icon name="refresh" size={11} /> {t("message.resend")}
 					</button>
+				</div>
+			) : card;
+			return (
+				<div
+					className="flex gap-2.5"
+					data-testid={`msg-${sessionId}-${m.timestamp}`}
+				>
+					<div className="w-[90%] min-w-0">
+						{/* 手动委派自成一轮：行头与 assistant 行同款（代理名 · 时间），
+						    否则卡片紧接上一条回复，看起来像上一条的尾部/加载中间态 */}
+						<div className="text-[calc(11px*var(--font-scale))] text-tertiary mb-0.5 font-semibold">
+							{row.main.agentName ?? t("message.defaultAgent")} ·{" "}
+							{formatTime(delegatedAt, t("common.yesterday"))}
+						</div>
+						{body}
+					</div>
 				</div>
 			);
 		}

@@ -869,6 +869,10 @@ export interface HostDelegationDetails {
 	delegations: DelegationSpec[];
 	subagents: SubagentDetails["subagents"];
 	interrupted: boolean;
+	/** 委派批次开始时刻（epoch ms）：卡片行头「委派时间」的来源。
+	 *  自定义消息落盘的 timestamp 是结果回注（子代理跑完）的时刻，不是开始时刻；
+	 *  缺省（旧数据）时前端回落 message.timestamp。 */
+	startedAt?: number;
 }
 
 /** 委派完成后的展示消息（role=custom，customType 固定） */

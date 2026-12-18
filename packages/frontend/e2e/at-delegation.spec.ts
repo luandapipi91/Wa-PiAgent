@@ -123,6 +123,7 @@ async function openSession(
 	page: import("@playwright/test").Page,
 	projectName: string,
 	sessionId: string,
+	waitMs = 15_000,
 ): Promise<void> {
 	await page.goto("/");
 	await expect(page.getByTestId("new-session-pane")).toBeVisible({
@@ -131,11 +132,11 @@ async function openSession(
 	await page.getByText(projectName).first().click();
 	await page.getByTestId(`session-${sessionId}`).click();
 	await expect(page.getByTestId("session-view")).toBeVisible({
-		timeout: 15_000,
+		timeout: waitMs,
 	});
 	// 历史加载完成：消息列表出现
 	await expect(page.getByTestId("message-list")).toBeVisible({
-		timeout: 15_000,
+		timeout: waitMs,
 	});
 }
 
@@ -722,5 +723,79 @@ test.describe.serial("@ 智能体直达委派", () => {
 		await expect(card.getByText("完成", { exact: true })).toBeVisible({
 			timeout: 15_000,
 		});
+	});
+
+	// 列宽对齐（回归：手动委派卡片曾裸放在行里铺满整行，比上方正文宽出一截）：
+	// 卡片必须套在与 assistant 行同构的 w-[90%] 列内——以所在消息行的内容宽
+	// （Virtuoso 行包裹 px-4 的内宽）为基准，卡片宽度 ≈ 90%，左边缘与行内容区齐平。
+	test("手动委派卡片自成一轮：行头「代理名 · 时间」+ 卡片在 90% 列内、不铺满整行", async ({
+		page,
+	}) => {
+		test.setTimeout(120_000);
+		const projectName = `e2e-at-del-w-${randomUUID().slice(0, 8)}`;
+		const project = await createProject(projectName, `/tmp/${projectName}`);
+		const sessionId = "s-e2e-atdelw-" + randomUUID().slice(0, 8);
+		await createSessionViaPrompt(project.id, {
+			agentName: "研发",
+			text: "会话初始化",
+			model: MODEL_ID,
+			sessionId,
+		});
+		await setUiPrefs(page, "zh", { collapseProcessByDefault: false });
+		// 本机负载高时 pi 冷启动可超 15s：本用例放宽等待（其余用例保持默认）
+		await openSession(page, projectName, sessionId, 90_000);
+		await expect(page.getByTestId("btn-stop")).toHaveCount(0, {
+			timeout: 60_000,
+		});
+		await selectModel(page, MODEL_ID);
+		const textbox = page.locator(
+			'[data-testid="composer-input"] [contenteditable]',
+		);
+		await textbox.fill("@");
+		const menu = page.getByTestId("quick-invoke-menu");
+		await expect(menu).toBeVisible();
+		await menu.getByText(EXPLORE_ITEM, { exact: true }).click();
+		await expect(page.getByTestId("delegation-dialog")).toBeVisible();
+		await page.getByTestId("delegation-task-input").fill("只回复 DIRECT-OK");
+		await page.getByTestId("delegation-confirm").click();
+		await page.getByTestId("composer-send").click();
+		const card = page.getByTestId("delegate-card");
+		await expect(card).toBeVisible();
+
+		// 行头：手动委派自成一轮，卡片上方有「代理名 · 时间」标题行（与 assistant 行同款）
+		const head = await card.evaluate((el) => {
+			let row: HTMLElement | null = el;
+			while (row && !(row.getAttribute("data-testid") ?? "").startsWith("msg-"))
+				row = row.parentElement;
+			if (!row) throw new Error("未找到消息行");
+			const col = row.firstElementChild; // w-[90%] 列
+			const header = col?.firstElementChild?.textContent ?? "";
+			return { text: header.trim() };
+		});
+		expect(head.text).toMatch(/^研发 · \d{2}:\d{2}$/);
+
+		// 基准 = 卡片所在消息行的内容宽（ Virtuoso itemContent 包裹 px-4 pb-4 的内宽）
+		const geo = await card.evaluate((el) => {
+			const cardRect = el.getBoundingClientRect();
+			let row: HTMLElement | null = el.parentElement;
+			while (row && !/(^|\s)px-4(\s|$)/.test(row.className))
+				row = row.parentElement;
+			if (!row) throw new Error("未找到 px-4 行包裹");
+			const cs = getComputedStyle(row);
+			const padL = parseFloat(cs.paddingLeft);
+			const rowRect = row.getBoundingClientRect();
+			return {
+				cardWidth: cardRect.width,
+				cardLeft: cardRect.left,
+				rowInnerWidth:
+					row.clientWidth - padL - parseFloat(cs.paddingRight),
+				contentLeft: rowRect.left + padL,
+			};
+		});
+		const ratio = geo.cardWidth / geo.rowInnerWidth;
+		// 修复前 = 1（铺满整行）；修复后 ≈ 0.9
+		expect(ratio).toBeGreaterThan(0.85);
+		expect(ratio).toBeLessThan(0.95);
+		expect(Math.abs(geo.cardLeft - geo.contentLeft)).toBeLessThan(2);
 	});
 });

@@ -168,9 +168,12 @@ function delegationCustom(
 	timestamp: number,
 	details: Record<string, unknown>,
 	content = "任务全部完成",
+	agentName: SessionMessage["agentName"] = "dev",
 ): SessionMessage {
 	return {
 		sessionId: "s1",
+		// 与历史装载同形：/messages 给每条消息包上会话主代理名
+		agentName,
 		message: {
 			role: "custom",
 			customType: HOST_DELEGATION_CUSTOM_TYPE,
@@ -592,4 +595,116 @@ test("custom 行 delegations 完整但 subagents 缺失 → 不渲染卡片、�
 	expect(screen.queryByTestId("delegate-host_t3")).toBeNull();
 	// 降级为通用居中提示行，文本可见性保留
 	expect(screen.getByTestId("custom-s1-2")).toBeTruthy();
+});
+
+test("host 委派卡片行自带行头「代理名 · 时间」，位于卡片上方（自成一轮）", () => {
+	const ts = Date.now();
+	const d = new Date(ts);
+	const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+	setup([
+		{ agentName: undefined, message: { role: "user", content: "帮我看看这段代码", timestamp: ts - 5000 } },
+		delegationCustom(
+			ts,
+			{ toolCallId: "host_hd1", delegations: [delegations[0]], subagents: [], interrupted: false },
+			"",
+			"许书瑶",
+		),
+	]);
+	const card = screen.getByTestId("delegate-host_hd1");
+	const row = screen.getByTestId(`msg-s1-${ts}`);
+	// 行头文案：代理名 · 委派时间（与 assistant 行同款）
+	const header = screen.getByText(new RegExp(`^许书瑶 · ${hhmm}$`));
+	// 行头在卡片上方（文档序在前），且与卡片同一行容器
+	expect(
+		header.compareDocumentPosition(card) &
+			(Node.DOCUMENT_POSITION_FOLLOWING as number),
+	).toBeTruthy();
+	expect(row.contains(card)).toBe(true);
+	expect(row.textContent).toContain(`许书瑶 · ${hhmm}`);
+});
+
+test("行头时间取 details.startedAt（委派开始时刻），不是结果消息 timestamp（与续写回复同分钟）", () => {
+	// 固定当天中午，避开跨日与当前时刻无关
+	const noon = new Date();
+	noon.setHours(12, 0, 0, 0);
+	const endTs = noon.getTime() + 30 * 60_000;
+	const startTs = endTs - 7 * 60_000; // 委派跑了 7 分钟
+	const fmt = (t: number) => {
+		const d = new Date(t);
+		return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+	};
+	setup([
+		{ agentName: undefined, message: { role: "user", content: "帮我复核这份 PRD", timestamp: startTs - 1000 } },
+		delegationCustom(
+			endTs,
+			{
+				toolCallId: "host_hd2",
+				delegations: [delegations[0]],
+				subagents: [],
+				interrupted: false,
+				startedAt: startTs,
+			},
+			"",
+			"许书瑶",
+		),
+		assistantMsg(endTs + 1000, [{ type: "text", text: "复核结论" }], "许书瑶"),
+	]);
+	screen.getByTestId("delegate-host_hd2");
+	const cardRow = screen.getByTestId(`msg-s1-${endTs}`);
+	// 行头 = 委派开始时刻（15:23），而非结果回注时刻（15:30）
+	expect(cardRow.textContent).toContain(`许书瑶 · ${fmt(startTs)}`);
+	expect(cardRow.textContent).not.toContain(`许书瑶 · ${fmt(endTs)}`);
+	// 下方续写回复仍用自己的时间（与委派时间相差 7 分钟）
+	const replyRow = screen.getByTestId(`msg-s1-${endTs + 1000}`);
+	expect(replyRow.textContent).toContain(`许书瑶 · ${fmt(endTs + 1000)}`);
+	expect(fmt(endTs + 1000)).not.toBe(fmt(startTs));
+});
+
+// 列宽对齐契约：host 委派卡片必须套在与 assistant 行同构的列包裹里
+// （flex gap-2.5 > w-[90%] min-w-0，过程卡片固定 90% 列宽），左右边缘才与上下正文对齐。
+// 回归背景：custom 分支曾裸 return 卡片，铺满整行，手动委派卡片比上方正文宽出一截。
+// DOM 链：ProcessCard 根（delegate-<id>）→ delegate-card 包裹 → 列 div → flex gap-2.5。
+test("host 委派卡片渲染在 w-[90%] 列内（与 assistant 行同构），不铺满整行", () => {
+	setup([
+		{ agentName: undefined, message: { role: "user", content: "帮我看看这段代码", timestamp: 1 } },
+		delegationCustom(2, { toolCallId: "host_w1", delegations: [delegations[0]], subagents: [], interrupted: false }, ""),
+		assistantMsg(3, [{ type: "text", text: "汇总完毕" }]),
+	]);
+	const card = screen.getByTestId("delegate-host_w1");
+	const column = card.parentElement!.parentElement!;
+	expect(column.className).toContain("w-[90%]");
+	expect(column.className).toContain("min-w-0");
+	expect(column.parentElement!.className).toContain("flex");
+	expect(column.parentElement!.className).toContain("gap-2.5");
+});
+
+test("委派错误轮：卡片下挂重发按钮时，整组同样在 w-[90%] 列内", () => {
+	// 摘要行被隐藏 → 重发按钮锚到卡片行（按钮渲染在卡片下方），整组仍须在列内
+	setup([
+		{ agentName: undefined, message: { role: "user", content: buildHostDelegationUserText(delegations), timestamp: 1 } },
+		delegationCustom(2, {
+			toolCallId: "host_w2",
+			delegations,
+			subagents: [
+				{ taskIndex: 0, agent: "代码审查", agentId: "a1", status: "completed", interrupted: false },
+				{ taskIndex: 1, agent: "数据分析师", agentId: "a2", status: "completed", interrupted: false },
+			],
+			interrupted: false,
+		}),
+		{
+			agentName: "dev",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "⚠️ 模型调用失败" }],
+				model: "system",
+				stopReason: "error",
+				timestamp: 3,
+			},
+		},
+	]);
+	const resend = screen.getByTestId("resend-s1-2");
+	// 按钮 → flex-col 组 → 列 div
+	const column = resend.parentElement!.parentElement!;
+	expect(column.className).toContain("w-[90%]");
+	expect(column.className).toContain("min-w-0");
 });

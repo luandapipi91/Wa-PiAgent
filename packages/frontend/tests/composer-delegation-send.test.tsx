@@ -428,6 +428,8 @@ test("optimisticSend 带 host：store 立即出现 user 消息与 role=custom(wa
 	expect((user as any).content).toBe("已委派：探索子智能体");
 	expect((user as any).optimistic).toBe(true);
 	const custom = msgs[1]!.message as any;
+	// 行头显示用：委派卡片行带主代理名（与历史装载的 {message, agentName} 同形）
+	expect(msgs[1]!.agentName).toBe("dev");
 	expect(custom.role).toBe("custom");
 	expect(custom.customType).toBe("wa-pi-delegation");
 	expect(custom.content).toBe("");
