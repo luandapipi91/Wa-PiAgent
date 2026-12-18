@@ -1,6 +1,9 @@
 import { describe, test, expect, mock } from "bun:test";
-import { SYSTEM_PROJECT_ID } from "@wa-pi/shared";
-import { prepareSchedulerSession } from "../src/scheduler-session";
+import { CONTEXT_INHERIT_PROMPT_PREFIX, SYSTEM_PROJECT_ID } from "@wa-pi/shared";
+import {
+  assembleSchedulerPrompt,
+  prepareSchedulerSession,
+} from "../src/scheduler-session";
 
 function deps(over: Partial<any> = {}) {
   return {
@@ -58,4 +61,21 @@ test("会话归属同项目：不纠正归属（projectId 缺省按默认工作�
   const d = deps({ loadSessions: mock(async () => [{ id: "sched-t1-1", projectId: SYSTEM_PROJECT_ID }]) });
   await prepareSchedulerSession(d, { id: "t1", inheritContext: true, contextEpoch: 1 }, 5000);
   expect(d.setSessionProjectId).not.toHaveBeenCalled();
+});
+
+test("拼接指令：继承开且有历史 → 以继承说明前缀开头、保留完整指令", () => {
+  const expanded = "检查站会进度并推送结果";
+  const out = assembleSchedulerPrompt({ inheritContext: true }, true, expanded);
+  expect(out.startsWith(CONTEXT_INHERIT_PROMPT_PREFIX)).toBe(true);
+  expect(out.endsWith(expanded)).toBe(true);
+});
+
+test("拼接指令：继承开但无历史 → 原样返回指令", () => {
+  const expanded = "检查站会进度并推送结果";
+  expect(assembleSchedulerPrompt({ inheritContext: true }, false, expanded)).toBe(expanded);
+});
+
+test("拼接指令：继承关 → 原样返回指令（hasHistory 不参与判断）", () => {
+  const expanded = "检查站会进度并推送结果";
+  expect(assembleSchedulerPrompt({ inheritContext: false }, true, expanded)).toBe(expanded);
 });

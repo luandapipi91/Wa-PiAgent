@@ -833,4 +833,35 @@ describe("继承上下文字段透传（inheritContext / contextEpoch）", () =>
 			expect(back?.contextEpoch).toBe(2);
 		});
 	});
+
+	test("PUT 修复坏文件时保留继承字段（inheritContext/contextEpoch 原样落盘）", async () => {
+		mkdirSync(tasksDirOf(), { recursive: true });
+		writeFileSync(join(tasksDirOf(), "坏任务.md"), "没有 frontmatter");
+		await withServer(async (base) => {
+			// 坏文件 + 完整合法 body（含两字段）→ upsert 覆盖写，字段按 body 落盘
+			const { status, body } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent("坏任务")}`,
+				{
+					method: "PUT",
+					body: JSON.stringify({
+						name: "坏任务",
+						schedule: { type: "daily", time: "09:30" },
+						agentId: "agent-1",
+						prompt: "修复后的指令",
+						inheritContext: false,
+						contextEpoch: 2,
+					}),
+				},
+			);
+			expect(status).toBe(200);
+			expect(body.task.inheritContext).toBe(false);
+			expect(body.task.contextEpoch).toBe(2);
+
+			// 回读确认落盘值（坏文件已被覆盖修复，errors 清空）
+			const back = await readTask(base, "坏任务");
+			expect(back?.inheritContext).toBe(false);
+			expect(back?.contextEpoch).toBe(2);
+		});
+	});
 });

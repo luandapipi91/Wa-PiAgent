@@ -60,7 +60,10 @@ import {
 } from "./scheduler";
 import { createFolderTaskStore } from "./scheduler-task-store";
 import { TaskFolderWatcher } from "./scheduler-watcher";
-import { prepareSchedulerSession } from "./scheduler-session";
+import {
+	assembleSchedulerPrompt,
+	prepareSchedulerSession,
+} from "./scheduler-session";
 import { migrateLegacySchedulerFiles } from "./scheduler-migrate";
 import { atomicWrite, ensureScheduledTasksAssets } from "./scheduler-assets";
 import { buildSchedulerProjects } from "./scheduler-projects";
@@ -85,7 +88,6 @@ import {
 	KERNEL_INFO_FILE,
 	assertBunVersionOrExit,
 	ensureBunBeBunEnv,
-	buildContextInheritPrefix,
 } from "@wa-pi/shared";
 import { KernelError, toKernelPayload } from "./kernel-error";
 import { restoreWatchers } from "./knowledge/watcher";
@@ -921,11 +923,8 @@ export async function startKernel(opts?: {
 				}
 				// 继承上下文：复用历史会话时，在指令前加一段说明提醒「上文是历史，以本次为准」。
 				// 前缀拼在技能展开之后（技能标记已解析完毕），@im-push-to 解析在第 2 步用的是
-				// 未加前缀的原文，不受影响。
-				const inheritPrefix = buildContextInheritPrefix(task, hasHistory);
-				if (inheritPrefix) {
-					promptToSend = `${inheritPrefix}\n\n${promptToSend}`;
-				}
+				// 未加前缀的原文，不受影响。拼接规则收口在纯函数 assembleSchedulerPrompt（单测钉住）。
+				promptToSend = assembleSchedulerPrompt(task, hasHistory, promptToSend);
 				// 取消检查点：等待期间被请求取消 → 让会话收敛（中止已由 scheduler 发出）
 				if (ctx.isCancelled()) {
 					throw new KernelError("scheduler.taskCancelled");

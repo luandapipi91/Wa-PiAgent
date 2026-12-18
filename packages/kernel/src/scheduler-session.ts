@@ -5,7 +5,11 @@
  * 这里只负责「查会话是否存在 → 建目录 / 拆残留进程」这些带副作用的编排，
  * 不依赖 kernel 的 index.ts（真实依赖由调用方以 deps 注入，便于单测）。
  */
-import { SYSTEM_PROJECT_ID, buildSchedulerSessionId } from "@wa-pi/shared";
+import {
+	SYSTEM_PROJECT_ID,
+	buildContextInheritPrefix,
+	buildSchedulerSessionId,
+} from "@wa-pi/shared";
 import type { ScheduledTask } from "@wa-pi/shared";
 
 export interface SchedulerSessionDeps {
@@ -58,4 +62,18 @@ export async function prepareSchedulerSession(
 		await deps.disposeSession(sessionId);
 	}
 	return { sessionId, createdAt, hasHistory };
+}
+
+/**
+ * 组装本次执行要发送的任务指令：复用历史会话（继承开且有历史）时，
+ * 在展开后的指令前拼上继承说明前缀，否则原样返回指令。
+ * 纯函数单独导出，executeRun 只做接线，拼接行为用单测钉住。
+ */
+export function assembleSchedulerPrompt(
+	task: Pick<ScheduledTask, "inheritContext">,
+	hasHistory: boolean,
+	expandedPrompt: string,
+): string {
+	const prefix = buildContextInheritPrefix(task, hasHistory);
+	return prefix ? `${prefix}\n\n${expandedPrompt}` : expandedPrompt;
 }
