@@ -9,7 +9,12 @@
  * 依赖全部注入 mock，用 calls 数组记录调用次序，不碰真实进程/文件系统。
  */
 import { describe, test, expect } from "bun:test";
-import { purgeTaskContext, type PurgeDeps } from "../src/scheduler-context";
+import {
+	buildResetContextInput,
+	purgeTaskContext,
+	type PurgeDeps,
+} from "../src/scheduler-context";
+import type { ScheduledTask } from "@wa-pi/shared";
 
 describe("purgeTaskContext", () => {
 	test("互相为前缀的任务互不误删", async () => {
@@ -102,5 +107,59 @@ describe("purgeTaskContext", () => {
 		// cancelRun 必须发生在所有清理动作之前（否则孤儿进程继续写同名文件）
 		expect(order[0]).toBe("cancelRun");
 		expect(n).toBe(1);
+	});
+});
+
+describe("buildResetContextInput", () => {
+	test("字段齐全的任务全字段写回：contextEpoch+1、projectId 换新，其余原样", () => {
+		const task: ScheduledTask = {
+			id: "t1",
+			name: "站会",
+			schedule: { type: "daily", time: "09:30" },
+			agentId: "agent-1",
+			prompt: "写周报",
+			projectId: "old",
+			model: "p/m",
+			inheritContext: false,
+			contextEpoch: 2,
+			enabled: false,
+			createdAt: 1,
+			updatedAt: 2,
+		};
+		// 全字段逐一对照：漏抄任何一个字段都意味着用户配置被静默清空
+		expect(buildResetContextInput(task, "new")).toEqual({
+			name: "站会",
+			schedule: { type: "daily", time: "09:30" },
+			agentId: "agent-1",
+			model: "p/m",
+			enabled: false,
+			inheritContext: false,
+			contextEpoch: 3,
+			projectId: "new",
+			prompt: "写周报",
+		});
+	});
+
+	test("model null 归一 undefined、inheritContext/contextEpoch 缺省纯透传", () => {
+		const task: ScheduledTask = {
+			id: "t2",
+			name: "任务",
+			schedule: { type: "minute", time: "09:30", intervalMinutes: 5 },
+			agentId: "a",
+			prompt: "p",
+			projectId: "old",
+			model: null,
+			inheritContext: undefined,
+			contextEpoch: undefined,
+			enabled: true,
+			createdAt: 1,
+			updatedAt: 2,
+		};
+		const out = buildResetContextInput(task, "new");
+		// model null（前端「跟随默认」）归一为 undefined，缺省字段原样透传
+		expect(out.model).toBeUndefined();
+		// 缺省代际按 1 起算（?? 1）再 +1 开新代际，与原有行为一致
+		expect(out.contextEpoch).toBe(2);
+		expect(out.inheritContext).toBeUndefined();
 	});
 });

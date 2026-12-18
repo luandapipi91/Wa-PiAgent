@@ -123,7 +123,10 @@ import { registerContactRoutes } from "./routes/contacts";
 import { ChannelConflictError } from "./channel-manager";
 import { registerFileRoutes } from "./routes/files";
 import { createSchedulerRoutes } from "./routes/scheduler";
-import { purgeTaskContext } from "./scheduler-context";
+import {
+	buildResetContextInput,
+	purgeTaskContext,
+} from "./scheduler-context";
 import { createGitRoutes } from "./routes/git";
 import { registerBackgroundTaskRoutes } from "./routes/background-tasks";
 import type { FolderTaskStore } from "./scheduler-task-store";
@@ -1018,20 +1021,15 @@ export class WSServer {
 				if (!found)
 					throw new KernelError("scheduler.taskNotFound", { taskId });
 				await purgeTaskSessions(taskId);
-				const t = found.task;
-				// 全字段从原任务抄（漏一项就把用户配置清空），projectId 兜底到文件归属项目
-				const task = await store.update(taskId, {
-					name: t.name,
-					schedule: t.schedule,
-					agentId: t.agentId,
-					// model null（前端「跟随默认」）归一为 undefined，保持存储里 model 仅 string|undefined
-					model: typeof t.model === "string" ? t.model : undefined,
-					enabled: t.enabled,
-					inheritContext: t.inheritContext,
-					contextEpoch: (t.contextEpoch ?? 1) + 1,
-					projectId: t.projectId ?? found.projectId,
-					prompt: t.prompt,
-				});
+				// 全字段写回（字段清单锁死在 buildResetContextInput，漏一项就清空用户配置），
+				// projectId 兜底到文件归属项目
+				const task = await store.update(
+					taskId,
+					buildResetContextInput(
+						found.task,
+						found.task.projectId ?? found.projectId,
+					),
+				);
 				if (!task)
 					throw new KernelError("scheduler.taskNotFound", { taskId });
 				onTaskChanged(task);

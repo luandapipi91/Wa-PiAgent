@@ -7,6 +7,7 @@
  * 留下删不干净的残骸。
  */
 import { matchTaskSessionIds } from "@wa-pi/shared";
+import type { ScheduledTask, TaskFileData } from "@wa-pi/shared";
 
 /** purgeTaskContext 的依赖注入（全部可 mock，测试不碰真实进程/文件系统） */
 export interface PurgeDeps {
@@ -76,4 +77,28 @@ export async function purgeTaskContext(
 	// 5. 最后删会话记录
 	await deps.deleteRecords(targets);
 	return targets.length;
+}
+
+/**
+ * 清空上下文后的全字段写回输入：从原任务抄全部用户可配置字段。
+ * 漏抄任何一个字段都会把用户配置静默清空，故抽出纯函数并用测试锁死
+ * 字段清单；未来给 TaskFileData 加必填字段时，此处漏抄直接编译报错。
+ */
+export function buildResetContextInput(
+	task: ScheduledTask,
+	projectId: string,
+): TaskFileData & { prompt: string } {
+	return {
+		name: task.name,
+		schedule: task.schedule,
+		agentId: task.agentId,
+		// model null（前端「跟随默认」）归一为 undefined，保持存储里 model 仅 string|undefined
+		model: typeof task.model === "string" ? task.model : undefined,
+		enabled: task.enabled,
+		inheritContext: task.inheritContext,
+		// 代际 +1 开启新上下文代际，参与后续会话 id 计算
+		contextEpoch: (task.contextEpoch ?? 1) + 1,
+		projectId,
+		prompt: task.prompt,
+	};
 }
