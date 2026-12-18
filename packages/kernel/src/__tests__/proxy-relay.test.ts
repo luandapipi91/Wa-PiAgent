@@ -154,6 +154,25 @@ function connectViaRelay(
 	});
 }
 
+/**
+ * 等服务端断开（close）或出错（error），带兜底超时——Bun 下对端 destroy 时
+ * 个别时序可能只触发其一；兜底后由调用方按已收到的字节断言。
+ */
+function waitSocketGone(socket: Socket, timeoutMs = 1500): Promise<void> {
+	return new Promise((resolve) => {
+		let settled = false;
+		const done = () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(done, timeoutMs);
+		socket.once("close", done);
+		socket.once("error", done);
+	});
+}
+
 /** 隧道上发 data 并等回显 */
 function echo(socket: Socket, data: string): Promise<string> {
 	return new Promise((resolve, reject) => {
@@ -390,6 +409,45 @@ describe("ProxyRelay", () => {
 		socket.destroy();
 	});
 
+	test("隧道已建立后目标 RST：只断开连接，不往隧道注入 502 明文（避免客户端 TLS 报 EPROTO）", async () => {
+		// 目标：收到数据回 "WORLD"，随后 RST（模拟对端连接被重置）
+		const server = createServer((sock) => {
+			sock.on("error", () => {});
+			sock.once("data", () => {
+				sock.write("WORLD");
+				setTimeout(() => sock.resetAndDestroy(), 20);
+			});
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		const targetPort = (server.address() as AddressInfo).port;
+		cleanups.push(() => new Promise<void>((r) => server.close(() => r())));
+
+		const relay = new ProxyRelay({ upstream: "" });
+		await relay.start();
+		cleanups.push(() => relay.close());
+
+		const { statusLine, socket } = await connectViaRelay(
+			relay.port,
+			"127.0.0.1",
+			targetPort,
+		);
+		expect(statusLine).toContain("200");
+
+		const chunks: string[] = [];
+		socket.on("data", (d: Buffer) => chunks.push(d.toString("latin1")));
+		socket.on("error", () => {});
+		socket.write("ping");
+		await waitSocketGone(socket);
+
+		const all = chunks.join("");
+		expect(all).toContain("WORLD");
+		// 隧道建立（200 已回）后目标再出错，只能断开连接；
+		// 若往隧道里写 HTTP 502 明文，TLS 客户端会把它当非法 TLS 记录 →
+		// Bun 报 EPROTO「The TLS handshake failed...」且不可重试，整轮对话失败。
+		expect(all).not.toContain("HTTP/1.1");
+		expect(all).not.toContain("502");
+	});
+
 	test("普通 HTTP GET（absolute-form）：无上游直连，目标收到 origin-form", async () => {
 		// 目标是 HTTP 服务，记录请求行
 		let seenUrl = "";
@@ -445,6 +503,52 @@ describe("ProxyRelay", () => {
 		expect(seenAuth).toBe(
 			`Basic ${Buffer.from("alice:s3cret").toString("base64")}`,
 		);
+	});
+
+	test("普通 HTTP 转发：响应已开始后目标 RST，不往响应体注入 502 明文", async () => {
+		// 目标：先回响应头 + 部分 body，随后 RST（模拟对端连接被重置）
+		const targetServer = createServer((sock) => {
+			sock.on("error", () => {});
+			sock.once("data", () => {
+				sock.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial-");
+				setTimeout(() => sock.resetAndDestroy(), 20);
+			});
+		});
+		await new Promise<void>((r) => targetServer.listen(0, "127.0.0.1", r));
+		const tPort = (targetServer.address() as AddressInfo).port;
+		cleanups.push(
+			() => new Promise<void>((r) => targetServer.close(() => r())),
+		);
+
+		const relay = new ProxyRelay({ upstream: "" });
+		await relay.start();
+		cleanups.push(() => relay.close());
+
+		const socket = new Socket();
+		const chunks: Buffer[] = [];
+		await new Promise<void>((resolve, reject) => {
+			const timer = setTimeout(
+				() => reject(new Error("forwardPlain raw socket connect timeout")),
+				5000,
+			);
+			socket.on("connect", () => {
+				clearTimeout(timer);
+				resolve();
+				socket.write(
+					`GET http://127.0.0.1:${tPort}/api HTTP/1.1\r\nHost: 127.0.0.1:${tPort}\r\n\r\n`,
+				);
+			});
+			socket.on("data", (d: Buffer) => chunks.push(d));
+			socket.on("error", () => {});
+			socket.connect(relay.port, "127.0.0.1");
+		});
+		await waitSocketGone(socket);
+
+		const all = Buffer.concat(chunks).toString("latin1");
+		expect(all).toContain("200 OK");
+		expect(all).toContain("partial-");
+		// 响应已开始回传：后续目标出错只应断开连接，不能把 502 状态行拼进响应体
+		expect(all).not.toContain("502 Bad Gateway");
 	});
 
 	test("普通 HTTP 转发：上游端口无监听（代理软件被关）→ 直接 502，不回退直连", async () => {

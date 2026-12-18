@@ -467,9 +467,14 @@ export class ProxyRelay {
 		},
 	): void {
 		const target = netConnect(port, host);
+		// 隧道是否已建立（200 已回给客户端）：此后目标 socket 再出错只能断开，
+		// 不能再往 client 写 HTTP 502——明文状态行会注入客户端已建立的 TLS 流，
+		// TLS 客户端把它当非法记录（Bun 报 EPROTO「TLS handshake failed」且不可重试）。
+		let established = false;
 		// 直连同样受 connectTimeoutMs 约束：无超时的话，内网目标不可达时连接会无限挂起，
 		// 且 client 处于 pause 状态收不到 FIN → relay server.close() 永远等待（连接泄漏）。
 		const timer = setTimeout(() => {
+			if (established) return;
 			target.destroy();
 			console.warn(`[proxy-relay] 直连 ${host}:${port} 超时`);
 			hooks.onFail(502, "连接超时");
@@ -477,12 +482,16 @@ export class ProxyRelay {
 		}, this.connectTimeoutMs);
 		target.once("connect", () => {
 			clearTimeout(timer);
+			established = true;
 			this.establishTunnel(client, target, head, hooks.onClose);
 		});
 		target.once("error", (err) => {
 			clearTimeout(timer);
 			console.warn(`[proxy-relay] 直连 ${host}:${port} 失败: ${err.message}`);
 			hooks.onFail(502, err.message);
+			// 已建立：仅断开（establishTunnel 的 outbound error 监听会 destroy client），
+			// 不写 502 明文。连接建立前的失败才回 502 状态行给 CONNECT 请求方。
+			if (established) return;
 			this.endClient(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n");
 		});
 	}
@@ -663,6 +672,9 @@ export class ProxyRelay {
 			// 连接建立后清除（长响应不受影响）。直连不设超时，保持原有行为。
 			if (useUpstream) outbound.setTimeout(this.connectTimeoutMs);
 			let settled = false; // 已建立连接或已失败回退
+			// 响应已开始回传给客户端：此后 outbound 再出错只能断开，
+			// 不能再写 502 状态行（会把明文拼进响应体，破坏响应流）。
+			let responseStarted = false;
 
 			// TLS socket 先触发 connect 再触发 secureConnect，握手完成才算就绪，
 			// 否则会重复写请求头；按 socket 类型挂对应事件
@@ -680,6 +692,7 @@ export class ProxyRelay {
 						if (rbuf.length > 16 * 1024) {
 							outbound.off("data", onRes);
 							finish("fail", "-", "响应状态行异常");
+							responseStarted = true;
 							client.write(rbuf);
 							outbound.pipe(client).pipe(outbound);
 							this.attachForwardCleanup(client, outbound);
@@ -692,6 +705,7 @@ export class ProxyRelay {
 						.toString("latin1")
 						.match(/^HTTP\/\d(?:\.\d)?\s+(\d{3})/i);
 					finish("ok", m?.[1] ?? "-");
+					responseStarted = true;
 					client.write(rbuf);
 					outbound.pipe(client).pipe(outbound);
 					this.attachForwardCleanup(client, outbound);
@@ -717,6 +731,12 @@ export class ProxyRelay {
 					`[proxy-relay] 普通 HTTP 转发失败 (${method} ${url}): ${reason}`,
 				);
 				finish("fail", 502, reason);
+				if (responseStarted) {
+					// 响应已开始回传：不写 502（会拼进响应体），只断开连接
+					outbound.destroy();
+					client.destroy();
+					return;
+				}
 				this.endClient(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n");
 			};
 			outbound.once("timeout", () => onFail("连接超时"));
