@@ -315,7 +315,10 @@ function applyLevel(
 				registeredLevel.value = null;
 			}
 		} else {
-			conflict = driverTakenByOthers(pi, rootDir);
+			// 只在本进程尚未注册时查冲突：自己注册的 cua-driver 也会出现在 getMcpServers() 里，
+			// 不是"别的扩展占用"（pi 保证同名不能被其它扩展再注册）
+			conflict =
+				registeredLevel.value === null && driverTakenByOthers(pi, rootDir);
 			if (!driver) view = { kind: "driverMissing" };
 			else if (conflict) view = { kind: "conflict" };
 			else if (registeredLevel.value !== level) {

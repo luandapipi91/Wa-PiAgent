@@ -13,6 +13,11 @@ function fakePi(existingServers: string[] = []) {
 		unregistered: [] as string[],
 		command: null as any,
 	};
+	// 与真实 pi 一致：getMcpServers 返回本进程内扩展注册的全部服务器（含本扩展自己注册的）
+	const servers: Array<{ name: string; config: any }> = existingServers.map((n) => ({
+		name: n,
+		config: {},
+	}));
 	return {
 		api: {
 			on: (e: string, fn: any) => {
@@ -24,11 +29,15 @@ function fakePi(existingServers: string[] = []) {
 			},
 			registerMcpServer: (name: string, config: any) => {
 				calls.registered.push({ name, config });
+				const rest = servers.filter((s) => s.name !== name);
+				servers.splice(0, servers.length, ...rest, { name, config });
 			},
 			unregisterMcpServer: (name: string) => {
 				calls.unregistered.push(name);
+				const rest = servers.filter((s) => s.name !== name);
+				servers.splice(0, servers.length, ...rest);
 			},
-			getMcpServers: () => existingServers.map((n) => ({ name: n, config: {} })),
+			getMcpServers: () => servers.slice(),
 		} as never,
 		calls,
 		fire: (e: string, payload: any, ctx: any) => handlers.get(e)?.(payload, ctx),
@@ -357,6 +366,25 @@ test("registerMcpServer 抛错：状态条红色「驱动注册失败」、不�
 		expect(statuses.at(-1)?.[1]).toContain("自动化 · 自动");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("同一进程内第二次 before_agent_start：自己注册的 cua-driver 不算冲突，状态条仍为等级色、提示词仍注入", () => {
+	const s = setup({ level: "auto", driver: DRIVER });
+	try {
+		const { ctx, statuses } = fakeCtx();
+		s.fire("session_start", {}, ctx);
+		expect(s.calls.registered).toHaveLength(1);
+		const ev = { systemPromptOptions: { sections: {} as Record<string, string> } };
+		s.fire("before_agent_start", ev, ctx);
+		// 真实 pi 的 getMcpServers 会包含本扩展自己刚注册的服务器，不能被当成"别的扩展占用"
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 自动");
+		expect(statuses.at(-1)?.[1]).not.toContain("占用");
+		expect(ev.systemPromptOptions.sections.wa_cua).toContain("「自动」");
+		expect(s.calls.registered).toHaveLength(1); // 同等级不重复注册
+	} finally {
+		s.cleanup();
 		rmSync(DRIVER, { force: true });
 	}
 });
