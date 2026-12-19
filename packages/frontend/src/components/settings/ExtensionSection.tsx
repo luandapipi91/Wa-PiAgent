@@ -5,6 +5,7 @@ import { useExtensionsStore } from "../../store/extensions";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { CommandListModal } from "./CommandListModal";
 import { ExtensionInstallCard } from "./ExtensionInstallCard";
+import { BUILTIN_EXTENSIONS, findBuiltin } from "./builtin-extensions";
 
 export function ExtensionSection() {
   const {
@@ -24,6 +25,8 @@ export function ExtensionSection() {
     changelogs,
     reinstallPiSpeed,
     installingPiSpeed,
+    reinstallCua,
+    installingCua,
   } = useExtensionsStore();
   const { t } = useTranslation();
 
@@ -44,9 +47,19 @@ export function ExtensionSection() {
   };
 
   const installEntries = Object.values(installs);
-  // 内置「生成速度」扩展：已安装时与普通插件同列（无特殊标识、可卸载）；
+  // 内置扩展（生成速度 / 自动化控制）：已安装时与普通插件同列（本地化名称、无来源标签、可卸载）；
   // 未安装时在安装区下方提供「安装」入口（目录保留，无需联网）。
-  const officialPkg = packages.find((p) => p.name === "@wa-pi/pi-speed");
+  const officialMissing = BUILTIN_EXTENSIONS.filter(
+    (b) => !packages.some((p) => p.name === b.pkgName),
+  );
+  const reinstallByPkg: Record<string, () => void> = {
+    "@wa-pi/pi-speed": reinstallPiSpeed,
+    "@wa-pi/cua": reinstallCua,
+  };
+  const installingByPkg: Record<string, boolean> = {
+    "@wa-pi/pi-speed": installingPiSpeed,
+    "@wa-pi/cua": installingCua,
+  };
 
   return (
     <div className="flex flex-col gap-4 p-4 overflow-auto">
@@ -78,35 +91,38 @@ export function ExtensionSection() {
       </div>
 
       {/* 内置扩展：仅未安装时出现（已安装后并入下方普通列表），卸载后此处一键装回 */}
-      {!officialPkg && (
+      {officialMissing.length > 0 && (
         <div>
           <span className="text-xs font-bold text-tertiary uppercase tracking-wide">
             {t("settings.extension.officialTitle")}
           </span>
-          <div
-            className="mt-2 flex items-center justify-between gap-3 px-3 py-2.5 rounded-sm border border-hairline bg-surface"
-            data-testid="ext-official-card"
-          >
-            <div className="min-w-0">
-              <div className="text-sm text-primary font-semibold">
-                {t("settings.extension.officialSpeedName")}
-              </div>
-              <div className="text-xs text-tertiary mt-0.5">
-                {t("settings.extension.officialSpeedDesc")}
-              </div>
-            </div>
-            <button
-              className="px-3 py-1.5 text-xs font-semibold rounded-sm text-white shrink-0 disabled:opacity-60"
-              style={{ background: "var(--accent)" }}
-              onClick={reinstallPiSpeed}
-              disabled={installingPiSpeed}
-              data-testid="ext-install-official"
+          {officialMissing.map((def) => (
+            <div
+              key={def.pkgName}
+              className="mt-2 flex items-center justify-between gap-3 px-3 py-2.5 rounded-sm border border-hairline bg-surface"
+              data-testid={`ext-official-card${def.testidSuffix}`}
             >
-              {installingPiSpeed
-                ? t("settings.extension.installStatusInstalling")
-                : t("settings.extension.install")}
-            </button>
-          </div>
+              <div className="min-w-0">
+                <div className="text-sm text-primary font-semibold">
+                  {t(def.nameKey)}
+                </div>
+                <div className="text-xs text-tertiary mt-0.5">
+                  {t(def.descKey)}
+                </div>
+              </div>
+              <button
+                className="px-3 py-1.5 text-xs font-semibold rounded-sm text-white shrink-0 disabled:opacity-60"
+                style={{ background: "var(--accent)" }}
+                onClick={() => reinstallByPkg[def.pkgName]?.()}
+                disabled={installingByPkg[def.pkgName]}
+                data-testid={`ext-install-official${def.testidSuffix}`}
+              >
+                {installingByPkg[def.pkgName]
+                  ? t("settings.extension.installStatusInstalling")
+                  : t("settings.extension.install")}
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -162,7 +178,9 @@ export function ExtensionSection() {
           ))}
 
           {/* 真实已安装卡片 */}
-          {packages.map((pkg) => (
+          {packages.map((pkg) => {
+            const builtin = findBuiltin(pkg.name);
+            return (
             <div
               key={pkg.name}
               className="flex items-start gap-3 p-3 rounded-sm border border-hairline"
@@ -172,11 +190,9 @@ export function ExtensionSection() {
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-primary">
-                    {pkg.name === "@wa-pi/pi-speed"
-                      ? t("settings.extension.officialSpeedName")
-                      : pkg.name}
+                    {builtin ? t(builtin.nameKey) : pkg.name}
                   </span>
-                  {pkg.name !== "@wa-pi/pi-speed" && pkg.version && (
+                  {!builtin && pkg.version && (
                     <span
                       className="text-xs px-1.5 py-0.5 rounded text-secondary"
                       style={{ background: "var(--surface-elevated)" }}
@@ -197,7 +213,7 @@ export function ExtensionSection() {
                       })}
                     </span>
                   )}
-                  {pkg.source !== "npm" && pkg.name !== "@wa-pi/pi-speed" && (
+                  {pkg.source !== "npm" && !builtin && (
                     <span
                       className="text-xs px-1.5 py-0.5 rounded text-secondary"
                       style={{ background: "var(--surface-elevated)" }}
@@ -206,9 +222,9 @@ export function ExtensionSection() {
                     </span>
                   )}
                 </div>
-                {pkg.name === "@wa-pi/pi-speed" ? (
+                {builtin ? (
                   <p className="text-xs text-secondary mt-1 line-clamp-1">
-                    {t("settings.extension.officialSpeedDesc")}
+                    {t(builtin.descKey)}
                   </p>
                 ) : (
                   pkg.description && (
@@ -357,7 +373,8 @@ export function ExtensionSection() {
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

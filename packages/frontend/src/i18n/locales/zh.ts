@@ -1341,6 +1341,9 @@ const zh = {
 			officialSpeedName: "生成速度显示",
 			officialSpeedDesc:
 				"在输入框下方显示实时速度与首字延迟（如 ~48 tok/s · TTFT 0.9s），可随时卸载",
+			officialCuaName: "自动化控制",
+			officialCuaDesc:
+				"通过 /wa-cua guide|auto|off 控制智能体操作本机桌面应用的等级（指导：只读+光标指位；自动：自行操作；关闭），当前等级显示在输入框下方",
 			installedBadge: "已安装",
 			installTitle: "安装新插件",
 			repairBtn: "修复依赖",

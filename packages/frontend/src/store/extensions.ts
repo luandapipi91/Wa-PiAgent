@@ -34,6 +34,8 @@ interface ExtensionsState {
     uninstalling: Record<string, boolean>;
     /** 内置扩展重装中（按钮 loading 态） */
     installingPiSpeed: boolean;
+    /** 内置「自动化控制」扩展重装中 */
+    installingCua: boolean;
     repairing: string | null; // 修复中：最新进度行（null = 未在修复）
     changelogs: Record<string, string>; // 最近一次升级的更新内容（按包名键控；不持久化）
     error: string | null;
@@ -52,6 +54,8 @@ interface ExtensionsState {
     togglePackage: (name: string, enabled: boolean) => void;
     /** 官方「生成速度」扩展：卸载后一键装回（写回 settings.packages，无需联网） */
     reinstallPiSpeed: () => void;
+    /** 内置「自动化控制」扩展：卸载后一键装回（同上） */
+    reinstallCua: () => void;
     retryInstall: (name: string) => void;
     removeInstall: (name: string) => void;
 }
@@ -62,6 +66,7 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => ({
     upgrading: {},
     uninstalling: {},
     installingPiSpeed: false,
+    installingCua: false,
     repairing: null,
     changelogs: {},
     error: null,
@@ -72,6 +77,14 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => ({
             .then(() => get().load())
             .catch(() => {})
             .finally(() => set({ installingPiSpeed: false }));
+    },
+
+    reinstallCua: () => {
+        set({ installingCua: true });
+        api.post("/api/extensions/cua/reinstall")
+            .then(() => get().load())
+            .catch(() => {})
+            .finally(() => set({ installingCua: false }));
     },
 
     load: () =>

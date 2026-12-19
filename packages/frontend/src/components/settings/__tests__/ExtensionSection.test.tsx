@@ -156,3 +156,66 @@ describe("内置扩展（生成速度）", () => {
 		});
 		expect(useExtensionsStore.getState().installingPiSpeed).toBe(false);
 	});
+
+describe("内置扩展（自动化控制）", () => {
+	beforeEach(() => {
+		cleanup();
+		postMock.mock.calls.length = 0;
+		useExtensionsStore.setState({
+			packages: [],
+			installs: {},
+			upgrading: {},
+			uninstalling: {},
+			error: null,
+			repairing: null,
+			installingCua: false,
+		});
+	});
+
+	test("未安装：显示 cua 卡片与安装按钮", () => {
+		openSettings();
+		expect(screen.getByTestId("ext-official-card-cua")).toBeTruthy();
+		expect(screen.getByTestId("ext-install-official-cua")).toBeTruthy();
+	});
+
+	test("未安装时点安装：调用 cua 重装接口，安装中按钮禁用", async () => {
+		let resolvePost!: (v: {}) => void;
+		postMock.mockImplementationOnce(
+			() =>
+				new Promise<{}>((resolve) => {
+					resolvePost = resolve;
+				}),
+		);
+		openSettings();
+		fireEvent.click(screen.getByTestId("ext-install-official-cua"));
+		expect(
+			postMock.mock.calls.some((c) => c[0] === "/api/extensions/cua/reinstall"),
+		).toBe(true);
+		const btn = screen.getByTestId("ext-install-official-cua") as HTMLButtonElement;
+		expect(btn.disabled).toBe(true);
+		await act(async () => {
+			resolvePost({});
+		});
+		expect((screen.getByTestId("ext-install-official-cua") as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	test("已安装：并入普通列表，不显示 cua 卡片、包名、版本号与 local 标签", () => {
+		useExtensionsStore.setState({
+			packages: [
+				{
+					name: "@wa-pi/cua",
+					source: "local",
+					version: "1.0.0",
+					description: "x",
+					enabled: true,
+				},
+			],
+		});
+		openSettings();
+		expect(screen.queryByTestId("ext-official-card-cua")).toBeNull();
+		expect(screen.getByTestId("ext-card-@wa-pi/cua")).toBeTruthy();
+		expect(screen.queryByText("@wa-pi/cua")).toBeNull();
+		expect(screen.queryByText("local")).toBeNull();
+		expect(screen.queryByText("v1.0.0")).toBeNull();
+	});
+});
