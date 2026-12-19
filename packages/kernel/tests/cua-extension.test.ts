@@ -226,6 +226,8 @@ test("指导档：白名单含会话与只读/打开工具，不再提供 bring_
 	expect(p).toContain("前台");
 	expect(p).toContain("最小化");
 	expect(p).toContain("不抢焦点");
+	// 图上只放短标签（≤12 字），完整说明留给编号清单——原版标注图能保持清爽的关键
+	expect(p).toContain("不超过 12 个字");
 	// 不要再向用户解释"没有点击权限"
 	expect(p).toContain("不要解释");
 });
@@ -241,7 +243,51 @@ function pngHeader(width: number, height: number): string {
 	return hdr.toString("base64");
 }
 
-test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 嵌入截图、每步一个编号锚点、无步骤间连线、note 做 XML 转义", async () => {
+/** 圆（点）到矩形的最短距离（测试用） */
+function distToRect(px: number, py: number, r: { x: number; y: number; width: number; height: number }): number {
+	const nx = Math.min(Math.max(px, r.x), r.x + r.width);
+	const ny = Math.min(Math.max(py, r.y), r.y + r.height);
+	return Math.hypot(px - nx, py - ny);
+}
+
+function boxesOverlap(
+	a: { x: number; y: number; width: number; height: number },
+	b: { x: number; y: number; width: number; height: number },
+): boolean {
+	return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+// 用户真机 11 步（2026-12-19 06:25 腾讯文档截图，1568×845）：密集工具栏 + 超长说明
+const REAL_STEPS = [
+	{ n: 1, x: 26, y: 19, note: "点左上角绿色图标回到「腾讯文档·首页」：新建文档、搜索和找回历史文件都在这里。" },
+	{ n: 2, x: 440, y: 19, note: "点「+」新开一个标签页；顶部每个标签是一份打开的文档，可随时切换。" },
+	{ n: 3, x: 26, y: 79, note: "「开始」：最常用的区域——字体字号、加粗、颜色、对齐、条件格式、筛选、冻结都在这。" },
+	{ n: 4, x: 53, y: 79, note: "「插入」：插入图片、图表、透视表，以及 PDF 转换、图片转表格、打印。" },
+	{ n: 5, x: 86, y: 79, note: "「数据」：对表格做排序、筛选、数据校验等分析处理。" },
+	{ n: 6, x: 120, y: 79, note: "「公式」：插入函数，做求和、平均、条件统计等计算。" },
+	{ n: 7, x: 153, y: 79, note: "「协作」：多人编辑时的评论、协作记录等入口。" },
+	{ n: 8, x: 1538, y: 54, note: "点「分享」：邀请同事并设置权限（仅查看 / 可编辑）。" },
+	{ n: 9, x: 1464, y: 54, note: "点「AI」：唤起智能助手，可帮你写公式、总结和生成内容。" },
+	{ n: 10, x: 258, y: 53, note: "这里显示自动保存状态；腾讯文档实时保存，无需手动 Ctrl+S。" },
+	{ n: 11, x: 21, y: 833, note: "点底部「+」新建工作表；右键工作表标签可重命名、复制或删除。" },
+];
+
+// 同一批点位 + 新提示词要求的简短标签（≤12 字）
+const SHORT_STEPS = [
+	{ n: 1, x: 26, y: 19, note: "回到首页" },
+	{ n: 2, x: 440, y: 19, note: "新开标签页" },
+	{ n: 3, x: 26, y: 79, note: "开始" },
+	{ n: 4, x: 53, y: 79, note: "插入" },
+	{ n: 5, x: 86, y: 79, note: "数据" },
+	{ n: 6, x: 120, y: 79, note: "公式" },
+	{ n: 7, x: 153, y: 79, note: "协作" },
+	{ n: 8, x: 1538, y: 54, note: "分享" },
+	{ n: 9, x: 1464, y: 54, note: "AI 助手" },
+	{ n: 10, x: 258, y: 53, note: "自动保存状态" },
+	{ n: 11, x: 21, y: 833, note: "新建工作表" },
+];
+
+test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 恢复原版样式（红圈 r24 / 徽章 r16 / 琥珀虚线箭头 / 白字黑描边）、note 做 XML 转义", async () => {
 	const { pngSize, renderGuideSvg, writeGuideFile } = await import("../src/cua.extension");
 	const b64 = pngHeader(640, 360);
 	expect(pngSize(b64)).toEqual({ width: 640, height: 360 });
@@ -255,20 +301,23 @@ test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 嵌入截图、每�
 			{ n: 2, x: 200, y: 200, note: "点 × & <清零>" },
 		],
 	});
-	// 高度 = 原图 + 底部说明区（两条短说明各占一行）
-	expect(svg).toMatch(/<svg xmlns="http:\/\/www.w3.org\/2000\/svg" width="640" height="\d+" viewBox="0 0 640 \d+"/);
+	// 画布就是原截图大小（不再往下面拼说明区）
+	expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">');
 	expect(svg).toContain("data:image/png;base64,");
-	expect(svg.match(/class="wa-anchor" cx="100" cy="200"/)).toHaveLength(1);
-	expect(svg.match(/class="wa-anchor" cx="200" cy="200"/)).toHaveLength(1);
+	// 恢复原版红圈：r=24、白半透明填充、红描边 5
+	expect(svg.match(/class="wa-anchor" cx="100" cy="200" r="24" fill="rgba\(255,255,255,0\.25\)" stroke="#ef4444" stroke-width="5"\/>/)).toHaveLength(1);
+	expect(svg.match(/class="wa-anchor" cx="200" cy="200" r="24"/)).toHaveLength(1);
+	// 恢复原版编号徽章：存留原版右上位置 (x+24,y-24)、r=16、白描边 2
+	expect(svg).toContain('<g class="wa-badge"><circle cx="124" cy="176" r="16" fill="#ef4444" stroke="#ffffff" stroke-width="2"/>');
 	expect(svg).toContain(">1</text>");
 	expect(svg).toContain(">2</text>");
-	// 去掉相邻步骤之间的斜穿虚线箭头（编号本身就是顺序）
-	expect(svg).not.toContain("marker-end");
-	expect(svg).not.toContain("stroke-dasharray");
-	// 说明文字不再浮在图面上：统一排到图下方白底说明区
-	expect(svg).toContain('class="wa-legend-bg" x="0" y="360" width="640"');
-	expect(svg).toContain("点「6」");
-	expect(svg).toContain("&amp; &lt;清零&gt;");
+	// 恢复原版相邻步骤琥珀色虚线箭头
+	expect(svg).toContain('<marker id="waCuaArrow"');
+	expect(svg).toContain('class="wa-arrow" x1="100" y1="200" x2="200" y2="200" stroke="#f59e0b" stroke-width="4" stroke-dasharray="12 8" opacity="0.85" marker-end="url(#waCuaArrow)"');
+	// 说明文字仍在图面上：原版白字黑描边（不是底部说明区）
+	expect(svg).not.toContain("wa-legend");
+	expect(svg).toMatch(/<text class="wa-note" data-step="1" x="100" y="252" text-anchor="middle" font-family="system-ui, sans-serif" font-size="20" font-weight="600" fill="#ffffff" stroke="#000000" stroke-width="4" paint-order="stroke" stroke-linejoin="round">点「6」<\/text>/);
+	expect(svg).toContain("点 × &amp; &lt;清零&gt;");
 	expect(svg).not.toContain("× & <");
 
 	const root = mkdtempSync(join(tmpdir(), "wa-cua-guide-"));
@@ -281,118 +330,147 @@ test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 嵌入截图、每�
 	}
 });
 
-test("指导标注图布局：密集相邻控件的编号徽章互不重叠、不压其它锚点、不越界（用户截图复现）", async () => {
-	const {
-		layoutGuide,
-		GUIDE_ANCHOR_RADIUS,
-		GUIDE_BADGE_RADIUS,
-	} = await import("../src/cua.extension");
+test("指导标注图布局：原版默认位置——短标签单行 20px 居中贴在锚点圈正下方（基线 = y+52），徽章在原版右上 (x+24,y-24)", async () => {
+	const { layoutGuide } = await import("../src/cua.extension");
+	const l = layoutGuide({ width: 800, height: 600, steps: [{ n: 1, x: 400, y: 300, note: "点这里" }] });
+	expect(l.anchors).toEqual([{ n: 1, x: 400, y: 300 }]);
+	expect(l.badges).toEqual([{ n: 1, x: 424, y: 276 }]);
+	const n = l.notes[0]!;
+	expect(n.fontSize).toBe(20);
+	expect(n.lines).toEqual(["点这里"]);
+	expect(n.centerX).toBe(400);
+	expect(n.box.y).toBe(300 + 24 + 8); // 332
+	expect(n.firstBaselineY).toBe(300 + 52); // 与改版前原版 y+52 一致
+	expect(n.leader).toBeNull();
+	expect(n.box.x).toBeGreaterThanOrEqual(6);
+	expect(n.box.x + n.box.width).toBeLessThanOrEqual(800 - 6);
+});
+
+test("指导标注图布局：用户真机 11 步密集工具栏（超长说明）——说明块仍在图上但互不重叠、不压圈/徽章、不越界；徽章彼此不重叠", async () => {
+	const { layoutGuide, estimateTextWidth, GUIDE_NOTE_FONT_SIZES } = await import("../src/cua.extension");
 	const W = 1568, H = 845;
-	const steps = [
-		{ n: 1, x: 50, y: 55, note: "点左上角的绿色图标回到「腾讯文档-首页」：新建文档、搜索和找回历史文件都在这里。" },
-		{ n: 2, x: 78, y: 55, note: "点「+」新开一个标签页；顶部每个标签是一份打开的文档，可随时切换。" },
-		{ n: 3, x: 104, y: 55, note: "「开始」：最常用的区域——字体字号、加粗、颜色、对齐、条件格式、筛选、冻结都在这。" },
-		{ n: 4, x: 130, y: 55, note: "「插入」：插入图片、图表、透视表，以及 PDF 转换、图片转表格、打印。" },
-		{ n: 5, x: 156, y: 55, note: "「数据」：对表格做排序、筛选、数据校验等分析处理。" },
-		{ n: 6, x: 182, y: 55, note: "「公式」：插入函数，做求和、平均、条件统计等计算。" },
-		{ n: 7, x: 208, y: 55, note: "「协作」：多人编辑时的评论、协作记录等入口。" },
-		{ n: 8, x: 1500, y: 100, note: "点「分享」：邀请同事并设置权限（仅查看 / 可编辑）。" },
-		{ n: 9, x: 1450, y: 100, note: "点「AI」：唤起智能助手，可帮你写公式、总结和生成内容。" },
-		{ n: 10, x: 800, y: 55, note: "这里显示自动保存状态；腾讯文档实时保存，无需手动 Ctrl+S。" },
-		{ n: 11, x: 300, y: 840, note: "点底部「+」新建工作表；右键工作表标签可重命名、复制或删除。" },
-	];
-	const layout = layoutGuide({ width: W, height: H, steps });
-	// 锚点保持原截图像素坐标（仅贴边/越界时向图内收到留出一个圈半径的位置，圈不被裁）
-	const clamp = (v: number, max: number) => Math.min(Math.max(v, GUIDE_ANCHOR_RADIUS), max - GUIDE_ANCHOR_RADIUS);
-	expect(layout.anchors.map((a) => [a.n, a.x, a.y])).toEqual(
-		steps.map((s) => [s.n, clamp(s.x, W), clamp(s.y, H)]),
-	);
-	// 前 10 步坐标正常，原样保留；第 11 步贴底，锚点收进图内一个圈半径
-	expect(layout.anchors[10]).toMatchObject({ x: 300, y: H - GUIDE_ANCHOR_RADIUS });
-	expect(layout.badges).toHaveLength(steps.length);
-	for (const b of layout.badges) {
-		// 徽章完整落在截图范围内（贴边的 8/9/11 也不被裁掉）
-		expect(b.x).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
-		expect(b.x).toBeLessThanOrEqual(W - GUIDE_BADGE_RADIUS);
-		expect(b.y).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
-		expect(b.y).toBeLessThanOrEqual(H - GUIDE_BADGE_RADIUS);
+	const layout = layoutGuide({ width: W, height: H, steps: REAL_STEPS });
+	// 锚点保持原始截图像素坐标
+	expect(layout.anchors.map((a) => [a.n, a.x, a.y])).toEqual(REAL_STEPS.map((s) => [s.n, s.x, s.y]));
+	expect(layout.notes.map((n) => n.n)).toEqual(REAL_STEPS.map((s) => s.n));
+
+	for (const n of layout.notes) {
+		expect(GUIDE_NOTE_FONT_SIZES).toContain(n.fontSize);
+		expect(n.lines.length).toBeGreaterThanOrEqual(1);
+		expect(n.box.height).toBe(n.lines.length * n.lineHeight);
+		// 说明块完整落在画面内（留 6px 边距）
+		expect(n.box.x).toBeGreaterThanOrEqual(6);
+		expect(n.box.y).toBeGreaterThanOrEqual(6);
+		expect(n.box.x + n.box.width).toBeLessThanOrEqual(W - 6);
+		expect(n.box.y + n.box.height).toBeLessThanOrEqual(H - 6);
+		for (const line of n.lines) {
+			expect(estimateTextWidth(line, n.fontSize)).toBeLessThanOrEqual(n.box.width);
+		}
+		// 不压任何锚点圈 / 编号徽章
+		for (const a of layout.anchors) {
+			expect(distToRect(a.x, a.y, n.box)).toBeGreaterThanOrEqual(24);
+		}
+		for (const b of layout.badges) {
+			expect(distToRect(b.x, b.y, n.box)).toBeGreaterThanOrEqual(16);
+		}
 	}
-	// 徽章两两不重叠（留 2px 间距）
+	// 说明块两两不重叠（用户的原始诉求）
+	for (let i = 0; i < layout.notes.length; i++) {
+		for (let j = i + 1; j < layout.notes.length; j++) {
+			expect(boxesOverlap(layout.notes[i]!.box, layout.notes[j]!.box)).toBe(false);
+		}
+	}
+	// 徽章：落在画面内、彼此不重叠
+	for (const b of layout.badges) {
+		expect(b.x).toBeGreaterThanOrEqual(16);
+		expect(b.x).toBeLessThanOrEqual(W - 16);
+		expect(b.y).toBeGreaterThanOrEqual(16);
+		expect(b.y).toBeLessThanOrEqual(H - 16);
+	}
 	for (let i = 0; i < layout.badges.length; i++) {
 		for (let j = i + 1; j < layout.badges.length; j++) {
 			const a = layout.badges[i]!, b = layout.badges[j]!;
-			expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(2 * GUIDE_BADGE_RADIUS + 2);
-		}
-	}
-	// 徽章不压任何一步的锚点圈
-	for (const b of layout.badges) {
-		for (const a of layout.anchors) {
-			expect(Math.hypot(b.x - a.x, b.y - a.y)).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS + GUIDE_ANCHOR_RADIUS);
+			expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(2 * 16 + 2);
 		}
 	}
 });
 
-test("指导标注图布局：贴边/越界锚点的徽章仍在图内；无 note 不加说明区；长说明自动换行且每行不超宽", async () => {
+test("指导标注图布局：短标签（≤12 字）保持原版贴着自己锚点的样子（20px 单行为主、多数无需引线）；长说明自动换行/缩字号；贴边与越界坐标不越界", async () => {
 	const {
 		layoutGuide,
 		wrapGuideText,
 		estimateTextWidth,
-		GUIDE_ANCHOR_RADIUS,
-		GUIDE_BADGE_RADIUS,
-		GUIDE_LEGEND_FONT_SIZE,
-		GUIDE_LEGEND_LINE_HEIGHT,
+		GUIDE_NOTE_FONT_SIZES,
 	} = await import("../src/cua.extension");
-	const W = 800, H = 600;
+	const W = 1568, H = 845;
+	const sl = layoutGuide({ width: W, height: H, steps: SHORT_STEPS });
+	expect(sl.notes).toHaveLength(11);
+	for (const n of sl.notes) {
+		expect(GUIDE_NOTE_FONT_SIZES).toContain(n.fontSize);
+		expect(n.box.x).toBeGreaterThanOrEqual(6);
+		expect(n.box.y).toBeGreaterThanOrEqual(6);
+		expect(n.box.x + n.box.width).toBeLessThanOrEqual(W - 6);
+		expect(n.box.y + n.box.height).toBeLessThanOrEqual(H - 6);
+		for (const a of sl.anchors) expect(distToRect(a.x, a.y, n.box)).toBeGreaterThanOrEqual(24);
+		for (const b of sl.badges) expect(distToRect(b.x, b.y, n.box)).toBeGreaterThanOrEqual(16);
+	}
+	for (let i = 0; i < sl.notes.length; i++) {
+		for (let j = i + 1; j < sl.notes.length; j++) {
+			expect(boxesOverlap(sl.notes[i]!.box, sl.notes[j]!.box)).toBe(false);
+		}
+	}
+	// 短标签绝大多数保持 20px 单行原版观感，且紧贴锚点（无需引线）
+	expect(sl.notes.filter((n) => n.fontSize === 20 && n.lines.length === 1).length).toBeGreaterThanOrEqual(10);
+	expect(sl.notes.filter((n) => n.leader === null).length).toBeGreaterThanOrEqual(8);
+	// 「开始」仍在 3 号锚点（26,79）的正下方（圈下留 8px）
+	const begin = sl.notes.find((n) => n.n === 3)!;
+	expect(begin.box.y).toBe(79 + 24 + 8);
+
+	// 贴边 / 越界锚点：坐标夹到画面内，说明块与徽章都不越界
+	const E = 800, F = 600;
 	const edges = [
 		{ n: 1, x: 1, y: 1, note: "左上角" },
-		{ n: 2, x: W - 1, y: 1, note: "右上角" },
-		{ n: 3, x: W - 1, y: H - 1, note: "右下角" },
-		{ n: 4, x: 1, y: H - 1, note: "左下角" },
-		{ n: 5, x: -20, y: 300, note: "越界坐标贴到图内" },
+		{ n: 2, x: E - 1, y: 1, note: "右上角" },
+		{ n: 3, x: E - 1, y: F - 1, note: "右下角" },
+		{ n: 4, x: 1, y: F - 1, note: "左下角" },
+		{ n: 5, x: -20, y: 300, note: "越界坐标" },
 	];
-	const layout = layoutGuide({ width: W, height: H, steps: edges });
-	// 越界坐标向图内收，且锚点圈整体留在图内
-	expect(layout.anchors[0]).toMatchObject({ x: GUIDE_ANCHOR_RADIUS, y: GUIDE_ANCHOR_RADIUS });
-	expect(layout.anchors[4]).toMatchObject({ x: GUIDE_ANCHOR_RADIUS, y: 300 });
-	for (const a of layout.anchors) {
-		expect(a.x).toBeGreaterThanOrEqual(GUIDE_ANCHOR_RADIUS);
-		expect(a.x).toBeLessThanOrEqual(W - GUIDE_ANCHOR_RADIUS);
-		expect(a.y).toBeGreaterThanOrEqual(GUIDE_ANCHOR_RADIUS);
-		expect(a.y).toBeLessThanOrEqual(H - GUIDE_ANCHOR_RADIUS);
+	const el = layoutGuide({ width: E, height: F, steps: edges });
+	expect(el.anchors[0]).toMatchObject({ x: 1, y: 1 });
+	expect(el.anchors[4]).toMatchObject({ x: 0, y: 300 });
+	for (const n of el.notes) {
+		expect(n.box.x).toBeGreaterThanOrEqual(0);
+		expect(n.box.y).toBeGreaterThanOrEqual(0);
+		expect(n.box.x + n.box.width).toBeLessThanOrEqual(E);
+		expect(n.box.y + n.box.height).toBeLessThanOrEqual(F);
 	}
-	for (const b of layout.badges) {
-		expect(b.x).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
-		expect(b.x).toBeLessThanOrEqual(W - GUIDE_BADGE_RADIUS);
-		expect(b.y).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
-		expect(b.y).toBeLessThanOrEqual(H - GUIDE_BADGE_RADIUS);
+	for (const b of el.badges) {
+		expect(b.x).toBeGreaterThanOrEqual(0);
+		expect(b.x).toBeLessThanOrEqual(E);
+		expect(b.y).toBeGreaterThanOrEqual(0);
+		expect(b.y).toBeLessThanOrEqual(F);
 	}
 
-	// 无 note：不加说明区，总高度 = 原图高度
-	const bare = layoutGuide({ width: 640, height: 360, steps: [{ n: 1, x: 100, y: 200 }, { n: 2, x: 200, y: 200 }] });
-	expect(bare.legend.height).toBe(0);
-	expect(bare.legend.items).toEqual([]);
-	expect(bare.totalHeight).toBe(360);
-
-	// 长说明：自动换行、逐行不超宽、说明条目纵向排开互不重叠
-	const long = "这是一段非常长的说明文字，用来验证标注图的说明区会自动换行并且每一行都不会超过可用宽度，Or maybe a really long English explanation as well.";
+	// 长说明：自动换行，每行不超框宽；显式换行保留；不重叠
+	const long = "这是一段非常长的说明文字，用来验证标注图会自动换行并且每一行都不会超过可用宽度，Or maybe a really long English explanation as well. ".repeat(2);
 	const l2 = layoutGuide({
-		width: W,
-		height: H,
+		width: E,
+		height: F,
 		steps: [
 			{ n: 1, x: 400, y: 100, note: long },
-			{ n: 2, x: 400, y: 200, note: "短说明\n带换行" },
+			{ n: 2, x: 400, y: 200, note: "第一行\n第二行" },
 		],
 	});
-	expect(l2.legend.items.map((i) => i.n)).toEqual([1, 2]);
-	const [it1, it2] = l2.legend.items;
-	expect(it1!.lines.length).toBeGreaterThan(1);
-	for (const line of it1!.lines) {
-		expect(estimateTextWidth(line, GUIDE_LEGEND_FONT_SIZE)).toBeLessThanOrEqual(l2.legend.textMaxWidth);
+	expect(l2.notes[0]!.lines.length).toBeGreaterThan(1);
+	expect(l2.notes[1]!.lines).toEqual(["第一行", "第二行"]);
+	for (const n of l2.notes) {
+		for (const line of n.lines) expect(estimateTextWidth(line, n.fontSize)).toBeLessThanOrEqual(n.box.width);
+		expect(n.box.x).toBeGreaterThanOrEqual(0);
+		expect(n.box.x + n.box.width).toBeLessThanOrEqual(E);
+		expect(n.box.y).toBeGreaterThanOrEqual(0);
+		expect(n.box.y + n.box.height).toBeLessThanOrEqual(F);
 	}
-	expect(it2!.lines).toEqual(["短说明", "带换行"]);
-	expect(it2!.top).toBeGreaterThanOrEqual(it1!.top + it1!.lines.length * GUIDE_LEGEND_LINE_HEIGHT);
-	expect(l2.legend.height).toBeGreaterThanOrEqual(it2!.top + it2!.lines.length * GUIDE_LEGEND_LINE_HEIGHT);
-	expect(l2.totalHeight).toBe(H + l2.legend.height);
+	expect(boxesOverlap(l2.notes[0]!.box, l2.notes[1]!.box)).toBe(false);
 
 	// wrapGuideText：中文逐字可断；超长英文词硬切；换行不丢字
 	expect(wrapGuideText("一二三四五六", 40, 20)).toEqual(["一二", "三四", "五六"]);
@@ -401,6 +479,10 @@ test("指导标注图布局：贴边/越界锚点的徽章仍在图内；无 not
 	expect(wrapped.join("")).toBe("supercalifragilisticexpialidocious");
 	for (const line of wrapped) expect(estimateTextWidth(line, 20)).toBeLessThanOrEqual(80);
 	expect(wrapGuideText("alpha beta gamma", 70, 20).every((l) => !l.startsWith(" ") && !l.endsWith(" "))).toBe(true);
+
+	// 没有 note 的步骤不产生说明块
+	const bare = layoutGuide({ width: 640, height: 360, steps: [{ n: 1, x: 100, y: 200 }, { n: 2, x: 200, y: 200 }] });
+	expect(bare.notes).toEqual([]);
 });
 
 test("createWindowControl：非 Windows 平台不动窗口（restore 返回未恢复、minimize 不抛错）", async () => {
