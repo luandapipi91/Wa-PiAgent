@@ -115,7 +115,7 @@ const agentStart = (fire: any, ctx: any) =>
 	);
 const DRIVER = join(tmpdir(), "wa-cua-wire-driver-cua-driver.exe");
 
-test("auto + 驱动可用：注册全工具服务、注入自动段、状态条「自动」", () => {
+test("auto + 驱动可用：注册全工具服务（codemode 曝光 + 简介）、注入自动段、状态条「自动」", () => {
 	const s = setup({ level: "auto", driver: DRIVER });
 	try {
 		const { ctx, statuses } = fakeCtx();
@@ -128,9 +128,13 @@ test("auto + 驱动可用：注册全工具服务、注入自动段、状态条�
 		expect(s.calls.registered[0]!.config).toMatchObject({
 			command: DRIVER,
 			args: ["mcp"],
-			exposure: "direct",
+			exposure: "codemode",
 		});
+		expect(s.calls.registered[0]!.config.description).toContain("桌面应用");
 		expect(ev.systemPromptOptions.sections.wa_cua).toContain("「自动」");
+		expect(ev.systemPromptOptions.sections.wa_cua).toContain("codemode");
+		expect(ev.systemPromptOptions.sections.wa_cua).toContain("describeNamespace");
+		expect(ev.systemPromptOptions.sections.wa_cua).toContain("不占用用户的鼠标和键盘");
 	} finally {
 		s.cleanup();
 		rmSync(DRIVER, { force: true });
