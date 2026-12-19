@@ -134,13 +134,29 @@ test("guide：服务级 hidden + 仅白名单 direct，注入指导段；点击�
 		expect(cfg.exposure).toBe("hidden");
 		expect(cfg.toolExposure.get_window_state).toBe("direct");
 		expect(cfg.toolExposure.click).toBeUndefined();
+		// 指导档不再暴露「把窗口提到最前」
+		expect(cfg.toolExposure.bring_to_front).toBeUndefined();
 		expect(
 			s.fire("tool_call", { toolName: "mcp__cua_driver__click", input: {} }, ctx),
 		).toMatchObject({ block: true });
-		expect(
-			s.fire("tool_call", { toolName: "mcp__cua_driver__click", input: {} }, ctx)
-				.reason,
-		).toContain("「指导」");
+		const clickBlocked = s.fire(
+			"tool_call",
+			{ toolName: "mcp__cua_driver__click", input: {} },
+			ctx,
+		);
+		expect(clickBlocked.reason).toContain("「指导」");
+		// 拦截理由与现行「标注图」方案一致（旧的「移动光标」文案已过时）
+		expect(clickBlocked.reason).toContain("wa_cua_guide");
+		expect(clickBlocked.reason).not.toContain("move_cursor");
+		// 兜底拦截：即使模型在指导档尝试 bring_to_front，也明确告知不会切前台
+		const frontBlocked = s.fire(
+			"tool_call",
+			{ toolName: "mcp__cua_driver__bring_to_front", input: {} },
+			ctx,
+		);
+		expect(frontBlocked).toMatchObject({ block: true });
+		expect(frontBlocked.reason).toContain("前台");
+		expect(frontBlocked.reason).toContain("get_window_state");
 		expect(
 			s.fire(
 				"tool_call",

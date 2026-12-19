@@ -199,39 +199,47 @@ test("rootDirFromEnv：PI_CODING_AGENT_DIR → WA_PI_DIR → ~/.pi/agent", () =>
 	}
 });
 
-test("指导档：白名单含会话与窗口可见性工具，提示词要求先让窗口可见、再一次标完所有步骤并嵌入标注图", () => {
+test("指导档：白名单含会话与只读/打开工具，不再提供 bring_to_front；提示词要求不切前台、后台直接读窗口并一次标完所有步骤", () => {
 	const g = exposureFor("guide");
 	for (const t of [
 		"start_session",
 		"end_session",
 		"list_sessions",
 		"launch_app",
-		"bring_to_front",
 		"set_window_frame",
 	]) {
 		expect(g.toolExposure![t]).toBe("direct");
 	}
+	// 用户反馈 guide 会把应用切到前台：把窗口提到最前的工具不再对指导档开放
+	expect(g.toolExposure!.bring_to_front).toBeUndefined();
+	expect(GUIDE_TOOLS).not.toContain("bring_to_front");
 	const p = promptFor("guide")!;
 	expect(p).toContain("wa_cua_guide");
 	expect(p).toContain("编号");
-	expect(p).toContain("bring_to_front");
 	expect(p).toContain("launch_app");
+	// 不再要求（甚至不再提到）把窗口提到最前；明确说明后台可读、最小化时让用户恢复
+	expect(p).not.toContain("bring_to_front");
+	expect(p).not.toContain("窗口被挡住就");
+	expect(p).toContain("前台");
+	expect(p).toContain("最小化");
 	// 不要再向用户解释"没有点击权限"
 	expect(p).toContain("不要解释");
 });
 
-test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 嵌入截图、每步一个编号圈、相邻步之间有箭头、note 做 XML 转义", async () => {
+// 最小 PNG 头（仅 IHDR 尺寸）：宽 1568 高 845，贴近用户真机截图
+function pngHeader(width: number, height: number): string {
+	const hdr = Buffer.alloc(33);
+	Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(hdr, 0);
+	hdr.writeUInt32BE(13, 8);
+	hdr.write("IHDR", 12, "ascii");
+	hdr.writeUInt32BE(width, 16);
+	hdr.writeUInt32BE(height, 20);
+	return hdr.toString("base64");
+}
+
+test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 嵌入截图、每步一个编号锚点、无步骤间连线、note 做 XML 转义", async () => {
 	const { pngSize, renderGuideSvg, writeGuideFile } = await import("../src/cua.extension");
-	// 最小 PNG 头：签名 + IHDR（宽 640 高 360）
-	const hdr = Buffer.concat([
-		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-		Buffer.from([0, 0, 0, 13]),
-		Buffer.from("IHDR"),
-		Buffer.from([0, 0, 2, 0x80]),
-		Buffer.from([0, 0, 1, 0x68]),
-		Buffer.from([8, 6, 0, 0, 0]),
-	]);
-	const b64 = hdr.toString("base64");
+	const b64 = pngHeader(640, 360);
 	expect(pngSize(b64)).toEqual({ width: 640, height: 360 });
 	expect(pngSize("AAAA")).toBeNull();
 
@@ -243,13 +251,18 @@ test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 嵌入截图、每�
 			{ n: 2, x: 200, y: 200, note: "点 × & <清零>" },
 		],
 	});
-	expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"');
+	// 高度 = 原图 + 底部说明区（两条短说明各占一行）
+	expect(svg).toMatch(/<svg xmlns="http:\/\/www.w3.org\/2000\/svg" width="640" height="\d+" viewBox="0 0 640 \d+"/);
 	expect(svg).toContain("data:image/png;base64,");
-	expect(svg.match(/<circle cx="100" cy="200"/)).toHaveLength(1);
-	expect(svg.match(/<circle cx="200" cy="200"/)).toHaveLength(1);
+	expect(svg.match(/class="wa-anchor" cx="100" cy="200"/)).toHaveLength(1);
+	expect(svg.match(/class="wa-anchor" cx="200" cy="200"/)).toHaveLength(1);
 	expect(svg).toContain(">1</text>");
 	expect(svg).toContain(">2</text>");
-	expect(svg).toContain('x1="100" y1="200" x2="200" y2="200"');
+	// 去掉相邻步骤之间的斜穿虚线箭头（编号本身就是顺序）
+	expect(svg).not.toContain("marker-end");
+	expect(svg).not.toContain("stroke-dasharray");
+	// 说明文字不再浮在图面上：统一排到图下方白底说明区
+	expect(svg).toContain('class="wa-legend-bg" x="0" y="360" width="640"');
 	expect(svg).toContain("点「6」");
 	expect(svg).toContain("&amp; &lt;清零&gt;");
 	expect(svg).not.toContain("× & <");
@@ -262,4 +275,126 @@ test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 嵌入截图、每�
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test("指导标注图布局：密集相邻控件的编号徽章互不重叠、不压其它锚点、不越界（用户截图复现）", async () => {
+	const {
+		layoutGuide,
+		GUIDE_ANCHOR_RADIUS,
+		GUIDE_BADGE_RADIUS,
+	} = await import("../src/cua.extension");
+	const W = 1568, H = 845;
+	const steps = [
+		{ n: 1, x: 50, y: 55, note: "点左上角的绿色图标回到「腾讯文档-首页」：新建文档、搜索和找回历史文件都在这里。" },
+		{ n: 2, x: 78, y: 55, note: "点「+」新开一个标签页；顶部每个标签是一份打开的文档，可随时切换。" },
+		{ n: 3, x: 104, y: 55, note: "「开始」：最常用的区域——字体字号、加粗、颜色、对齐、条件格式、筛选、冻结都在这。" },
+		{ n: 4, x: 130, y: 55, note: "「插入」：插入图片、图表、透视表，以及 PDF 转换、图片转表格、打印。" },
+		{ n: 5, x: 156, y: 55, note: "「数据」：对表格做排序、筛选、数据校验等分析处理。" },
+		{ n: 6, x: 182, y: 55, note: "「公式」：插入函数，做求和、平均、条件统计等计算。" },
+		{ n: 7, x: 208, y: 55, note: "「协作」：多人编辑时的评论、协作记录等入口。" },
+		{ n: 8, x: 1500, y: 100, note: "点「分享」：邀请同事并设置权限（仅查看 / 可编辑）。" },
+		{ n: 9, x: 1450, y: 100, note: "点「AI」：唤起智能助手，可帮你写公式、总结和生成内容。" },
+		{ n: 10, x: 800, y: 55, note: "这里显示自动保存状态；腾讯文档实时保存，无需手动 Ctrl+S。" },
+		{ n: 11, x: 300, y: 840, note: "点底部「+」新建工作表；右键工作表标签可重命名、复制或删除。" },
+	];
+	const layout = layoutGuide({ width: W, height: H, steps });
+	// 锚点保持原截图像素坐标（仅贴边/越界时向图内收到留出一个圈半径的位置，圈不被裁）
+	const clamp = (v: number, max: number) => Math.min(Math.max(v, GUIDE_ANCHOR_RADIUS), max - GUIDE_ANCHOR_RADIUS);
+	expect(layout.anchors.map((a) => [a.n, a.x, a.y])).toEqual(
+		steps.map((s) => [s.n, clamp(s.x, W), clamp(s.y, H)]),
+	);
+	// 前 10 步坐标正常，原样保留；第 11 步贴底，锚点收进图内一个圈半径
+	expect(layout.anchors[10]).toMatchObject({ x: 300, y: H - GUIDE_ANCHOR_RADIUS });
+	expect(layout.badges).toHaveLength(steps.length);
+	for (const b of layout.badges) {
+		// 徽章完整落在截图范围内（贴边的 8/9/11 也不被裁掉）
+		expect(b.x).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
+		expect(b.x).toBeLessThanOrEqual(W - GUIDE_BADGE_RADIUS);
+		expect(b.y).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
+		expect(b.y).toBeLessThanOrEqual(H - GUIDE_BADGE_RADIUS);
+	}
+	// 徽章两两不重叠（留 2px 间距）
+	for (let i = 0; i < layout.badges.length; i++) {
+		for (let j = i + 1; j < layout.badges.length; j++) {
+			const a = layout.badges[i]!, b = layout.badges[j]!;
+			expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(2 * GUIDE_BADGE_RADIUS + 2);
+		}
+	}
+	// 徽章不压任何一步的锚点圈
+	for (const b of layout.badges) {
+		for (const a of layout.anchors) {
+			expect(Math.hypot(b.x - a.x, b.y - a.y)).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS + GUIDE_ANCHOR_RADIUS);
+		}
+	}
+});
+
+test("指导标注图布局：贴边/越界锚点的徽章仍在图内；无 note 不加说明区；长说明自动换行且每行不超宽", async () => {
+	const {
+		layoutGuide,
+		wrapGuideText,
+		estimateTextWidth,
+		GUIDE_ANCHOR_RADIUS,
+		GUIDE_BADGE_RADIUS,
+		GUIDE_LEGEND_FONT_SIZE,
+		GUIDE_LEGEND_LINE_HEIGHT,
+	} = await import("../src/cua.extension");
+	const W = 800, H = 600;
+	const edges = [
+		{ n: 1, x: 1, y: 1, note: "左上角" },
+		{ n: 2, x: W - 1, y: 1, note: "右上角" },
+		{ n: 3, x: W - 1, y: H - 1, note: "右下角" },
+		{ n: 4, x: 1, y: H - 1, note: "左下角" },
+		{ n: 5, x: -20, y: 300, note: "越界坐标贴到图内" },
+	];
+	const layout = layoutGuide({ width: W, height: H, steps: edges });
+	// 越界坐标向图内收，且锚点圈整体留在图内
+	expect(layout.anchors[0]).toMatchObject({ x: GUIDE_ANCHOR_RADIUS, y: GUIDE_ANCHOR_RADIUS });
+	expect(layout.anchors[4]).toMatchObject({ x: GUIDE_ANCHOR_RADIUS, y: 300 });
+	for (const a of layout.anchors) {
+		expect(a.x).toBeGreaterThanOrEqual(GUIDE_ANCHOR_RADIUS);
+		expect(a.x).toBeLessThanOrEqual(W - GUIDE_ANCHOR_RADIUS);
+		expect(a.y).toBeGreaterThanOrEqual(GUIDE_ANCHOR_RADIUS);
+		expect(a.y).toBeLessThanOrEqual(H - GUIDE_ANCHOR_RADIUS);
+	}
+	for (const b of layout.badges) {
+		expect(b.x).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
+		expect(b.x).toBeLessThanOrEqual(W - GUIDE_BADGE_RADIUS);
+		expect(b.y).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
+		expect(b.y).toBeLessThanOrEqual(H - GUIDE_BADGE_RADIUS);
+	}
+
+	// 无 note：不加说明区，总高度 = 原图高度
+	const bare = layoutGuide({ width: 640, height: 360, steps: [{ n: 1, x: 100, y: 200 }, { n: 2, x: 200, y: 200 }] });
+	expect(bare.legend.height).toBe(0);
+	expect(bare.legend.items).toEqual([]);
+	expect(bare.totalHeight).toBe(360);
+
+	// 长说明：自动换行、逐行不超宽、说明条目纵向排开互不重叠
+	const long = "这是一段非常长的说明文字，用来验证标注图的说明区会自动换行并且每一行都不会超过可用宽度，Or maybe a really long English explanation as well.";
+	const l2 = layoutGuide({
+		width: W,
+		height: H,
+		steps: [
+			{ n: 1, x: 400, y: 100, note: long },
+			{ n: 2, x: 400, y: 200, note: "短说明\n带换行" },
+		],
+	});
+	expect(l2.legend.items.map((i) => i.n)).toEqual([1, 2]);
+	const [it1, it2] = l2.legend.items;
+	expect(it1!.lines.length).toBeGreaterThan(1);
+	for (const line of it1!.lines) {
+		expect(estimateTextWidth(line, GUIDE_LEGEND_FONT_SIZE)).toBeLessThanOrEqual(l2.legend.textMaxWidth);
+	}
+	expect(it2!.lines).toEqual(["短说明", "带换行"]);
+	expect(it2!.top).toBeGreaterThanOrEqual(it1!.top + it1!.lines.length * GUIDE_LEGEND_LINE_HEIGHT);
+	expect(l2.legend.height).toBeGreaterThanOrEqual(it2!.top + it2!.lines.length * GUIDE_LEGEND_LINE_HEIGHT);
+	expect(l2.totalHeight).toBe(H + l2.legend.height);
+
+	// wrapGuideText：中文逐字可断；超长英文词硬切；换行不丢字
+	expect(wrapGuideText("一二三四五六", 40, 20)).toEqual(["一二", "三四", "五六"]);
+	const wrapped = wrapGuideText("supercalifragilisticexpialidocious", 80, 20);
+	expect(wrapped.length).toBeGreaterThan(1);
+	expect(wrapped.join("")).toBe("supercalifragilisticexpialidocious");
+	for (const line of wrapped) expect(estimateTextWidth(line, 20)).toBeLessThanOrEqual(80);
+	expect(wrapGuideText("alpha beta gamma", 70, 20).every((l) => !l.startsWith(" ") && !l.endsWith(" "))).toBe(true);
 });

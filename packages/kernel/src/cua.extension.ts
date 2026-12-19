@@ -72,10 +72,9 @@ export const GUIDE_CURSOR_TOOLS: readonly string[] = [
 	"set_agent_cursor_motion",
 	"get_agent_cursor_state",
 ];
-/** 指导档允许的窗口可见性工具：打开应用、提到最前、调整窗口位置——不碰用户数据，只让用户看得见目标窗口 */
+/** 指导档允许的窗口工具：打开应用、调整窗口位置——不碰用户数据；不包含 bring_to_front（指导档不切前台） */
 export const GUIDE_WINDOW_TOOLS: readonly string[] = [
 	"launch_app",
-	"bring_to_front",
 	"set_window_frame",
 ];
 export const GUIDE_TOOLS: readonly string[] = [
@@ -199,9 +198,9 @@ const PROMPT_AUTO =
 	"当前等级为「自动」：全部工具可用，你可以自行点击、输入、滚动。不可逆操作（删除、发送、提交、支付）先向用户确认再执行。";
 const PROMPT_GUIDE =
 	"当前等级为「指导」：你不能点击、输入、滚动、拖拽或运行脚本（这些工具未注册）。用户让你做的操作，由你把每一步标在一张窗口截图上、让用户自己点。每次指导严格按下面做：\n" +
-	"1. 让用户看得见目标窗口：窗口被挡住就 bring_to_front；应用没开就 launch_app（可以打开应用，但不要在里面点任何东西）。\n" +
+	"1. 不需要把窗口切到前台：get_window_state 直接读取窗口（含截图与控件树），窗口被遮挡、不在前台也能读，也不要把窗口提到最前。只有应用还没打开时才用 launch_app（可以打开应用，但不要在里面点任何东西）。若窗口最小化导致截不到图，请让用户点一下任务栏恢复窗口，不要替他切前台。\n" +
 	"2. mcp__cua_driver__get_window_state（tree_format:\"both\"）读窗口，记住截图与每个控件的 screenshot_frame。若窗口已经处于用户要的结果，直接说明并结束，不要再教。\n" +
-	"3. 调 wa_cua_guide，steps 里每一步给 { n, x, y, note }：x/y 取该步控件 screenshot_frame 的中心（截图像素坐标），note 写这一步要做什么（如「点这里」「输入 42」）。一次把所有步骤都给全，不要分多次。\n" +
+	"3. 调 wa_cua_guide，steps 里每一步给 { n, x, y, note }：x/y 取该步控件 screenshot_frame 的中心（截图像素坐标），note 写这一步要做什么（如「点这里」「输入 42」，尽量简短）。一次把所有步骤都给全，不要分多次。\n" +
 	"4. 回复：第一行用 ![](工具返回的路径) 嵌入标注图，然后给与编号一一对应的清单，每步一行；不要解释你没有点击权限，不要复述窗口内容，不要问用户要不要继续。";
 
 /** 注入系统提示词的段落；off 不注入。 */
@@ -251,12 +250,12 @@ export function locateDriver(
 // ── 指导标注图 ──────────────────────────────────────────
 
 export interface GuideStep {
-	/** 步骤编号（显示在圈上的数字） */
+	/** 步骤编号（显示在徽章上的数字） */
 	n: number;
 	/** 截图像素坐标（与 get_window_state 返回的截图同一坐标系） */
 	x: number;
 	y: number;
-	/** 这一步要做什么 */
+	/** 这一步要做什么（统一排进图下方的说明区） */
 	note?: string;
 }
 
@@ -284,8 +283,289 @@ function escapeXml(s: string): string {
 /** 截图不是 PNG 时按常见窗口大小画（图片本身按原比例铺满） */
 const FALLBACK_SIZE = { width: 1280, height: 800 };
 
+// 标注图版式：
+// - 图上只有锚点圈 + 编号徽章（带引线）：徽章按偏好方位环形搜索不冲突的位置，绝不相互重叠/压别的锚点/越界；
+// - 说明文字全部排进截图下方的白底说明区（按编号逐条、自动换行、纵向排开），不再浮在图面上相互覆盖；
+// - 不画相邻步骤间的连线箭头（横跨整图的虚线只会添乱，顺序由编号表达）。
+
+/** 图上锚点圈半径 */
+export const GUIDE_ANCHOR_RADIUS = 16;
+/** 编号徽章半径 */
+export const GUIDE_BADGE_RADIUS = 15;
+/** 说明区字号与行高（行高 = 基线到下一行基线的距离） */
+export const GUIDE_LEGEND_FONT_SIZE = 20;
+export const GUIDE_LEGEND_LINE_HEIGHT = 30;
+
+/** 说明区版式常量 */
+const LEGEND_PAD_X = 24;
+const LEGEND_PAD_TOP = 20;
+const LEGEND_PAD_BOTTOM = 20;
+const LEGEND_ROW_GAP = 10;
+const LEGEND_BADGE_RADIUS = 12;
+const LEGEND_BADGE_TEXT_GAP = 14;
+/** 徽章距截图边缘的最小留白 */
+const GUIDE_EDGE = 4;
+
+/** 是否全角/CJK 等按 1em 计宽的字符 */
+function isWideCodePoint(cp: number): boolean {
+	return (
+		(cp >= 0x1100 && cp <= 0x115f) ||
+		(cp >= 0x2000 && cp <= 0x2bff) ||
+		(cp >= 0x2e80 && cp <= 0xa4cf) ||
+		(cp >= 0xac00 && cp <= 0xd7a3) ||
+		(cp >= 0xf900 && cp <= 0xfaff) ||
+		(cp >= 0xfe30 && cp <= 0xfe4f) ||
+		(cp >= 0xff00 && cp <= 0xff60) ||
+		(cp >= 0xffe0 && cp <= 0xffe6) ||
+		(cp >= 0x1f000 && cp <= 0x1faff) ||
+		(cp >= 0x20000 && cp <= 0x3fffd)
+	);
+}
+
+/** 估算文字宽度（偏保守，宁可早换行也不溢出）；与实际字体无关，仅用于版式计算 */
+export function estimateTextWidth(text: string, fontSize: number): number {
+	let em = 0;
+	for (const ch of text) {
+		const cp = ch.codePointAt(0)!;
+		if (ch === " ") em += 0.32;
+		else if (isWideCodePoint(cp)) em += 1;
+		else if ("MW@%#".includes(ch)) em += 0.88;
+		else if (cp >= 65 && cp <= 90) em += 0.7;
+		else em += 0.6;
+	}
+	return em * fontSize;
+}
+
+/** 按最大宽度把说明换成多行：中文逐字可断，英文按词断，超长单词硬切；保留显式换行 */
+export function wrapGuideText(text: string, maxWidth: number, fontSize: number): string[] {
+	const lines: string[] = [];
+	const pushTrimmed = (line: string) => {
+		const t = line.replace(/[ \t]+$/g, "");
+		if (t !== "") lines.push(t);
+	};
+	for (const para of text.replace(/\r\n?/g, "\n").split("\n")) {
+		if (para.trim() === "") {
+			if (lines.length > 0 && lines[lines.length - 1] !== "") lines.push("");
+			continue;
+		}
+		const tokens: string[] = [];
+		let word = "";
+		for (const ch of para) {
+			if (ch === " " || ch === "\t" || isWideCodePoint(ch.codePointAt(0)!)) {
+				if (word) {
+					tokens.push(word);
+					word = "";
+				}
+				tokens.push(ch);
+			} else {
+				word += ch;
+			}
+		}
+		if (word) tokens.push(word);
+		let line = "";
+		for (const tok of tokens) {
+			if (tok === " " || tok === "\t") {
+				if (line !== "") line += " ";
+				continue;
+			}
+			if (line !== "" && estimateTextWidth(line + tok, fontSize) > maxWidth) {
+				pushTrimmed(line);
+				line = "";
+			}
+			if (estimateTextWidth(tok, fontSize) > maxWidth) {
+				// 超长单词：按字符硬切
+				for (const ch of tok) {
+					if (line !== "" && estimateTextWidth(line + ch, fontSize) > maxWidth) {
+						pushTrimmed(line);
+						line = "";
+					}
+					line += ch;
+				}
+			} else {
+				line += tok;
+			}
+		}
+		pushTrimmed(line);
+	}
+	while (lines.length > 0 && lines[0] === "") lines.shift();
+	while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+	return lines;
+}
+
+function distanceToSegment(
+	px: number,
+	py: number,
+	ax: number,
+	ay: number,
+	bx: number,
+	by: number,
+): number {
+	const dx = bx - ax;
+	const dy = by - ay;
+	const len2 = dx * dx + dy * dy;
+	if (len2 === 0) return Math.hypot(px - ax, py - ay);
+	const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+	return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+export interface GuideAnchorLayout {
+	n: number;
+	x: number;
+	y: number;
+}
+
+export interface GuideBadgeLayout {
+	n: number;
+	x: number;
+	y: number;
+}
+
+export interface GuideLegendItemLayout {
+	n: number;
+	/** 相对说明区顶部的纵坐标 */
+	top: number;
+	lines: string[];
+}
+
+export interface GuideLegendLayout {
+	top: number;
+	height: number;
+	items: GuideLegendItemLayout[];
+	textX: number;
+	textMaxWidth: number;
+}
+
+export interface GuideLayout {
+	width: number;
+	height: number;
+	totalHeight: number;
+	anchors: GuideAnchorLayout[];
+	badges: GuideBadgeLayout[];
+	legend: GuideLegendLayout;
+}
+
 /**
- * 把指导步骤画在截图上：相邻步骤之间一条虚线箭头，每步一个红圈 + 右上角编号徽章 + 下方说明文字。
+ * 计算标注图版式（纯函数）：锚点（贴到图内）→ 编号徽章避让布点 → 底部说明区排版。
+ */
+export function layoutGuide(opts: {
+	width: number;
+	height: number;
+	steps: GuideStep[];
+}): GuideLayout {
+	const W = Math.max(1, Math.round(opts.width));
+	const H = Math.max(1, Math.round(opts.height));
+	const steps = [...opts.steps].sort((a, b) => a.n - b.n);
+	const R = GUIDE_BADGE_RADIUS;
+	const A = GUIDE_ANCHOR_RADIUS;
+	// 锚点圈整体留在图内：贴边/越界坐标向图内收（最多偏移一个圈半径）
+	const clampX = (x: number) => {
+		const lo = Math.min(A, W / 2);
+		const hi = Math.max(W - A, W / 2);
+		return Math.min(Math.max(Number.isFinite(x) ? x : lo, lo), hi);
+	};
+	const clampY = (y: number) => {
+		const lo = Math.min(A, H / 2);
+		const hi = Math.max(H - A, H / 2);
+		return Math.min(Math.max(Number.isFinite(y) ? y : lo, lo), hi);
+	};
+	const anchors: GuideAnchorLayout[] = steps.map((s) => ({
+		n: s.n,
+		x: clampX(s.x),
+		y: clampY(s.y),
+	}));
+	const badges: GuideBadgeLayout[] = [];
+	// 候选方位（屏幕坐标 y 向下）：默认右上（-45°），其余按「上、右、左上、右下、左、左下、下」偏好
+	const PREF_ANGLES = [-45, -90, 0, -135, 45, 180, 135, 90];
+	const EXTRA_ANGLES = [22.5, 67.5, 112.5, 157.5, -157.5, -112.5, -67.5, -22.5];
+	// 搜索半径环：首环恰与锚点圈相切；之后按 1.2 倍外扩直到覆盖整张图
+	const rings: number[] = [A + R + 3];
+	const maxDist = Math.hypot(W, H) + 100;
+	while (rings[rings.length - 1]! < maxDist) {
+		rings.push(Math.ceil(rings[rings.length - 1]! * 1.2));
+	}
+	const inImage = (x: number, y: number) =>
+		x >= R + GUIDE_EDGE && x <= W - R - GUIDE_EDGE && y >= R + GUIDE_EDGE && y <= H - R - GUIDE_EDGE;
+
+	// 冲突代价：0 = 该位置完全可用；Infinity = 出界不考虑
+	const penalty = (ax: number, ay: number, bx: number, by: number, selfIndex: number): number => {
+		if (!inImage(bx, by)) return Infinity;
+		let p = 0;
+		for (let j = 0; j < anchors.length; j++) {
+			const a = anchors[j]!;
+			const minD = j === selfIndex ? A + R + 1 : A + R + 3;
+			const d = Math.hypot(bx - a.x, by - a.y);
+			if (d < minD) p += (minD - d) * 100 + 100;
+		}
+		for (const b of badges) {
+			const minD = 2 * R + 4;
+			const d = Math.hypot(bx - b.x, by - b.y);
+			if (d < minD) p += (minD - d) * 200 + 200;
+			// 引线不穿过已放好的其它徽章
+			const lineDist = distanceToSegment(b.x, b.y, ax, ay, bx, by);
+			if (lineDist < R + 3) p += (R + 3 - lineDist) * 10 + 40;
+		}
+		return p;
+	};
+
+	for (let i = 0; i < anchors.length; i++) {
+		const a = anchors[i]!;
+		let chosen: { x: number; y: number } | null = null;
+		let best: { x: number; y: number; pen: number } | null = null;
+		for (let ri = 0; ri < rings.length && !chosen; ri++) {
+			const r = rings[ri]!;
+			const angles = ri === 0 ? PREF_ANGLES : [...PREF_ANGLES, ...EXTRA_ANGLES];
+			for (const deg of angles) {
+				const rad = (deg * Math.PI) / 180;
+				const bx = Math.round(a.x + r * Math.cos(rad));
+				const by = Math.round(a.y + r * Math.sin(rad));
+				const pen = penalty(a.x, a.y, bx, by, i);
+				if (!Number.isFinite(pen)) continue;
+				if (pen === 0) {
+					chosen = { x: bx, y: by };
+					break;
+				}
+				if (!best || pen < best.pen) best = { x: bx, y: by, pen };
+			}
+		}
+		// 极端情况（图极小/锚点全挤在角落）：取冲突最小的候选，仍落在图内
+		const pos = chosen ?? best ?? {
+			x: Math.min(Math.max(Math.round(a.x + 24), R), Math.max(R, W - R)),
+			y: Math.min(Math.max(Math.round(a.y - 24), R), Math.max(R, H - R)),
+		};
+		badges.push({ n: a.n, x: pos.x, y: pos.y });
+	}
+
+	const textX = LEGEND_PAD_X + 2 * LEGEND_BADGE_RADIUS + LEGEND_BADGE_TEXT_GAP;
+	const textMaxWidth = Math.max(60, W - textX - LEGEND_PAD_X);
+	const items: GuideLegendItemLayout[] = [];
+	let cursor = LEGEND_PAD_TOP;
+	for (const s of steps) {
+		const note = typeof s.note === "string" ? s.note.trim() : "";
+		if (!note) continue;
+		const lines = wrapGuideText(note, textMaxWidth, GUIDE_LEGEND_FONT_SIZE);
+		if (lines.length === 0) continue;
+		items.push({ n: s.n, top: cursor, lines });
+		cursor += lines.length * GUIDE_LEGEND_LINE_HEIGHT + LEGEND_ROW_GAP;
+	}
+	const legendHeight = items.length === 0 ? 0 : cursor - LEGEND_ROW_GAP + LEGEND_PAD_BOTTOM;
+	const legend: GuideLegendLayout = { top: H, height: legendHeight, items, textX, textMaxWidth };
+	return { width: W, height: H, totalHeight: H + legendHeight, anchors, badges, legend };
+}
+
+function badgeFontSize(n: number): number {
+	const len = String(n).length;
+	return len <= 1 ? 17 : len === 2 ? 14 : 10;
+}
+
+function legendBadgeFontSize(n: number): number {
+	const len = String(n).length;
+	return len <= 1 ? 15 : len === 2 ? 12 : 9;
+}
+
+const num = (v: number) => String(Math.round(v * 10) / 10);
+
+/**
+ * 把指导步骤画在截图上：锚点圈 + 避让后的编号徽章（带引线），说明文字统一排在图下方的白底说明区。
  * 输出 SVG（内嵌截图 base64），wapi 聊天里用 ![](路径) 直接渲染。
  */
 export function renderGuideSvg(opts: {
@@ -293,39 +573,62 @@ export function renderGuideSvg(opts: {
 	mimeType: string;
 	steps: GuideStep[];
 }): string {
-	const { width: W, height: H } = pngSize(opts.imageBase64) ?? FALLBACK_SIZE;
-	const steps = [...opts.steps].sort((a, b) => a.n - b.n);
+	const size = pngSize(opts.imageBase64) ?? FALLBACK_SIZE;
+	const layout = layoutGuide({ width: size.width, height: size.height, steps: opts.steps });
+	const { width: W, height: H, totalHeight, anchors, badges, legend } = layout;
 	const parts: string[] = [];
 	parts.push(
-		`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
-	);
-	parts.push(
-		'<defs><marker id="waCuaArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f59e0b"/></marker></defs>',
+		`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${totalHeight}" viewBox="0 0 ${W} ${totalHeight}">`,
 	);
 	parts.push(
 		`<image href="data:${opts.mimeType};base64,${opts.imageBase64}" width="${W}" height="${H}" preserveAspectRatio="none"/>`,
 	);
-	for (let i = 1; i < steps.length; i++) {
-		const a = steps[i - 1]!;
-		const b = steps[i]!;
+	// 引线先画（端点被锚点圈与徽章盖住，看起来是一条从徽章到目标的细线）
+	for (let i = 0; i < badges.length; i++) {
+		const a = anchors[i]!;
+		const b = badges[i]!;
 		parts.push(
-			`<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#f59e0b" stroke-width="4" stroke-dasharray="12 8" opacity="0.85" marker-end="url(#waCuaArrow)"/>`,
+			`<line class="wa-leader" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round" opacity="0.9"/>`,
 		);
 	}
-	for (const s of steps) {
+	for (const a of anchors) {
 		parts.push(
-			`<circle cx="${s.x}" cy="${s.y}" r="24" fill="rgba(255,255,255,0.25)" stroke="#ef4444" stroke-width="5"/>`,
+			`<circle class="wa-anchor" cx="${a.x}" cy="${a.y}" r="${GUIDE_ANCHOR_RADIUS}" fill="rgba(255,255,255,0.18)" stroke="#ef4444" stroke-width="4"/>`,
 		);
+	}
+	for (const b of badges) {
+		const fs = badgeFontSize(b.n);
 		parts.push(
-			`<circle cx="${s.x + 24}" cy="${s.y - 24}" r="16" fill="#ef4444" stroke="#ffffff" stroke-width="2"/>`,
+			`<g class="wa-badge"><circle cx="${b.x}" cy="${b.y}" r="${GUIDE_BADGE_RADIUS}" fill="#ef4444" stroke="#ffffff" stroke-width="2"/><text x="${b.x}" y="${num(b.y + fs * 0.36)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="${fs}" font-weight="700" fill="#ffffff">${escapeXml(String(b.n))}</text></g>`,
 		);
+	}
+	if (legend.items.length > 0) {
 		parts.push(
-			`<text x="${s.x + 24}" y="${s.y - 17}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="18" font-weight="700" fill="#ffffff">${s.n}</text>`,
+			`<rect class="wa-legend-bg" x="0" y="${H}" width="${W}" height="${legend.height}" fill="#ffffff"/>`,
 		);
-		if (s.note) {
+		parts.push(`<line x1="0" y1="${H}" x2="${W}" y2="${H}" stroke="#d4d4d8" stroke-width="1"/>`);
+		const badgeX = legend.textX - LEGEND_BADGE_TEXT_GAP - LEGEND_BADGE_RADIUS;
+		for (const it of legend.items) {
+			const itemTop = H + it.top;
+			const badgeCy = itemTop + GUIDE_LEGEND_LINE_HEIGHT / 2;
+			const fs = legendBadgeFontSize(it.n);
+			parts.push(`<g class="wa-legend-item">`);
 			parts.push(
-				`<text x="${s.x}" y="${s.y + 52}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="20" font-weight="600" fill="#ffffff" stroke="#000000" stroke-width="4" paint-order="stroke" stroke-linejoin="round">${escapeXml(s.note)}</text>`,
+				`<circle cx="${badgeX}" cy="${num(badgeCy)}" r="${LEGEND_BADGE_RADIUS}" fill="#ef4444"/><text x="${badgeX}" y="${num(badgeCy + fs * 0.36)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="${fs}" font-weight="700" fill="#ffffff">${escapeXml(String(it.n))}</text>`,
 			);
+			for (let li = 0; li < it.lines.length; li++) {
+				const line = it.lines[li]!;
+				if (!line) continue;
+				const y =
+					itemTop +
+					li * GUIDE_LEGEND_LINE_HEIGHT +
+					(GUIDE_LEGEND_LINE_HEIGHT - GUIDE_LEGEND_FONT_SIZE) / 2 +
+					GUIDE_LEGEND_FONT_SIZE * 0.82;
+				parts.push(
+					`<text class="wa-legend-text" x="${legend.textX}" y="${num(y)}" font-family="system-ui, sans-serif" font-size="${GUIDE_LEGEND_FONT_SIZE}" fill="#111827">${escapeXml(line)}</text>`,
+				);
+			}
+			parts.push(`</g>`);
 		}
 	}
 	parts.push("</svg>");
@@ -508,9 +811,16 @@ export default function cuaExtension(
 			return { block: true, reason: `自动化控制已关闭，不能执行 ${short}。` };
 		}
 		if (level === "guide" && !GUIDE_TOOLS.includes(short)) {
+			if (short === "bring_to_front") {
+				return {
+					block: true,
+					reason:
+						"指导档不会把窗口切到前台：get_window_state 在后台就能读控件树和截图，不需要 bring_to_front。若窗口最小化截不到图，请让用户点一下任务栏恢复窗口。",
+				};
+			}
 			return {
 				block: true,
-				reason: `用户把自动化控制设为「指导」：只能读窗口和移动 agent 光标，不能执行 ${short}。请用文字说明该点哪里，并用 move_cursor 把光标移过去。`,
+				reason: `用户把自动化控制设为「指导」：只能读窗口和生成标注图，不能执行 ${short}。请用 wa_cua_guide 在截图上标出步骤并配编号清单。`,
 			};
 		}
 		return undefined;
@@ -586,7 +896,7 @@ export default function cuaExtension(
 							n: { type: "number", description: "步骤编号" },
 							x: { type: "number", description: "控件中心的截图像素 x" },
 							y: { type: "number", description: "控件中心的截图像素 y" },
-							note: { type: "string", description: "这一步要做什么" },
+							note: { type: "string", description: "这一步要做什么（简短一句，会排进图下方的说明区）" },
 						},
 						required: ["n", "x", "y"],
 					},
