@@ -329,9 +329,9 @@ export function renderGuideSvg(opts: {
 	return parts.join("\n");
 }
 
-/** 标注图目录：放在会话工作目录下的隐藏子目录（wapi 只代理项目目录内的文件） */
+/** 标注图目录：会话工作目录下 wapi 自己的隐藏目录 .wa-pi/wa-cua-guide/（wapi 只代理项目目录内的文件） */
 export function guideDir(cwd: string): string {
-	return join(cwd, ".wa-cua-guide");
+	return join(cwd, ".wa-pi", "wa-cua-guide");
 }
 
 /** 写出标注图（SVG），返回正斜杠绝对路径（可直接放进 markdown） */

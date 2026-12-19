@@ -442,7 +442,7 @@ test("wa_cua_guide 工具：捕获 get_window_state 的截图 → 指导档生�
 			undefined,
 			ctx,
 		);
-		expect(r.content[0].text).toContain(join(root, ".wa-cua-guide").replace(/\\/g, "/"));
+		expect(r.content[0].text).toContain(join(root, ".wa-pi", "wa-cua-guide").replace(/\\/g, "/"));
 		const m = /标注图已生成：(\S+)/.exec(r.content[0].text)!;
 		expect(readFileSync(m[1]!, "utf8")).toContain("点「6」");
 		// 非指导档

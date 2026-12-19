@@ -257,7 +257,7 @@ test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 嵌入截图、每�
 	const root = mkdtempSync(join(tmpdir(), "wa-cua-guide-"));
 	try {
 		const p = writeGuideFile(root, svg);
-		expect(p.startsWith(join(root, ".wa-cua-guide").replace(/\\/g, "/"))).toBe(true);
+		expect(p.startsWith(join(root, ".wa-pi", "wa-cua-guide").replace(/\\/g, "/"))).toBe(true);
 		expect(readFileSync(p, "utf8")).toContain("<svg");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
