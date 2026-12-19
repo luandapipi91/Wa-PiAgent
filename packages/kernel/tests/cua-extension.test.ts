@@ -112,7 +112,7 @@ test("promptFor：off → undefined；auto/guide 含关键约束", () => {
 	expect(promptFor("auto")).toContain("mcp__cua_driver__");
 	expect(promptFor("auto")).toContain("不可逆操作");
 	expect(promptFor("guide")).toContain("「指导」");
-	expect(promptFor("guide")).toContain("move_cursor");
+	expect(promptFor("guide")).toContain("wa_cua_guide");
 	expect(promptFor("guide")).toContain("不能点击");
 });
 
@@ -199,15 +199,67 @@ test("rootDirFromEnv：PI_CODING_AGENT_DIR → WA_PI_DIR → ~/.pi/agent", () =>
 	}
 });
 
-test("指导档：白名单含会话生命周期工具（多编号光标需要 start_session/end_session），提示词要求一次标完所有步骤", () => {
+test("指导档：白名单含会话与窗口可见性工具，提示词要求先让窗口可见、再一次标完所有步骤并嵌入标注图", () => {
 	const g = exposureFor("guide");
-	for (const t of ["start_session", "end_session", "list_sessions"]) {
+	for (const t of [
+		"start_session",
+		"end_session",
+		"list_sessions",
+		"launch_app",
+		"bring_to_front",
+		"set_window_frame",
+	]) {
 		expect(g.toolExposure![t]).toBe("direct");
 	}
 	const p = promptFor("guide")!;
-	expect(p).toContain("start_session");
+	expect(p).toContain("wa_cua_guide");
 	expect(p).toContain("编号");
-	expect(p).toContain("end_session");
+	expect(p).toContain("bring_to_front");
+	expect(p).toContain("launch_app");
 	// 不要再向用户解释"没有点击权限"
 	expect(p).toContain("不要解释");
+});
+
+test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 嵌入截图、每步一个编号圈、相邻步之间有箭头、note 做 XML 转义", async () => {
+	const { pngSize, renderGuideSvg, writeGuideFile } = await import("../src/cua.extension");
+	// 最小 PNG 头：签名 + IHDR（宽 640 高 360）
+	const hdr = Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		Buffer.from([0, 0, 0, 13]),
+		Buffer.from("IHDR"),
+		Buffer.from([0, 0, 2, 0x80]),
+		Buffer.from([0, 0, 1, 0x68]),
+		Buffer.from([8, 6, 0, 0, 0]),
+	]);
+	const b64 = hdr.toString("base64");
+	expect(pngSize(b64)).toEqual({ width: 640, height: 360 });
+	expect(pngSize("AAAA")).toBeNull();
+
+	const svg = renderGuideSvg({
+		imageBase64: b64,
+		mimeType: "image/png",
+		steps: [
+			{ n: 1, x: 100, y: 200, note: "点「6」" },
+			{ n: 2, x: 200, y: 200, note: "点 × & <清零>" },
+		],
+	});
+	expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"');
+	expect(svg).toContain("data:image/png;base64,");
+	expect(svg.match(/<circle cx="100" cy="200"/)).toHaveLength(1);
+	expect(svg.match(/<circle cx="200" cy="200"/)).toHaveLength(1);
+	expect(svg).toContain(">1</text>");
+	expect(svg).toContain(">2</text>");
+	expect(svg).toContain('x1="100" y1="200" x2="200" y2="200"');
+	expect(svg).toContain("点「6」");
+	expect(svg).toContain("&amp; &lt;清零&gt;");
+	expect(svg).not.toContain("× & <");
+
+	const root = mkdtempSync(join(tmpdir(), "wa-cua-guide-"));
+	try {
+		const p = writeGuideFile(root, svg);
+		expect(p.startsWith(join(root, ".wa-cua-guide").replace(/\\/g, "/"))).toBe(true);
+		expect(readFileSync(p, "utf8")).toContain("<svg");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

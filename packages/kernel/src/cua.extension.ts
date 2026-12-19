@@ -69,9 +69,16 @@ export const GUIDE_CURSOR_TOOLS: readonly string[] = [
 	"set_agent_cursor_motion",
 	"get_agent_cursor_state",
 ];
+/** 指导档允许的窗口可见性工具：打开应用、提到最前、调整窗口位置——不碰用户数据，只让用户看得见目标窗口 */
+export const GUIDE_WINDOW_TOOLS: readonly string[] = [
+	"launch_app",
+	"bring_to_front",
+	"set_window_frame",
+];
 export const GUIDE_TOOLS: readonly string[] = [
 	...GUIDE_READ_TOOLS,
 	...GUIDE_CURSOR_TOOLS,
+	...GUIDE_WINDOW_TOOLS,
 ];
 
 export type StatusView =
@@ -188,11 +195,11 @@ const PROMPT_COMMON =
 const PROMPT_AUTO =
 	"当前等级为「自动」：全部工具可用，你可以自行点击、输入、滚动。不可逆操作（删除、发送、提交、支付）先向用户确认再执行。";
 const PROMPT_GUIDE =
-	"当前等级为「指导」：你不能点击、输入、滚动、拖拽或运行脚本（这些工具未注册），只能读窗口和在屏幕上放置带编号的光标。用户让你做的操作，由你把每一步钉在真实窗口上、让用户自己点。每次指导严格按下面做：\n" +
-	"1. 先对上一轮用过的编号各调一次 end_session（session 为该编号），清掉旧标记。\n" +
-	"2. get_window_state（tree_format:\"elements\"）读窗口。若窗口已经处于用户要的结果，直接说明并结束，不要再教。\n" +
-	"3. 一次把所有步骤标完：第 k 步要操作的控件，依次调 start_session(session:\"k\")、set_agent_cursor_enabled(session:\"k\", enabled:true)、move_cursor(session:\"k\", target:{kind:\"window\",pid,window_id}, x, y)，x/y 取该控件 frame 的中心（屏幕坐标）。光标下方会显示编号 k，最多标 9 步，超出部分只写文字。\n" +
-	"4. 回复只给与编号一一对应的清单（如「① 点「6」 ② 点「×」 ③ 输入 7」），每步一行；不要解释你没有点击权限，不要复述窗口内容，不要问用户要不要继续。用户说完成后，对各编号调 end_session 清掉标记。";
+	"当前等级为「指导」：你不能点击、输入、滚动、拖拽或运行脚本（这些工具未注册）。用户让你做的操作，由你把每一步标在一张窗口截图上、让用户自己点。每次指导严格按下面做：\n" +
+	"1. 让用户看得见目标窗口：窗口被挡住就 bring_to_front；应用没开就 launch_app（可以打开应用，但不要在里面点任何东西）。\n" +
+	"2. mcp__cua_driver__get_window_state（tree_format:\"both\"）读窗口，记住截图与每个控件的 screenshot_frame。若窗口已经处于用户要的结果，直接说明并结束，不要再教。\n" +
+	"3. 调 wa_cua_guide，steps 里每一步给 { n, x, y, note }：x/y 取该步控件 screenshot_frame 的中心（截图像素坐标），note 写这一步要做什么（如「点这里」「输入 42」）。一次把所有步骤都给全，不要分多次。\n" +
+	"4. 回复：第一行用 ![](工具返回的路径) 嵌入标注图，然后给与编号一一对应的清单，每步一行；不要解释你没有点击权限，不要复述窗口内容，不要问用户要不要继续。";
 
 /** 注入系统提示词的段落；off 不注入。 */
 export function promptFor(level: Level): string | undefined {
@@ -236,6 +243,105 @@ export function locateDriver(
 		if (exists(c)) return c;
 	}
 	return null;
+}
+
+// ── 指导标注图 ──────────────────────────────────────────
+
+export interface GuideStep {
+	/** 步骤编号（显示在圈上的数字） */
+	n: number;
+	/** 截图像素坐标（与 get_window_state 返回的截图同一坐标系） */
+	x: number;
+	y: number;
+	/** 这一步要做什么 */
+	note?: string;
+}
+
+/** 从 PNG 的 IHDR 块读宽高；不是 PNG 返回 null。 */
+export function pngSize(
+	imageBase64: string,
+): { width: number; height: number } | null {
+	try {
+		const buf = Buffer.from(imageBase64, "base64");
+		if (buf.length < 24) return null;
+		if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return null;
+		if (buf.toString("ascii", 12, 16) !== "IHDR") return null;
+		return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+	} catch {
+		return null;
+	}
+}
+
+function escapeXml(s: string): string {
+	return s.replace(/[<>&"']/g, (c) =>
+		({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[c]!,
+	);
+}
+
+/** 截图不是 PNG 时按常见窗口大小画（图片本身按原比例铺满） */
+const FALLBACK_SIZE = { width: 1280, height: 800 };
+
+/**
+ * 把指导步骤画在截图上：相邻步骤之间一条虚线箭头，每步一个红圈 + 右上角编号徽章 + 下方说明文字。
+ * 输出 SVG（内嵌截图 base64），wapi 聊天里用 ![](路径) 直接渲染。
+ */
+export function renderGuideSvg(opts: {
+	imageBase64: string;
+	mimeType: string;
+	steps: GuideStep[];
+}): string {
+	const { width: W, height: H } = pngSize(opts.imageBase64) ?? FALLBACK_SIZE;
+	const steps = [...opts.steps].sort((a, b) => a.n - b.n);
+	const parts: string[] = [];
+	parts.push(
+		`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
+	);
+	parts.push(
+		'<defs><marker id="waCuaArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f59e0b"/></marker></defs>',
+	);
+	parts.push(
+		`<image href="data:${opts.mimeType};base64,${opts.imageBase64}" width="${W}" height="${H}" preserveAspectRatio="none"/>`,
+	);
+	for (let i = 1; i < steps.length; i++) {
+		const a = steps[i - 1]!;
+		const b = steps[i]!;
+		parts.push(
+			`<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#f59e0b" stroke-width="4" stroke-dasharray="12 8" opacity="0.85" marker-end="url(#waCuaArrow)"/>`,
+		);
+	}
+	for (const s of steps) {
+		parts.push(
+			`<circle cx="${s.x}" cy="${s.y}" r="24" fill="rgba(255,255,255,0.25)" stroke="#ef4444" stroke-width="5"/>`,
+		);
+		parts.push(
+			`<circle cx="${s.x + 24}" cy="${s.y - 24}" r="16" fill="#ef4444" stroke="#ffffff" stroke-width="2"/>`,
+		);
+		parts.push(
+			`<text x="${s.x + 24}" y="${s.y - 17}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="18" font-weight="700" fill="#ffffff">${s.n}</text>`,
+		);
+		if (s.note) {
+			parts.push(
+				`<text x="${s.x}" y="${s.y + 52}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="20" font-weight="600" fill="#ffffff" stroke="#000000" stroke-width="4" paint-order="stroke" stroke-linejoin="round">${escapeXml(s.note)}</text>`,
+			);
+		}
+	}
+	parts.push("</svg>");
+	return parts.join("\n");
+}
+
+/** 标注图目录：放在会话工作目录下的隐藏子目录（wapi 只代理项目目录内的文件） */
+export function guideDir(cwd: string): string {
+	return join(cwd, ".wa-cua-guide");
+}
+
+/** 写出标注图（SVG），返回正斜杠绝对路径（可直接放进 markdown） */
+export function writeGuideFile(cwd: string, svg: string): string {
+	const dir = guideDir(cwd);
+	mkdirSync(dir, { recursive: true });
+	const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+	const file = join(dir, `guide-${ts}-${Math.random().toString(36).slice(2, 6)}.svg`);
+	writeFileSync(file, svg, "utf8");
+	return file.replace(/\\/g, "/");
 }
 
 // ── 扩展接线 ────────────────────────────────────────────
@@ -440,6 +546,80 @@ export default function cuaExtension(
 			writeLevel(deps.rootDir, level);
 			applyLevel(deps, ctx);
 			ctx.ui.notify(SWITCH_NOTICE[level], "info");
+		},
+	});
+
+	// 指导档：记住本进程最近一次 get_window_state 返回的截图，供 wa_cua_guide 画标注
+	let lastShot: { data: string; mimeType: string } | null = null;
+	pi.on("tool_result", (event) => {
+		const ev = event as { toolName?: string; content?: unknown; isError?: boolean };
+		if (ev.toolName !== `${MCP_TOOL_PREFIX}get_window_state` || ev.isError) return;
+		const blocks = Array.isArray(ev.content)
+			? (ev.content as Array<Record<string, unknown>>)
+			: [];
+		const img = blocks.find((b) => b && b.type === "image" && typeof b.data === "string");
+		if (img) {
+			lastShot = {
+				data: img.data as string,
+				mimeType: String(img.mimeType ?? "image/png"),
+			};
+		}
+	});
+
+	// 指导档专用工具：把每一步画在截图上（圈 + 编号 + 箭头 + 说明），返回图片路径供回复里嵌入
+	pi.registerTool({
+		name: "wa_cua_guide",
+		label: "指导标注图",
+		description:
+			"指导档专用：在最近一次 get_window_state 的截图上按步骤编号画圈、画箭头、写说明，生成一张标注图并返回文件路径；在回复第一行用 ![](路径) 嵌入它，再给与编号一一对应的清单。",
+		parameters: {
+			type: "object",
+			properties: {
+				steps: {
+					type: "array",
+					items: {
+						type: "object",
+						properties: {
+							n: { type: "number", description: "步骤编号" },
+							x: { type: "number", description: "控件中心的截图像素 x" },
+							y: { type: "number", description: "控件中心的截图像素 y" },
+							note: { type: "string", description: "这一步要做什么" },
+						},
+						required: ["n", "x", "y"],
+					},
+					},
+			},
+			required: ["steps"],
+		} as unknown as Parameters<typeof pi.registerTool>[0]["parameters"],
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
+			// 写到会话工作目录：wapi 的 /file 只代理项目目录内的文件，写到别处聊天里显示不出来
+			const cwd = (ctx as { cwd?: string } | undefined)?.cwd || process.cwd();
+			if (readLevel(deps.rootDir) !== "guide") {
+				return text("当前不是指导档，无需标注图（用户可用 /wa-cua guide 切换）。");
+			}
+			if (!lastShot) {
+				return text(
+					'还没有窗口截图：先调 mcp__cua_driver__get_window_state（tree_format:"both"）再标注。',
+				);
+			}
+			const steps = Array.isArray((params as { steps?: unknown }).steps)
+				? (params as { steps: GuideStep[] }).steps
+				: [];
+			if (steps.length === 0) {
+				return text("steps 为空：每一步给 { n, x, y, note }，一次把所有步骤都给全。");
+			}
+			const path = writeGuideFile(
+				cwd,
+				renderGuideSvg({
+					imageBase64: lastShot.data,
+					mimeType: lastShot.mimeType,
+					steps,
+				}),
+			);
+			return text(
+				`标注图已生成：${path}\n在回复第一行用 ![](${path}) 嵌入这张图，然后给与编号一一对应的操作清单（每步一行）。`,
+			);
 		},
 	});
 }

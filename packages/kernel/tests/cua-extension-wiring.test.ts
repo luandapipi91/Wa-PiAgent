@@ -12,6 +12,7 @@ function fakePi(existingServers: string[] = []) {
 		registered: [] as Array<{ name: string; config: any }>,
 		unregistered: [] as string[],
 		command: null as any,
+		tool: null as any,
 	};
 	// 与真实 pi 一致：getMcpServers 返回本进程内扩展注册的全部服务器（含本扩展自己注册的）
 	const servers: Array<{ name: string; config: any }> = existingServers.map((n) => ({
@@ -26,6 +27,9 @@ function fakePi(existingServers: string[] = []) {
 			},
 			registerCommand: (_n: string, opts: any) => {
 				calls.command = opts;
+			},
+			registerTool: (t: any) => {
+				calls.tool = t;
 			},
 			registerMcpServer: (name: string, config: any) => {
 				calls.registered.push({ name, config });
@@ -337,6 +341,7 @@ test("registerMcpServer 抛错：状态条红色「驱动注册失败」、不�
 			return () => {};
 		},
 		registerCommand: () => {},
+		registerTool: () => {},
 		registerMcpServer: (_n: string, config: any) => {
 			if (shouldThrow) throw new Error("names another extension registered");
 			registered.push(config);
@@ -386,5 +391,65 @@ test("同一进程内第二次 before_agent_start：自己注册的 cua-driver �
 	} finally {
 		s.cleanup();
 		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("wa_cua_guide 工具：捕获 get_window_state 的截图 → 指导档生成标注图并返回路径；非指导档拒绝；无截图提示先读窗口", async () => {
+	const root = mkdtempSync(join(tmpdir(), "wa-cua-wire-"));
+	writeLevel(root, "guide");
+	const handlers = new Map<string, (event: any, ctx: any) => any>();
+	let tool: any = null;
+	const api = {
+		on: (e: string, fn: any) => {
+			handlers.set(e, fn);
+			return () => {};
+		},
+		registerCommand: () => {},
+		registerTool: (t: any) => {
+			tool = t;
+		},
+		registerMcpServer: () => {},
+		unregisterMcpServer: () => {},
+		getMcpServers: () => [],
+	} as never;
+	try {
+		cuaExtension(api, { rootDir: root, env: { HOME: root, USERPROFILE: root, PATH: "" }, platform: "win32" });
+		expect(tool?.name).toBe("wa_cua_guide");
+		const { ctx } = fakeCtx();
+		(ctx as unknown as { cwd: string }).cwd = root; // 标注图写到会话工作目录
+		// 还没读窗口
+		let r = await tool.execute("t1", { steps: [{ n: 1, x: 1, y: 1 }] }, undefined, undefined, ctx);
+		expect(r.content[0].text).toContain("get_window_state");
+		// 捕获截图
+		const hdr = Buffer.concat([
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]),
+			Buffer.from("IHDR"),
+			Buffer.from([0, 0, 1, 0, 0, 0, 0, 0xe0]),
+			Buffer.from([8, 6, 0, 0, 0]),
+		]);
+		handlers.get("tool_result")!(
+			{
+				toolName: "mcp__cua_driver__get_window_state",
+				content: [{ type: "text", text: "tree" }, { type: "image", data: hdr.toString("base64"), mimeType: "image/png" }],
+				isError: false,
+			},
+			ctx,
+		);
+		r = await tool.execute(
+			"t2",
+			{ steps: [{ n: 1, x: 128, y: 200, note: "点「6」" }] },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(r.content[0].text).toContain(join(root, ".wa-cua-guide").replace(/\\/g, "/"));
+		const m = /标注图已生成：(\S+)/.exec(r.content[0].text)!;
+		expect(readFileSync(m[1]!, "utf8")).toContain("点「6」");
+		// 非指导档
+		writeLevel(root, "auto");
+		r = await tool.execute("t3", { steps: [{ n: 1, x: 1, y: 1 }] }, undefined, undefined, ctx);
+		expect(r.content[0].text).toContain("/wa-cua guide");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
 	}
 });
