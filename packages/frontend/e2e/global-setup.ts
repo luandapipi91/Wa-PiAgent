@@ -1,8 +1,46 @@
 // E2E globalSetup：启动隔离 kernel（端口 9776），把进程 pid 存到全局供 teardown 清理
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { createWriteStream, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { E2E_WA_PI_DIR, E2E_WS_PORT } from "../playwright.config";
+
+/** 假镜像端口：内核端口 +1（避免与真实 kernel / 前端 / 渠道 mock 端口冲突） */
+const E2E_CUA_MIRROR_PORT = E2E_WS_PORT + 1;
+/** Cua Driver 安装脚本的桩目录：install.ps1 / install.sh 直接成功退出，什么都不装 */
+const CUA_STUBS_DIR = join(
+	dirname(fileURLToPath(import.meta.url)),
+	"fixtures",
+	"cua-driver-stubs",
+);
+
+/**
+ * 本地假镜像：只提供 cua-driver/latest.json（版本 0.0.1 占位），其余 404。
+ * 内核经 WA_CUA_DRIVER_MIRROR_URL 指到这里，插件的后台安装就走它 + 桩脚本，不碰 OSS 与真驱动。
+ * unref：不阻止 Playwright 进程退出。
+ */
+function startCuaMirror(): void {
+	const manifest = {
+		version: "0.0.1",
+		tag: "cua-driver-rs-v0.0.1",
+		assets: {
+			win32: "cua-driver-rs-0.0.1-windows-x86_64.zip",
+			darwin: "cua-driver-rs-0.0.1-darwin-universal.tar.gz",
+		},
+	};
+	createServer((req, res) => {
+		if (req.url === "/cua-driver/latest.json") {
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify(manifest));
+			return;
+		}
+		res.writeHead(404);
+		res.end();
+	})
+		.listen(E2E_CUA_MIRROR_PORT, "127.0.0.1")
+		.unref();
+}
 
 // 预置 agent.md 测试数据：E2E 用独立 WA_PI_DIR，里面默认无 agent 配置，
 // 导致 agent:config:get 返回 null、AgentConfig modal 的 PartnersTab 不渲染。
@@ -251,6 +289,8 @@ async function globalSetup() {
 		);
 	}
 
+	startCuaMirror();
+
 	// 启动 kernel，注入独立 WA_PI_DIR（覆盖 ~/.wa-pi）与 WS 端口（默认 9776，可偏移避开本机真实 kernel）
 	// WA_PI_SKIP_AGENT_SEED=1：关闭内置角色 seed，保持隔离环境只有预置的 dev.md，
 	// 否则 kernel 启动会补齐 11 个内置角色，打破 agents.spec.ts「初始仅 1 个智能体」的前提
@@ -260,8 +300,12 @@ async function globalSetup() {
 			WA_PI_DIR: E2E_WA_PI_DIR,
 			WA_PI_WS_PORT: String(E2E_WS_PORT),
 			WA_PI_SKIP_AGENT_SEED: "1",
-			// 内置「自动化控制」：驱动查找「显式即裁决」，指向不存在路径 → E2E 里确定性地落在「驱动未安装」分支
-			WA_CUA_DRIVER: join(E2E_WA_PI_DIR, "missing-cua-driver.exe"),
+			// 内置「自动化控制」：镜像指向本地假镜像、脚本目录指向桩脚本 → E2E 里确定性地走一遍
+			// 「后台安装 → 桩脚本成功退出但未装真驱动 → 进度 failed（未找到驱动）」，不碰 OSS 与真驱动
+			WA_CUA_DRIVER_MIRROR_URL: `http://127.0.0.1:${E2E_CUA_MIRROR_PORT}/`,
+			WA_CUA_DRIVER_SCRIPTS_DIR: CUA_STUBS_DIR,
+			// 驱动查找强制「未安装」：本机若装了真驱动，安装流程否则不会被走到
+			WA_CUA_DRIVER_FORCE_MISSING: "1",
 			// 开启渠道 mock 适配器 + mock 测试端点，供 channels.spec.ts 全链路 E2E
 			WA_PI_CHANNELS_MOCK: "1",
 			// embedding 模型目录（显式声明意图，实际由下方 ...process.env 透传）：E2E 可指向

@@ -233,6 +233,7 @@ export function locateDriver(
 	exists: (p: string) => boolean = existsSync,
 ): string | null {
 	const exe = platform === "win32" ? "cua-driver.exe" : "cua-driver";
+	if (env[DRIVER_FORCE_MISSING_ENV] === "1") return null;
 	const explicit = env[DRIVER_ENV];
 	if (explicit) return exists(explicit) ? explicit : null;
 
@@ -377,6 +378,8 @@ export const CUA_DRIVER_SCRIPT_FILES = [
 /** 测试注入：覆盖镜像地址与脚本目录 */
 export const DRIVER_MIRROR_ENV = "WA_CUA_DRIVER_MIRROR_URL";
 export const DRIVER_SCRIPTS_DIR_ENV = "WA_CUA_DRIVER_SCRIPTS_DIR";
+/** 测试注入（E2E）：置 1 时驱动查找恒为「未安装」，让后台安装流程在装了真驱动的机器上也能被走到 */
+export const DRIVER_FORCE_MISSING_ENV = "WA_CUA_DRIVER_FORCE_MISSING";
 export const INSTALL_PROGRESS_FILE = "cua-driver-install.json";
 
 export interface DriverManifest {

@@ -433,3 +433,10 @@ test("installCuaDriverNow 全流程：latest.json 非法 → failed；合法 →
 	expect(good.cmds[0]!.args).toContain("-NoAutoStart");
 	expect(good.cmds[0]!.env.CUA_DRIVER_RS_DOWNLOAD_BASE_URL).toBe("https://oss.wapiagent.top/cua-driver/");
 });
+
+test("locateDriver：WA_CUA_DRIVER_FORCE_MISSING=1 时恒为未安装（E2E 在装了真驱动的机器上也能走安装流程）", async () => {
+	const { locateDriver } = await import("../src/cua.extension");
+	expect(
+		locateDriver({ WA_CUA_DRIVER_FORCE_MISSING: "1", WA_CUA_DRIVER: "C:/real/cua-driver.exe" }, "win32", () => true),
+	).toBeNull();
+});
