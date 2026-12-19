@@ -229,6 +229,10 @@ test("指导档：白名单含会话与只读/打开工具，不再提供 bring_
 	// 图上只放短标签（≤12 字），完整说明留给编号清单——原版标注图能保持清爽的关键
 	expect(p).toContain("短标题：说明");
 	expect(p).toContain("右侧说明面板");
+	// 框的形状（圆/椭圆/圆角矩形）与虚线框、控件宽高
+	expect(p).toContain("screenshot_frame.width");
+	expect(p).toContain("圆角矩形");
+	expect(p).toContain("dashed: true");
 	// 不要再向用户解释"没有点击权限"
 	expect(p).toContain("不要解释");
 });
@@ -279,12 +283,16 @@ test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 输出「截图 + �
 	// 右侧白底说明面板 + 分隔线
 	expect(svg).toContain(`<rect class="wa-panel-bg" x="640" y="0" width="${layout.panel.width}" height="${layout.totalHeight}" fill="#ffffff"/>`);
 	expect(svg).toContain('class="wa-panel-divider" x1="640"');
-	// 截图上的红圈与编号徽章（原版样式）
-	expect(svg.match(/class="wa-anchor" cx="100" cy="200" r="24"/)).toHaveLength(1);
-	expect(svg.match(/class="wa-anchor" cx="200" cy="200" r="24"/)).toHaveLength(1);
-	expect(svg).toContain('<g class="wa-badge"><circle cx="124" cy="176" r="16" fill="#ef4444" stroke="#ffffff" stroke-width="2"/>');
+	// 截图上的标注框（不传 w/h 默认红圈 r24）与编号徽章（在框外右上，与框之间有小箭头）
+	expect(svg.match(/class="wa-frame" data-step="1" data-shape="circle" cx="100" cy="200" r="24"/)).toHaveLength(1);
+	expect(svg.match(/class="wa-frame" data-step="2" data-shape="circle" cx="200" cy="200" r="24"/)).toHaveLength(1);
+	expect(svg.match(/class="wa-badge"/g)).toHaveLength(2);
 	expect(svg).toContain(">1</text>");
 	expect(svg).toContain(">2</text>");
+	// 标注框与编号徽章之间的小箭头 + 箭头 marker
+	expect(svg).toContain('<marker id="waBadgeArrow"');
+	expect(svg.match(/class="wa-arrow" data-step="/g)).toHaveLength(2);
+	expect(svg).toContain('marker-end="url(#waBadgeArrow)"');
 	// 说明文字只在右侧面板里：红字粗体标题 + 黑字说明
 	expect(svg).toContain('class="wa-panel-title"');
 	expect(svg).toContain(`font-size="${21}" font-weight="700" fill="#ef4444"`);
@@ -297,9 +305,9 @@ test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 输出「截图 + �
 	expect(svg).not.toContain("× & <");
 	// 截图上不再有任何说明文字（除了编号数字之外没有 wa-panel 之外的长文本）——由 panel-item 分组承载
 	expect(svg.match(/<g class="wa-panel-item" data-step="/g)).toHaveLength(2);
-	// 不再画旧版的相邻步骤连线/扁图标注
+	// 不再画旧版底部说明区/旧步骤连线箭头
 	expect(svg).not.toContain("wa-legend");
-	expect(svg).not.toContain("marker-end");
+	expect(svg).not.toContain("waCuaArrow");
 
 	const root = mkdtempSync(join(tmpdir(), "wa-cua-guide-"));
 	try {
@@ -381,8 +389,9 @@ test("指导标注图布局：截图区只画红圈+编号徽章（不再有图�
 			expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(2 * GUIDE_BADGE_RADIUS + 2);
 		}
 	}
-	// 默认原版右上位置能放下时保留原版位置：1 号锚点 (91,97) → 徽章 (115,73)
-	expect(l.badges.find((b) => b.n === 1)).toEqual({ n: 1, x: 115, y: 73 });
+	// 徽章默认在标注框右上方外侧（与框留出画箭头的间隙）：1 号锚点 (91,97) 默认红圈 r24 → 徽章中心在 45° 方向距圆心 24+16+12=52 → (128,60)
+	expect(l.frames[0]).toMatchObject({ n: 1, shape: "circle", r: 24, dashed: false });
+	expect(l.badges.find((b) => b.n === 1)).toEqual({ n: 1, x: 128, y: 60 });
 	// 锚点圈半径/默认样式常量
 	expect(GUIDE_ANCHOR_RADIUS).toBe(24);
 	expect(GUIDE_BADGE_RADIUS).toBe(16);
@@ -477,6 +486,62 @@ test("splitNoteParts 拆标题/说明；面板自动换行、条目多时整体�
 	expect(wrapped.join("")).toBe("supercalifragilisticexpialidocious");
 	for (const line of wrapped) expect(estimateTextWidth(line, 20)).toBeLessThanOrEqual(80);
 	expect(wrapGuideText("alpha beta gamma", 70, 20).every((l) => !l.startsWith(" ") && !l.endsWith(" "))).toBe(true);
+});
+
+test("指导标注图布局：标注框支持圆/椭圆/圆角矩形与虚线，且每个徽章到框边都有连接小箭头", async () => {
+	const { layoutGuide, renderGuideSvg, GUIDE_BADGE_RADIUS, GUIDE_FRAME_PADDING: PAD } = await import("../src/cua.extension");
+	const steps = [
+		{ n: 1, x: 200, y: 200, w: 40, h: 40, note: "方形：圆" }, // 1:1 → circle r=20+6=26
+		{ n: 2, x: 500, y: 200, w: 120, h: 60, note: "长方形：椭圆" }, // 2:1 → ellipse rx=66, ry=36
+		{ n: 3, x: 900, y: 200, w: 320, h: 44, dashed: true, note: "很宽：虚线圆角矩形" }, // 7.3:1 → rect 332×56 虚线
+		{ n: 4, x: 200, y: 400, shape: "ellipse" as const, note: "显式椭圆" },
+		{ n: 5, x: 500, y: 400, shape: "rect" as const, note: "显式矩形" },
+		{ n: 6, x: 800, y: 500, note: "默认红圈" },
+	];
+	const l = layoutGuide({ width: 1568, height: 845, steps });
+	const f = (n: number) => l.frames.find((x) => x.n === n)!;
+	expect(f(1)).toMatchObject({ shape: "circle", dashed: false, r: 40 / 2 + PAD });
+	expect(f(2)).toMatchObject({ shape: "ellipse", rx: 120 / 2 + PAD, ry: 60 / 2 + PAD });
+	expect(f(3)).toMatchObject({ shape: "rect", dashed: true, width: 320 + 2 * PAD, height: 44 + 2 * PAD });
+	expect(f(4).shape).toBe("ellipse");
+	expect(f(5).shape).toBe("rect");
+	expect(f(6)).toMatchObject({ shape: "circle", r: 24, dashed: false });
+
+	expect(l.badges).toHaveLength(6);
+	expect(l.frames).toHaveLength(6);
+	for (const frame of l.frames) {
+		const b = l.badges.find((x) => x.n === frame.n)!;
+		// 默认方位：徽章在框的右上方外侧
+		expect(b.x).toBeGreaterThan(frame.cx);
+		expect(b.y).toBeLessThan(frame.cy);
+		// 每个徽章都有一条连到框边的小箭头
+		expect(frame.arrow).not.toBeNull();
+		const a = frame.arrow!;
+		// 箭头起点在徽章边缘（距徽章圆心 ≈ R+1.5）
+		const startDist = Math.hypot(a.x1 - b.x, a.y1 - b.y);
+		expect(startDist).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
+		expect(startDist).toBeLessThanOrEqual(GUIDE_BADGE_RADIUS + 3);
+		// 箭头终点落在框的包围盒上（允许 1.2px 外扩描边余量）
+		expect(a.x2).toBeGreaterThanOrEqual(frame.left - 2);
+		expect(a.x2).toBeLessThanOrEqual(frame.right + 2);
+		expect(a.y2).toBeGreaterThanOrEqual(frame.top - 2);
+		expect(a.y2).toBeLessThanOrEqual(frame.bottom + 2);
+		// 箭头有实际长度（中间留了画箭头的间隙）
+		expect(Math.hypot(a.x2 - a.x1, a.y2 - a.y1)).toBeGreaterThanOrEqual(6);
+		// 徽章不压框：徽章中心在框包围盒外
+		const outside = b.x >= frame.right - 1 || b.x <= frame.left + 1 || b.y >= frame.bottom - 1 || b.y <= frame.top + 1;
+		expect(outside).toBe(true);
+	}
+
+	const b64 = pngHeader(1568, 845);
+	const svg = renderGuideSvg({ imageBase64: b64, mimeType: "image/png", steps });
+	expect(svg).toContain('<circle class="wa-frame" data-step="1" data-shape="circle"');
+	expect(svg).toContain('<ellipse class="wa-frame" data-step="2" data-shape="ellipse"');
+	expect(svg).toContain('<rect class="wa-frame" data-step="3" data-shape="rect" stroke-dasharray="8 6"');
+	expect(svg).toContain('<circle class="wa-frame" data-step="6" data-shape="circle" cx="800" cy="500" r="24"');
+	expect(svg).toContain('<marker id="waBadgeArrow"');
+	expect(svg.match(/class="wa-arrow" data-step="/g)).toHaveLength(6);
+	expect(svg.match(/marker-end="url\(#waBadgeArrow\)"/g)).toHaveLength(6);
 });
 
 test("createWindowControl：非 Windows 平台不动窗口（restore 返回未恢复、minimize 不抛错）", async () => {

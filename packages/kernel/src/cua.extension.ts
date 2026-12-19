@@ -220,7 +220,7 @@ const PROMPT_GUIDE =
 	"当前等级为「指导」：你不能点击、输入、滚动、拖拽或运行脚本（这些工具未注册）。用户让你做的操作，由你把每一步标在一张窗口截图上、让用户自己点。每次指导严格按下面做：\n" +
 	"1. 不需要把窗口切到前台，也不要让用户去操作窗口：get_window_state 直接读取窗口（含截图与控件树），窗口被遮挡、不在前台、甚至最小化（list_windows 显示 [off-screen] 时也照读）都能读——最小化的窗口会在后台自动临时恢复、截图后再恢复最小化，全程不切前台、不抢焦点。只有应用还没打开时才用 launch_app（可以打开应用，但不要在里面点任何东西）。\n" +
 	"2. mcp__cua_driver__get_window_state（tree_format:\"both\"）读窗口，记住截图与每个控件的 screenshot_frame。若窗口已经处于用户要的结果，直接说明并结束，不要再教。\n" +
-	"3. 调 wa_cua_guide，steps 里每一步给 { n, x, y, note }：x/y 取该步控件 screenshot_frame 的中心（截图像素坐标）；note 写清这一步做什么，推荐「短标题：说明」格式（如「在线新建：选择在线文档 / 表格 / 幻灯片 / 收集表等类型」），右侧说明面板会自动拆成红字标题 + 黑字说明并排版。一次把所有步骤都给全，不要分多次。\n" +
+	"3. 调 wa_cua_guide，steps 里每一步给 { n, x, y, note }：x/y 取该步控件 screenshot_frame 的中心（截图像素坐标）；把该控件的宽高也带上（w = screenshot_frame.width，h = screenshot_frame.height），红框会贴合控件并自动选形状（近方形=圆、长方形=椭圆、很宽/很高=圆角矩形；也可用 shape: \"circle\" | \"ellipse\" | \"rect\" 指定）；如果是给整块区域/说明加框而不是点按控件，用 dashed: true 画虚线框；note 写清这一步做什么，推荐「短标题：说明」格式（如「在线新建：选择在线文档 / 表格 / 幻灯片 / 收集表等类型」），右侧说明面板会自动拆成红字标题 + 黑字说明并排版。一次把所有步骤都给全，不要分多次。\n" +
 	"4. 回复：第一行用 ![](工具返回的路径) 嵌入标注图，然后给与编号一一对应的操作清单，每步一行；不要解释你没有点击权限，不要复述窗口内容，不要问用户要不要继续。";
 
 /** 注入系统提示词的段落；off 不注入。 */
@@ -372,9 +372,11 @@ export function createWindowControl(platform: NodeJS.Platform): WindowControl {
 
 // ── 指导标注图 ──────────────────────────────────────────
 //
-// 版式参照产品给的参考图：左侧截图只保留「红圈 + 编号徽章」（不再往图上堆说明文字）；
+// 版式参照产品给的参考图：左侧截图只保留标注框（圆 / 椭圆 / 圆角矩形，可虚线）+ 编号徽章 + 框与徽章之间的小箭头；
 // 右侧接一条白底说明面板，按编号逐条排「红字粗体标题 + 黑字说明」（自动换行、纵向排开，绝不相互覆盖）。
 // 面板与原图等高（条目多时整体加高，不缩字）。
+
+export type GuideFrameShape = "circle" | "ellipse" | "rect";
 
 export interface GuideStep {
 	/** 步骤编号（显示在徽章上的数字） */
@@ -384,12 +386,24 @@ export interface GuideStep {
 	y: number;
 	/** 这一步要做什么：推荐「短标题：说明」格式，面板会自动拆成红标题 + 黑说明 */
 	note?: string;
+	/** 可选：控件宽度（screenshot_frame 的宽，截图像素）；传了 w/h 红框会贴合控件 */
+	w?: number;
+	/** 可选：控件高度（screenshot_frame 的高，截图像素） */
+	h?: number;
+	/** 可选：框的形状；不传按宽高比自动（近方形→circle，长方形→ellipse，很宽/很高→rect） */
+	shape?: GuideFrameShape;
+	/** 可选：true 画虚线框（适合标区域/说明，而不是可点按钮） */
+	dashed?: boolean;
 }
 
-/** 截图上的锚点圈半径（原版样式） */
+/** 默认红圈半径（没传控件宽高时的圆形框） */
 export const GUIDE_ANCHOR_RADIUS = 24;
-/** 截图上的编号徽章半径（原版样式） */
+/** 截图上的编号徽章半径 */
 export const GUIDE_BADGE_RADIUS = 16;
+/** 红框与控件边界之间的留白 */
+export const GUIDE_FRAME_PADDING = 6;
+/** 徽章与框边之间的间隙（正好留给连接小箭头） */
+export const GUIDE_BADGE_GAP = 12;
 /** 右侧说明面板：条目编号徽章半径 */
 export const GUIDE_PANEL_BADGE_RADIUS = 15;
 /** 右侧说明面板：标题字号（红字粗体） */
@@ -402,9 +416,8 @@ export const GUIDE_PANEL_PADDING_TOP = 28;
 export const GUIDE_PANEL_PADDING_BOTTOM = 28;
 export const GUIDE_PANEL_ITEM_GAP = 20;
 
-const GUIDE_ANCHOR_STROKE = 4;
-/** 原版徽章位置：锚点右上 (x+24, y-24) */
-const GUIDE_BADGE_OFFSET = 24;
+const GUIDE_FRAME_STROKE = 4;
+const GUIDE_FRAME_DASH = "8 6";
 const GUIDE_EDGE = 6;
 const GUIDE_PANEL_TITLE_LINE_HEIGHT = Math.round(GUIDE_PANEL_TITLE_FONT_SIZE * 1.4); // 29
 const GUIDE_PANEL_DESC_LINE_HEIGHT = Math.round(GUIDE_PANEL_DESC_FONT_SIZE * 1.5); // 27
@@ -524,12 +537,11 @@ function clampNumber(v: number, lo: number, hi: number): number {
 	return Math.min(Math.max(v, lo), hi);
 }
 
-/** 点（圆心）到矩形的最短距离 */
-function pointRectDistance(px: number, py: number, r: { x: number; y: number; width: number; height: number }): number {
-	const nx = clampNumber(px, r.x, r.x + r.width);
-	const ny = clampNumber(py, r.y, r.y + r.height);
-	return Math.hypot(px - nx, py - ny);
+function positiveNumber(v: unknown): number | null {
+	return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 }
+
+const num = (v: number) => String(Math.round(v * 10) / 10);
 
 export interface GuideAnchorLayout {
 	n: number;
@@ -541,6 +553,31 @@ export interface GuideBadgeLayout {
 	n: number;
 	x: number;
 	y: number;
+}
+
+/** 截图上的标注框（圆 / 椭圆 / 圆角矩形；可虚线） */
+export interface GuideFrameLayout {
+	n: number;
+	shape: GuideFrameShape;
+	dashed: boolean;
+	cx: number;
+	cy: number;
+	/** 圆形：半径 */
+	r?: number;
+	/** 椭圆：横/纵半径 */
+	rx?: number;
+	ry?: number;
+	/** 圆角矩形：含留白的宽高、圆角半径 */
+	width?: number;
+	height?: number;
+	cornerRadius?: number;
+	/** 框的包围盒（徽章布点/测试用） */
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+	/** 编号徽章 → 框边的连接小箭头（徽章布点后回填） */
+	arrow: { x1: number; y1: number; x2: number; y2: number } | null;
 }
 
 export interface GuidePanelItemLayout {
@@ -576,28 +613,90 @@ export interface GuideLayout {
 	totalWidth: number;
 	totalHeight: number;
 	anchors: GuideAnchorLayout[];
+	frames: GuideFrameLayout[];
 	badges: GuideBadgeLayout[];
 	panel: GuidePanelLayout;
 }
 
+/** 根据步骤参数生成标注框几何：默认红圈；传 w/h 时贴合控件（近方形圆、长方形椭圆、很宽/很高圆角矩形） */
+export function buildFrame(anchor: GuideAnchorLayout, step: GuideStep): GuideFrameLayout {
+	const w = positiveNumber(step.w);
+	const h = positiveNumber(step.h);
+	let shape: GuideFrameShape | null =
+		step.shape === "circle" || step.shape === "ellipse" || step.shape === "rect" ? step.shape : null;
+	if (!shape) {
+		if (w !== null && h !== null) {
+			const ratio = Math.max(w, h) / Math.min(w, h);
+			shape = ratio <= 1.25 ? "circle" : ratio <= 2.2 ? "ellipse" : "rect";
+		} else {
+			shape = "circle";
+		}
+	}
+	const dashed = step.dashed === true;
+	const cx = anchor.x;
+	const cy = anchor.y;
+	if (shape === "circle") {
+		const r = w !== null && h !== null ? Math.max(w, h) / 2 + GUIDE_FRAME_PADDING : GUIDE_ANCHOR_RADIUS;
+		return { n: anchor.n, shape, dashed, cx, cy, r, left: cx - r, top: cy - r, right: cx + r, bottom: cy + r, arrow: null };
+	}
+	if (shape === "ellipse") {
+		const rx = (w ?? 48) / 2 + GUIDE_FRAME_PADDING;
+		const ry = (h ?? 28) / 2 + GUIDE_FRAME_PADDING;
+		return { n: anchor.n, shape, dashed, cx, cy, rx, ry, left: cx - rx, top: cy - ry, right: cx + rx, bottom: cy + ry, arrow: null };
+	}
+	const width = w !== null ? w + 2 * GUIDE_FRAME_PADDING : 72;
+	const height = h !== null ? h + 2 * GUIDE_FRAME_PADDING : 36;
+	const cornerRadius = Math.min(12, Math.round(Math.min(width, height) * 0.28));
+	return {
+		n: anchor.n,
+		shape,
+		dashed,
+		cx,
+		cy,
+		width,
+		height,
+		cornerRadius,
+		left: cx - width / 2,
+		top: cy - height / 2,
+		right: cx + width / 2,
+		bottom: cy + height / 2,
+		arrow: null,
+	};
+}
+
+/** 从框中心沿某方向（弧度）到框边的距离 */
+function frameBoundaryDistance(frame: GuideFrameLayout, rad: number): number {
+	const cos = Math.cos(rad);
+	const sin = Math.sin(rad);
+	if (frame.shape === "circle") return frame.r!;
+	if (frame.shape === "ellipse") {
+		return 1 / Math.sqrt((cos / frame.rx!) ** 2 + (sin / frame.ry!) ** 2);
+	}
+	// 圆角矩形按包围盒边计算（箭头/徽章落在边或角外侧）
+	const rxB = frame.width! / 2;
+	const ryB = frame.height! / 2;
+	const tx = Math.abs(cos) > 1e-9 ? rxB / Math.abs(cos) : Infinity;
+	const ty = Math.abs(sin) > 1e-9 ? ryB / Math.abs(sin) : Infinity;
+	return Math.min(tx, ty);
+}
+
+/** 徽章默认方位：圆/椭圆取右上 45°；圆角矩形取右上角方向 */
+function preferredBadgeAngleDeg(frame: GuideFrameLayout): number {
+	if (frame.shape === "rect") {
+		return (Math.atan2(-(frame.height! / 2), frame.width! / 2) * 180) / Math.PI;
+	}
+	return -45;
+}
+
 /**
- * 编号徽章布点（原版样式优先）：
- * 1. 先试原版位置：锚点右上 (x+24, y-24)；
- * 2. 与其它徽章 / 画面边缘冲突时，围着自己锚点由近到远环形找第一个不冲突的位置。
- *    原版里徽章就是叠在红圈上的（密集工具栏里也会压到相邻的红圈，这是原版的样子）；这里保证的是
- *    徽章之间绝不重叠、也不越出画面。
+ * 编号徽章布点：默认在标注框右上方外侧（与框留 GUIDE_BADGE_GAP 的间隙，用来画连接小箭头）；
+ * 与其它徽章或画面边缘冲突时，沿框外圈由近到远换方位/扩圈，保证徽章之间绝不重叠、也不越出画面。
  */
-function placeBadges(anchors: GuideAnchorLayout[], W: number, H: number): GuideBadgeLayout[] {
+function placeBadges(frames: GuideFrameLayout[], W: number, H: number): GuideBadgeLayout[] {
 	const R = GUIDE_BADGE_RADIUS;
 	const placed: GuideBadgeLayout[] = [];
 	const inBounds = (x: number, y: number) =>
 		x >= R + GUIDE_EDGE && x <= W - R - GUIDE_EDGE && y >= R + GUIDE_EDGE && y <= H - R - GUIDE_EDGE;
-	const PREF_ANGLES = [-45, -90, 0, -135, 45, 180, 135, 90];
-	const EXTRA_ANGLES = [22.5, 67.5, 112.5, 157.5, -157.5, -112.5, -67.5, -22.5];
-	const rings: number[] = [Math.round(Math.hypot(GUIDE_BADGE_OFFSET, GUIDE_BADGE_OFFSET))]; // 34 ≈ 原版对角距离
-	while (rings[rings.length - 1]! < Math.hypot(W, H) + 80) {
-		rings.push(Math.ceil(rings[rings.length - 1]! * 1.2));
-	}
 	const fits = (x: number, y: number): boolean => {
 		if (!inBounds(x, y)) return false;
 		for (const b of placed) {
@@ -605,40 +704,58 @@ function placeBadges(anchors: GuideAnchorLayout[], W: number, H: number): GuideB
 		}
 		return true;
 	};
-	for (let i = 0; i < anchors.length; i++) {
-		const a = anchors[i]!;
+	const PREF_ANGLES = [-45, -90, 0, -135, 45, 180, 135, 90];
+	const EXTRA_ANGLES = [22.5, 67.5, 112.5, 157.5, -157.5, -112.5, -67.5, -22.5];
+	const maxExtra = Math.hypot(W, H) + 100;
+	for (const frame of frames) {
+		const prefDeg = preferredBadgeAngleDeg(frame);
+		const angles = [prefDeg, ...PREF_ANGLES, ...EXTRA_ANGLES];
+		const startGap = R + GUIDE_BADGE_GAP; // 框边到徽章中心的距离
 		let chosen: { x: number; y: number } | null = null;
-		// 1) 原版位置
-		const px = a.x + GUIDE_BADGE_OFFSET;
-		const py = a.y - GUIDE_BADGE_OFFSET;
-		if (fits(px, py)) chosen = { x: px, y: py };
-		// 2) 环形避让
-		if (!chosen) {
-			outer: for (const r of rings) {
-				const angles = r === rings[0] ? PREF_ANGLES : [...PREF_ANGLES, ...EXTRA_ANGLES];
-				for (const deg of angles) {
-					const rad = (deg * Math.PI) / 180;
-					const bx = Math.round(a.x + r * Math.cos(rad));
-					const by = Math.round(a.y + r * Math.sin(rad));
-					if (fits(bx, by)) {
-						chosen = { x: bx, y: by };
-						break outer;
-					}
+		outer: for (let extra = 0; extra <= maxExtra; extra += 18) {
+			for (const deg of angles) {
+				const rad = (deg * Math.PI) / 180;
+				const d = frameBoundaryDistance(frame, rad) + startGap + extra;
+				const bx = Math.round(frame.cx + Math.cos(rad) * d);
+				const by = Math.round(frame.cy + Math.sin(rad) * d);
+				if (fits(bx, by)) {
+					chosen = { x: bx, y: by };
+					break outer;
 				}
 			}
 		}
-		// 3) 极端兜底（图极小）：贴边放一个，宁可重叠也不越界
-		const pos = chosen ?? {
-			x: clampNumber(a.x + GUIDE_BADGE_OFFSET, R + GUIDE_EDGE, Math.max(R + GUIDE_EDGE, W - R - GUIDE_EDGE)),
-			y: clampNumber(a.y - GUIDE_BADGE_OFFSET, R + GUIDE_EDGE, Math.max(R + GUIDE_EDGE, H - R - GUIDE_EDGE)),
-		};
-		placed.push({ n: a.n, x: Math.round(pos.x), y: Math.round(pos.y) });
+		// 极端兜底（图极小）：贴边夹进画面
+		if (!chosen) {
+			const rad = (prefDeg * Math.PI) / 180;
+			const d = frameBoundaryDistance(frame, rad) + startGap;
+			chosen = {
+				x: clampNumber(Math.round(frame.cx + Math.cos(rad) * d), R + GUIDE_EDGE, Math.max(R + GUIDE_EDGE, W - R - GUIDE_EDGE)),
+				y: clampNumber(Math.round(frame.cy + Math.sin(rad) * d), R + GUIDE_EDGE, Math.max(R + GUIDE_EDGE, H - R - GUIDE_EDGE)),
+			};
+		}
+		placed.push({ n: frame.n, x: chosen.x, y: chosen.y });
 	}
 	return placed;
 }
 
+/** 徽章与框边之间的连接小箭头：从徽章边缘指向框边（端点落在框的轮廓上） */
+function frameArrow(frame: GuideFrameLayout, badge: GuideBadgeLayout): { x1: number; y1: number; x2: number; y2: number } | null {
+	const dx = badge.x - frame.cx;
+	const dy = badge.y - frame.cy;
+	const dist = Math.hypot(dx, dy);
+	if (dist < 1) return null;
+	const ux = dx / dist;
+	const uy = dy / dist;
+	const boundary = frameBoundaryDistance(frame, Math.atan2(dy, dx));
+	const ex = frame.cx + ux * (boundary + 1.2);
+	const ey = frame.cy + uy * (boundary + 1.2);
+	const sx = badge.x - ux * (GUIDE_BADGE_RADIUS + 1.5);
+	const sy = badge.y - uy * (GUIDE_BADGE_RADIUS + 1.5);
+	return { x1: Math.round(sx * 10) / 10, y1: Math.round(sy * 10) / 10, x2: Math.round(ex * 10) / 10, y2: Math.round(ey * 10) / 10 };
+}
+
 /**
- * 把一条说明拆成「短标题 + 说明」：在第一个冒号/分号/逗号处断开（标题过长或没有标点时整句当标题）。
+ * 把一条说明拆成「短标题 + 说明」：在第一个冒号/分号/逗号/破折号处断开（标题过长或没有标点时整句当标题）。
  * 例：「点「新建」，选在线文档 / 表格 / 幻灯片 / 收集表等类型」→ 标题「点「新建」」+ 说明「选在线文档…」。
  */
 export function splitNoteParts(note: string): { title: string; desc: string } {
@@ -650,7 +767,6 @@ export function splitNoteParts(note: string): { title: string; desc: string } {
 		const idx = text.indexOf(d);
 		if (idx > 0 && (cut < 0 || idx < cut)) cut = idx;
 	}
-	// 破折号也行（例如「开始」——最常用的区域）
 	const dash = text.indexOf("——");
 	if (dash > 0 && (cut < 0 || dash < cut)) cut = dash;
 	if (cut > 0) {
@@ -663,7 +779,7 @@ export function splitNoteParts(note: string): { title: string; desc: string } {
 }
 
 /**
- * 计算标注图版式（纯函数）：锚点坐标 → 编号徽章避让布点 → 右侧白底说明面板逐条排版（自动换行、纵向排开）。
+ * 计算标注图版式（纯函数）：锚点坐标 → 标注框（圆/椭圆/圆角矩形，可虚线）→ 编号徽章布点 + 连接箭头 → 右侧说明面板排版。
  */
 export function layoutGuide(opts: {
 	width: number;
@@ -678,7 +794,11 @@ export function layoutGuide(opts: {
 		x: clampNumber(Number.isFinite(s.x) ? s.x : 0, 0, W),
 		y: clampNumber(Number.isFinite(s.y) ? s.y : 0, 0, H),
 	}));
-	const badges = placeBadges(anchors, W, H);
+	const frames: GuideFrameLayout[] = steps.map((s, i) => buildFrame(anchors[i]!, s));
+	const badges = placeBadges(frames, W, H);
+	for (let i = 0; i < frames.length; i++) {
+		frames[i]!.arrow = frameArrow(frames[i]!, badges[i]!);
+	}
 
 	// 右侧说明面板宽度：约截图宽度的 32%（与参考图右侧栏比例接近），限制在 300–520px
 	const panelWidth = Math.round(clampNumber(W * 0.32, 300, 520));
@@ -714,6 +834,7 @@ export function layoutGuide(opts: {
 		totalWidth,
 		totalHeight,
 		anchors,
+		frames,
 		badges,
 		panel: { x: W, width: panelWidth, height: totalHeight, textX, textMaxWidth, items },
 	};
@@ -723,11 +844,9 @@ function badgeFontSize(n: number): number {
 	return String(n).length <= 2 ? 18 : 12;
 }
 
-const num = (v: number) => String(Math.round(v * 10) / 10);
-
 /**
- * 渲染指导标注图：左侧截图 + 红圈/编号徽章，右侧白底说明面板（红字标题 + 黑字说明）。
- * 输出 SVG（内嵌截图 base64），wapi 聊天里用 ![](路径) 直接渲染。
+ * 渲染指导标注图：左侧截图 + 标注框（圆/椭圆/圆角矩形，可虚线）+ 编号徽章 + 连接小箭头；
+ * 右侧白底说明面板（红字标题 + 黑字说明）。输出 SVG（内嵌截图 base64），wapi 聊天里用 ![](路径) 直接渲染。
  */
 export function renderGuideSvg(opts: {
 	imageBase64: string;
@@ -736,10 +855,13 @@ export function renderGuideSvg(opts: {
 }): string {
 	const size = pngSize(opts.imageBase64) ?? FALLBACK_SIZE;
 	const layout = layoutGuide({ width: size.width, height: size.height, steps: opts.steps });
-	const { width: W, height: H, totalWidth, totalHeight, anchors, badges, panel } = layout;
+	const { width: W, height: H, totalWidth, totalHeight, frames, badges, panel } = layout;
 	const parts: string[] = [];
 	parts.push(
 		`<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="${totalHeight}" viewBox="0 0 ${totalWidth} ${totalHeight}">`,
+	);
+	parts.push(
+		`<defs><marker id="waBadgeArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#ef4444"/></marker></defs>`,
 	);
 	// 白底（右侧面板/条目多时下方留白都用它）
 	parts.push(`<rect x="0" y="0" width="${totalWidth}" height="${totalHeight}" fill="#ffffff"/>`);
@@ -751,13 +873,29 @@ export function renderGuideSvg(opts: {
 	parts.push(`<rect class="wa-panel-bg" x="${panel.x}" y="0" width="${panel.width}" height="${panel.height}" fill="#ffffff"/>`);
 	parts.push(`<line class="wa-panel-divider" x1="${panel.x}" y1="0" x2="${panel.x}" y2="${totalHeight}" stroke="#e5e7eb" stroke-width="1"/>`);
 
-	// 截图上：红色锚点圈（原版样式）
-	for (const a of anchors) {
+	// 截图上：标注框（圆 / 椭圆 / 圆角矩形，可虚线）
+	const frameStyle = `fill="rgba(255,255,255,0.12)" stroke="#ef4444" stroke-width="${GUIDE_FRAME_STROKE}"`;
+	for (const f of frames) {
+		const dash = f.dashed ? ` stroke-dasharray="${GUIDE_FRAME_DASH}"` : "";
+		const common = `class="wa-frame" data-step="${f.n}" data-shape="${f.shape}"${dash}`;
+		if (f.shape === "circle") {
+			parts.push(`<circle ${common} cx="${f.cx}" cy="${f.cy}" r="${f.r}" ${frameStyle}/>`);
+		} else if (f.shape === "ellipse") {
+			parts.push(`<ellipse ${common} cx="${f.cx}" cy="${f.cy}" rx="${f.rx}" ry="${f.ry}" ${frameStyle}/>`);
+		} else {
+			parts.push(
+				`<rect ${common} x="${num(f.cx - f.width! / 2)}" y="${num(f.cy - f.height! / 2)}" width="${f.width}" height="${f.height}" rx="${f.cornerRadius}" ${frameStyle}/>`,
+			);
+		}
+	}
+	// 编号徽章 → 框边的连接小箭头
+	for (const f of frames) {
+		if (!f.arrow) continue;
 		parts.push(
-			`<circle class="wa-anchor" cx="${a.x}" cy="${a.y}" r="${GUIDE_ANCHOR_RADIUS}" fill="rgba(255,255,255,0.2)" stroke="#ef4444" stroke-width="${GUIDE_ANCHOR_STROKE}"/>`,
+			`<line class="wa-arrow" data-step="${f.n}" x1="${f.arrow.x1}" y1="${f.arrow.y1}" x2="${f.arrow.x2}" y2="${f.arrow.y2}" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round" marker-end="url(#waBadgeArrow)"/>`,
 		);
 	}
-	// 截图上：红底白字编号徽章（原版样式；默认在锚点右上角，冲突时避让）
+	// 截图上：红底白字编号徽章
 	for (const b of badges) {
 		const fs = badgeFontSize(b.n);
 		parts.push(
@@ -1678,7 +1816,7 @@ export default function cuaExtension(
 		name: "wa_cua_guide",
 		label: "指导标注图",
 		description:
-			"指导档专用：在最近一次 get_window_state 的截图上画红圈 + 编号徽章，并在右侧白底面板生成逐条说明（红字粗体标题 + 黑字说明，自动换行、纵向排开、绝不重叠）；note 推荐「短标题：说明」格式。返回标注图路径，在回复第一行用 ![](路径) 嵌入它，再给与编号一一对应的清单。",
+			"指导档专用：在最近一次 get_window_state 的截图上按步骤画标注框（圆/椭圆/圆角矩形，可 dashed 虚线；传 w/h 贴合控件，不传默认红圈）+ 编号徽章 + 框与徽章之间的小箭头，并在右侧白底面板生成逐条说明（红字粗体标题 + 黑字说明，自动换行、纵向排开、绝不重叠）；note 推荐「短标题：说明」格式。返回标注图路径，在回复第一行用 ![](路径) 嵌入它，再给与编号一一对应的清单。",
 		parameters: {
 			type: "object",
 			properties: {
@@ -1691,6 +1829,10 @@ export default function cuaExtension(
 							x: { type: "number", description: "控件中心的截图像素 x" },
 							y: { type: "number", description: "控件中心的截图像素 y" },
 							note: { type: "string", description: "这一步要做什么，推荐「短标题：说明」格式（如「在线新建：选择在线文档 / 表格 / 幻灯片等」）；会显示在图右侧的编号说明面板里" },
+							w: { type: "number", description: "可选：控件宽度（screenshot_frame.width，截图像素）；传了 w/h 红框会贴合控件并按宽高比自动选圆/椭圆/圆角矩形" },
+							h: { type: "number", description: "可选：控件高度（screenshot_frame.height，截图像素）" },
+							shape: { type: "string", enum: ["circle", "ellipse", "rect"], description: "可选：标注框形状（不传按 w/h 自动：近方形→circle、长方形→ellipse、很宽/很高→rect）" },
+							dashed: { type: "boolean", description: "可选：true 画虚线框（适合标整块区域/说明，而不是可点按钮）" },
 						},
 						required: ["n", "x", "y"],
 					},
