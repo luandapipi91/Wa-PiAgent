@@ -1,0 +1,301 @@
+// cua-extension-wiring.test.ts —— 假 ExtensionAPI 驱动真实扩展，断言注册/注入/拦截/命令。
+// 审查重点 1（损坏等级文件不抛错）、2（冲突不注册不抛错）、3（中途切等级即时拦截）在此钉住。
+import { test, expect } from "bun:test";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import cuaExtension, { writeLevel } from "../src/cua.extension";
+
+function fakePi(existingServers: string[] = []) {
+	const handlers = new Map<string, (event: any, ctx: any) => any>();
+	const calls = {
+		registered: [] as Array<{ name: string; config: any }>,
+		unregistered: [] as string[],
+		command: null as any,
+	};
+	return {
+		api: {
+			on: (e: string, fn: any) => {
+				handlers.set(e, fn);
+				return () => {};
+			},
+			registerCommand: (_n: string, opts: any) => {
+				calls.command = opts;
+			},
+			registerMcpServer: (name: string, config: any) => {
+				calls.registered.push({ name, config });
+			},
+			unregisterMcpServer: (name: string) => {
+				calls.unregistered.push(name);
+			},
+			getMcpServers: () => existingServers.map((n) => ({ name: n, config: {} })),
+		} as never,
+		calls,
+		fire: (e: string, payload: any, ctx: any) => handlers.get(e)?.(payload, ctx),
+	};
+}
+
+function fakeCtx() {
+	const statuses: Array<[string, string | undefined]> = [];
+	const notices: string[] = [];
+	return {
+		ctx: {
+			cwd: "/cwd",
+			ui: {
+				setStatus: (k: string, t: string | undefined) => {
+					statuses.push([k, t]);
+				},
+				notify: (m: string) => {
+					notices.push(m);
+				},
+			},
+		} as never,
+		statuses,
+		notices,
+	};
+}
+
+function setup(opts: {
+	level: Parameters<typeof writeLevel>[1];
+	driver?: string;
+	existingServers?: string[];
+}) {
+	const root = mkdtempSync(join(tmpdir(), "wa-cua-wire-"));
+	writeLevel(root, opts.level);
+	const env: Record<string, string | undefined> = {
+		HOME: root,
+		USERPROFILE: root,
+		PATH: "",
+		LOCALAPPDATA: root,
+	};
+	if (opts.driver) {
+		writeFileSync(opts.driver, "");
+		env.WA_CUA_DRIVER = opts.driver;
+	}
+	const { api, calls, fire } = fakePi(opts.existingServers);
+	cuaExtension(api as never, { rootDir: root, env, platform: "win32" });
+	return {
+		root,
+		calls,
+		fire,
+		cleanup: () => rmSync(root, { recursive: true, force: true }),
+	};
+}
+
+const agentStart = (fire: any, ctx: any) =>
+	fire(
+		"before_agent_start",
+		{ systemPromptOptions: { sections: {} as Record<string, string> } },
+		ctx,
+	);
+const DRIVER = join(tmpdir(), "wa-cua-wire-driver-cua-driver.exe");
+
+test("auto + 驱动可用：注册全工具服务、注入自动段、状态条「自动」", () => {
+	const s = setup({ level: "auto", driver: DRIVER });
+	try {
+		const { ctx, statuses } = fakeCtx();
+		s.fire("session_start", {}, ctx);
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 自动");
+		const ev = { systemPromptOptions: { sections: {} as Record<string, string> } };
+		s.fire("before_agent_start", ev, ctx);
+		expect(s.calls.registered).toHaveLength(1);
+		expect(s.calls.registered[0]!.name).toBe("cua-driver");
+		expect(s.calls.registered[0]!.config).toMatchObject({
+			command: DRIVER,
+			args: ["mcp"],
+			exposure: "direct",
+		});
+		expect(ev.systemPromptOptions.sections.wa_cua).toContain("「自动」");
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("guide：服务级 hidden + 仅白名单 direct，注入指导段；点击类调用被 tool_call 拦截，读类放行", () => {
+	const s = setup({ level: "guide", driver: DRIVER });
+	try {
+		const { ctx } = fakeCtx();
+		agentStart(s.fire, ctx);
+		const cfg = s.calls.registered[0]!.config;
+		expect(cfg.exposure).toBe("hidden");
+		expect(cfg.toolExposure.get_window_state).toBe("direct");
+		expect(cfg.toolExposure.click).toBeUndefined();
+		expect(
+			s.fire("tool_call", { toolName: "mcp__cua_driver__click", input: {} }, ctx),
+		).toMatchObject({ block: true });
+		expect(
+			s.fire("tool_call", { toolName: "mcp__cua_driver__click", input: {} }, ctx)
+				.reason,
+		).toContain("「指导」");
+		expect(
+			s.fire(
+				"tool_call",
+				{ toolName: "mcp__cua_driver__get_window_state", input: {} },
+				ctx,
+			),
+		).toBeUndefined();
+		expect(s.fire("tool_call", { toolName: "read", input: {} }, ctx)).toBeUndefined();
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("对话中途切到 guide：下一批动作调用立即被拦（不等下一轮）", () => {
+	const s = setup({ level: "auto", driver: DRIVER });
+	try {
+		const { ctx } = fakeCtx();
+		agentStart(s.fire, ctx);
+		expect(
+			s.fire("tool_call", { toolName: "mcp__cua_driver__click", input: {} }, ctx),
+		).toBeUndefined();
+		writeLevel(s.root, "guide");
+		expect(
+			s.fire(
+				"tool_call",
+				{ toolName: "mcp__cua_driver__type_text", input: {} },
+				ctx,
+			),
+		).toMatchObject({ block: true }); // 审查重点 3
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("off：不注册、不注入、状态条「关闭」；已注册则注销；动作一律拦截", () => {
+	const s = setup({ level: "auto", driver: DRIVER });
+	try {
+		const { ctx, statuses } = fakeCtx();
+		agentStart(s.fire, ctx);
+		writeLevel(s.root, "off");
+		const ev = { systemPromptOptions: { sections: {} as Record<string, string> } };
+		s.fire("before_agent_start", ev, ctx);
+		expect(s.calls.unregistered).toEqual(["cua-driver"]);
+		expect(ev.systemPromptOptions.sections.wa_cua).toBeUndefined();
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 关闭");
+		expect(
+			s.fire(
+				"tool_call",
+				{ toolName: "mcp__cua_driver__get_window_state", input: {} },
+				ctx,
+			),
+		).toMatchObject({ block: true });
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("驱动缺失：不注册、不注入、状态条红色「驱动未安装」；损坏的等级文件按 auto 不抛错", () => {
+	const s = setup({ level: "auto" });
+	try {
+		const { ctx, statuses } = fakeCtx();
+		writeFileSync(join(s.root, "wa-cua.json"), "{ half");
+		const ev = { systemPromptOptions: { sections: {} as Record<string, string> } };
+		s.fire("before_agent_start", ev, ctx); // 审查重点 1：不抛错
+		expect(s.calls.registered).toHaveLength(0);
+		expect(ev.systemPromptOptions.sections.wa_cua).toBeUndefined();
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 驱动未安装");
+	} finally {
+		s.cleanup();
+	}
+});
+
+test("冲突：cua-driver 已被别的扩展注册 → 不注册、不抛错、状态条「驱动被其他扩展占用」", () => {
+	const s = setup({ level: "auto", driver: DRIVER, existingServers: ["cua-driver"] });
+	try {
+		const { ctx, statuses } = fakeCtx();
+		agentStart(s.fire, ctx); // 审查重点 2
+		expect(s.calls.registered).toHaveLength(0);
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 驱动被其他扩展占用");
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("冲突：<rootDir>/mcp.json 含 cua-driver 同样视为占用", () => {
+	const s = setup({ level: "auto", driver: DRIVER });
+	try {
+		writeFileSync(
+			join(s.root, "mcp.json"),
+			JSON.stringify({ mcpServers: { "cua-driver": { command: "x" } } }),
+		);
+		const { ctx, statuses } = fakeCtx();
+		agentStart(s.fire, ctx);
+		expect(s.calls.registered).toHaveLength(0);
+		expect(statuses.at(-1)?.[1]).toContain("驱动被其他扩展占用");
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("/wa-cua 命令：三档切换写文件+刷新状态条+通知；非法给用法；参数可补全", async () => {
+	const s = setup({ level: "auto", driver: DRIVER });
+	try {
+		const { ctx, statuses, notices } = fakeCtx();
+		const h = s.calls.command;
+		expect(
+			h.getArgumentCompletions("").map((i: any) => i.value ?? i.label).sort(),
+		).toEqual(["auto", "guide", "off"]);
+		await h.handler("guide", ctx);
+		expect(readFileSync(join(s.root, "wa-cua.json"), "utf8")).toBe(
+			'{"level":"guide"}',
+		);
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 指导");
+		expect(notices.at(-1)).toContain("「指导」");
+		expect(notices.at(-1)).toContain("不会点击或输入");
+		await h.handler("off", ctx);
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 关闭");
+		expect(notices.at(-1)).toContain("已关闭");
+		await h.handler("auto", ctx);
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 自动");
+		expect(notices.at(-1)).toContain("「自动」");
+		await h.handler("bogus", ctx);
+		expect(notices.at(-1)).toContain("用法：/wa-cua [guide|auto|off]");
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("/wa-cua 无参（驱动缺失）：通知含当前等级、未安装与安装命令、切换用法", async () => {
+	const s = setup({ level: "auto" });
+	try {
+		const { ctx, notices } = fakeCtx();
+		await s.calls.command.handler("", ctx);
+		expect(notices.at(-1)).toContain("当前等级「自动」");
+		expect(notices.at(-1)).toContain("未安装（irm https://cua.ai/driver/install.ps1 | iex）");
+		expect(notices.at(-1)).toContain("切换：/wa-cua [guide|auto|off]");
+	} finally {
+		s.cleanup();
+	}
+});
+
+test("/wa-cua 无参（冲突）：通知说明驱动已被其他扩展注册及处理办法", async () => {
+	const s = setup({ level: "auto", driver: DRIVER, existingServers: ["cua-driver"] });
+	try {
+		const { ctx, notices } = fakeCtx();
+		await s.calls.command.handler("", ctx);
+		expect(notices.at(-1)).toContain("驱动已被其他扩展注册");
+		expect(notices.at(-1)).toContain("ta-computer-use");
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("session_shutdown 清空状态条", () => {
+	const s = setup({ level: "off" });
+	try {
+		const { ctx, statuses } = fakeCtx();
+		s.fire("session_start", {}, ctx);
+		s.fire("session_shutdown", {}, ctx);
+		expect(statuses.at(-1)).toEqual(["waCua", undefined]);
+	} finally {
+		s.cleanup();
+	}
+});
