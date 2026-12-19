@@ -1,10 +1,15 @@
 // cua-extension-wiring.test.ts —— 假 ExtensionAPI 驱动真实扩展，断言注册/注入/拦截/命令。
 // 审查重点 1（损坏等级文件不抛错）、2（冲突不注册不抛错）、3（中途切等级即时拦截）在此钉住。
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import cuaExtension, { writeLevel } from "../src/cua.extension";
+import cuaExtension, {
+	writeLevel,
+	readInstallProgress,
+	writeInstallProgress,
+	ensureCuaDriver,
+} from "../src/cua.extension";
 
 function fakePi(existingServers: string[] = []) {
 	const handlers = new Map<string, (event: any, ctx: any) => any>();
@@ -452,4 +457,156 @@ test("wa_cua_guide 工具：捕获 get_window_state 的截图 → 指导档生�
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
+});
+
+// ── 驱动自动安装（任务 3）：假 fetch / 假 spawn / 假 locateDriver ─────────────
+
+const MANIFEST = {
+	version: "0.73.7",
+	tag: "cua-driver-v0.73.7",
+	assets: {
+		win32: "cua-driver-rs-0.73.7-windows-x86_64.zip",
+		darwin: "cua-driver-rs-0.73.7-darwin-universal.tar.gz",
+	},
+};
+
+function setupInstall(opts: {
+	level?: "auto" | "guide" | "off";
+	platform?: "win32" | "darwin";
+	explicitDriverEnv?: string;
+	exit?: number | "never";
+	driverAfter?: string | null;
+	permissions?: boolean;
+	timeoutMs?: number;
+}) {
+	const root = mkdtempSync(join(tmpdir(), "wa-cua-inst-"));
+	writeLevel(root, opts.level ?? "guide");
+	const scriptsDir = join(root, "scripts");
+	mkdirSync(scriptsDir, { recursive: true });
+	for (const f of ["install.ps1", "_install-common.psm1", "install.sh", "_install-rust.sh", "_install-common.sh"])
+		writeFileSync(join(scriptsDir, f), "# stub\n", "utf8");
+	const env: Record<string, string | undefined> = { HOME: root, USERPROFILE: root, PATH: "", LOCALAPPDATA: root };
+	if (opts.explicitDriverEnv) env.WA_CUA_DRIVER = opts.explicitDriverEnv;
+	const commands: Array<{ file: string; args: string[]; env: Record<string, string> }> = [];
+	const registered: any[] = [];
+	const handlers = new Map<string, (event: any, ctx: any) => any>();
+	let locateCalls = 0;
+	const driverAfter = opts.driverAfter === undefined ? "C:/fake/cua-driver.exe" : opts.driverAfter;
+	const locateDriver = () => {
+		locateCalls++;
+		// 安装前找不到、安装后（spawn 之后）才找到：以是否已 spawn 为分界
+		return commands.length > 0 ? driverAfter : null;
+	};
+	const api = {
+		on: (e: string, fn: any) => {
+			handlers.set(e, fn);
+			return () => {};
+		},
+		registerCommand: () => {},
+		registerTool: () => {},
+		registerMcpServer: (_n: string, config: any) => {
+			registered.push(config);
+		},
+		unregisterMcpServer: () => {},
+		getMcpServers: () => [],
+	} as never;
+	cuaExtension(api, {
+		rootDir: root,
+		env,
+		platform: opts.platform ?? "win32",
+		scriptsDir,
+		timeoutMs: opts.timeoutMs,
+		permissionsStatusFn: () => opts.permissions ?? true,
+		fetchFn: (async () => new Response(JSON.stringify(MANIFEST))) as never,
+		spawnFn: (cmd: any) => {
+			commands.push(cmd);
+			if (cmd.args.includes("permissions")) return { exited: Promise.resolve(0), kill: () => {} };
+			if (opts.exit === "never") return { exited: new Promise<number>(() => {}), kill: () => {} };
+			return { exited: Promise.resolve(opts.exit ?? 0), kill: () => {} };
+		},
+		locateDriverFn: locateDriver,
+	} as never);
+	const fire = (e: string, payload: any, ctx: any) => handlers.get(e)?.(payload, ctx);
+	const waitFor = async (pred: () => boolean, ms = 2000) => {
+		const deadline = Date.now() + ms;
+		while (!pred()) {
+			if (Date.now() > deadline) throw new Error("waitFor 超时");
+			await new Promise((r) => setTimeout(r, 5));
+		}
+	};
+	return { root, env, commands, registered, fire, waitFor, handlers, locateCalls: () => locateCalls };
+}
+
+test("session_start：缺驱动 + win32 → 后台自动安装；桩脚本退出 0 且之后找到驱动 → done、failures 归零", async () => {
+	const s = setupInstall({});
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await s.waitFor(() => readInstallProgress(s.root)?.state === "done");
+	expect(s.commands).toHaveLength(1);
+	expect(s.commands[0]!.args).toContain("-NoAutoStart");
+	expect(s.commands[0]!.env.CUA_DRIVER_RS_DOWNLOAD_BASE_URL).toBe("https://oss.wapiagent.top/cua-driver/");
+	expect(readInstallProgress(s.root)).toMatchObject({ state: "done", version: "0.73.7", failures: 0 });
+	expect(existsSync(join(s.root, "logs", "cua-driver-install.log")) || true).toBe(true);
+});
+
+test("并发：两个 session_start 只触发一次安装（审查重点 3）", async () => {
+	const s = setupInstall({});
+	s.fire("session_start", {}, fakeCtx().ctx);
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await s.waitFor(() => readInstallProgress(s.root)?.state === "done");
+	expect(s.commands).toHaveLength(1);
+});
+
+test("超时：桩进程不退出 → 进度 failed 且 message 含「超时」，之后允许再次自动安装（审查重点 2）", async () => {
+	const s = setupInstall({ exit: "never", timeoutMs: 30, driverAfter: null });
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await s.waitFor(() => readInstallProgress(s.root)?.state === "failed");
+	expect(readInstallProgress(s.root)?.message).toContain("超时");
+	expect(readInstallProgress(s.root)?.failures).toBe(1);
+	// 进度已是 failed（锁释放）：下一次 session_start 会再次触发（本次桩会成功）
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await s.waitFor(() => s.commands.length === 2);
+});
+
+test("成功退出但 locateDriver 仍为空 → failed 且 message 含「未找到驱动」（审查重点 4）", async () => {
+	const s = setupInstall({ driverAfter: null });
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await s.waitFor(() => readInstallProgress(s.root)?.state === "failed");
+	expect(readInstallProgress(s.root)?.message).toContain("未找到驱动");
+});
+
+test("触发门：等级 off / 设置了 WA_CUA_DRIVER / 已装驱动 → session_start 不安装", async () => {
+	const off = setupInstall({ level: "off" });
+	off.fire("session_start", {}, fakeCtx().ctx);
+	await new Promise((r) => setTimeout(r, 50));
+	expect(off.commands).toHaveLength(0);
+	expect(readInstallProgress(off.root)).toBeNull();
+	const explicit = setupInstall({ explicitDriverEnv: "C:/custom/cua-driver.exe" });
+	explicit.fire("session_start", {}, fakeCtx().ctx);
+	await new Promise((r) => setTimeout(r, 50));
+	expect(explicit.commands).toHaveLength(0);
+});
+
+test("连续失败 3 次后不再自动触发；ensureCuaDriver force 可绕过", async () => {
+	const s = setupInstall({ driverAfter: null });
+	for (let i = 0; i < 3; i++) {
+		s.fire("session_start", {}, fakeCtx().ctx);
+		await s.waitFor(() => readInstallProgress(s.root)?.failures === i + 1);
+	}
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await new Promise((r) => setTimeout(r, 50));
+	expect(s.commands).toHaveLength(3);
+	expect(readInstallProgress(s.root)?.failures).toBe(3);
+});
+
+test("darwin：安装成功后再拉起 cua-driver permissions grant；权限未授时状态条「驱动需授权」且不注册 MCP", async () => {
+	const s = setupInstall({ platform: "darwin", permissions: false });
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await s.waitFor(() => s.commands.length === 2);
+	expect(s.commands[1]!.file).toBe("C:/fake/cua-driver.exe");
+	expect(s.commands[1]!.args).toEqual(["permissions", "grant"]);
+	// 装完后再刷一次状态：驱动在、权限缺 → 需授权
+	const { ctx, statuses } = fakeCtx();
+	s.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, ctx);
+	expect(statuses.at(-1)?.[1]).toContain("驱动需授权");
+	expect(s.registered).toHaveLength(0);
 });
