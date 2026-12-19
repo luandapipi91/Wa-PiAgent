@@ -58,8 +58,10 @@ export const GUIDE_READ_TOOLS: readonly string[] = [
 	"debug_window_info",
 	"parse_visual_regions",
 ];
-/** 指导档可用的光标工具（只动 agent 光标叠加层，不动真实鼠标） */
+/** 指导档可用的光标与光标会话工具（只动 agent 光标叠加层，不动真实鼠标；命名会话 = 带编号的独立光标） */
 export const GUIDE_CURSOR_TOOLS: readonly string[] = [
+	"start_session",
+	"end_session",
 	"move_cursor",
 	"set_agent_cursor_enabled",
 	"set_agent_cursor_badge",
@@ -186,7 +188,11 @@ const PROMPT_COMMON =
 const PROMPT_AUTO =
 	"当前等级为「自动」：全部工具可用，你可以自行点击、输入、滚动。不可逆操作（删除、发送、提交、支付）先向用户确认再执行。";
 const PROMPT_GUIDE =
-	"当前等级为「指导」：你不能点击、输入、滚动、拖拽或运行脚本（这些工具未注册）。你只能读窗口（get_window_state 等）和移动 agent 光标。做法：读窗口结构 → 用文字告诉用户操作哪个控件（按名称和位置描述）→ 调 move_cursor 把 agent 光标移到该控件 screenshot_frame 的中心 → 等用户操作后再读一次窗口确认。";
+	"当前等级为「指导」：你不能点击、输入、滚动、拖拽或运行脚本（这些工具未注册），只能读窗口和在屏幕上放置带编号的光标。用户让你做的操作，由你把每一步钉在真实窗口上、让用户自己点。每次指导严格按下面做：\n" +
+	"1. 先对上一轮用过的编号各调一次 end_session（session 为该编号），清掉旧标记。\n" +
+	"2. get_window_state（tree_format:\"elements\"）读窗口。若窗口已经处于用户要的结果，直接说明并结束，不要再教。\n" +
+	"3. 一次把所有步骤标完：第 k 步要操作的控件，依次调 start_session(session:\"k\")、set_agent_cursor_enabled(session:\"k\", enabled:true)、move_cursor(session:\"k\", target:{kind:\"window\",pid,window_id}, x, y)，x/y 取该控件 frame 的中心（屏幕坐标）。光标下方会显示编号 k，最多标 9 步，超出部分只写文字。\n" +
+	"4. 回复只给与编号一一对应的清单（如「① 点「6」 ② 点「×」 ③ 输入 7」），每步一行；不要解释你没有点击权限，不要复述窗口内容，不要问用户要不要继续。用户说完成后，对各编号调 end_session 清掉标记。";
 
 /** 注入系统提示词的段落；off 不注入。 */
 export function promptFor(level: Level): string | undefined {

@@ -198,3 +198,16 @@ test("rootDirFromEnv：PI_CODING_AGENT_DIR → WA_PI_DIR → ~/.pi/agent", () =>
 		rmSync(home, { recursive: true, force: true });
 	}
 });
+
+test("指导档：白名单含会话生命周期工具（多编号光标需要 start_session/end_session），提示词要求一次标完所有步骤", () => {
+	const g = exposureFor("guide");
+	for (const t of ["start_session", "end_session", "list_sessions"]) {
+		expect(g.toolExposure![t]).toBe("direct");
+	}
+	const p = promptFor("guide")!;
+	expect(p).toContain("start_session");
+	expect(p).toContain("编号");
+	expect(p).toContain("end_session");
+	// 不要再向用户解释"没有点击权限"
+	expect(p).toContain("不要解释");
+});
