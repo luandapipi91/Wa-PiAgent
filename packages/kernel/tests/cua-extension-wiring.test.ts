@@ -4,7 +4,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import cuaExtension, { writeLevel } from "../src/cua.extension";
+import cuaExtension, { writeLevel, type WindowControl } from "../src/cua.extension";
 
 function fakePi(existingServers: string[] = []) {
 	const handlers = new Map<string, (event: any, ctx: any) => any>();
@@ -72,6 +72,7 @@ function setup(opts: {
 	level: Parameters<typeof writeLevel>[1];
 	driver?: string;
 	existingServers?: string[];
+	windowControl?: WindowControl;
 }) {
 	const root = mkdtempSync(join(tmpdir(), "wa-cua-wire-"));
 	writeLevel(root, opts.level);
@@ -86,7 +87,12 @@ function setup(opts: {
 		env.WA_CUA_DRIVER = opts.driver;
 	}
 	const { api, calls, fire } = fakePi(opts.existingServers);
-	cuaExtension(api as never, { rootDir: root, env, platform: "win32" });
+	cuaExtension(api as never, {
+		rootDir: root,
+		env,
+		platform: "win32",
+		windowControl: opts.windowControl,
+	});
 	return {
 		root,
 		calls,
@@ -467,5 +473,150 @@ test("wa_cua_guide 工具：捕获 get_window_state 的截图 → 指导档生�
 		expect(r.content[0].text).toContain("/wa-cua guide");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+function fakeWindowControl(opts: { restored?: boolean; stillMinimized?: boolean } = {}) {
+	const calls: string[] = [];
+	const control: WindowControl = {
+		async restoreMinimized(hwnd, pid) {
+			calls.push(`restore:${hwnd}:${pid ?? "-"}`);
+			return { restored: opts.restored ?? true, stillMinimized: opts.stillMinimized ?? false };
+		},
+		async minimizeInactive(hwnd) {
+			calls.push(`minimize:${hwnd}`);
+		},
+	};
+	return { calls, control };
+}
+
+function tinyPngB64(): string {
+	return Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]),
+		Buffer.from("IHDR"),
+		Buffer.from([0, 0, 1, 0, 0, 0, 0, 0xe0]),
+		Buffer.from([8, 6, 0, 0, 0]),
+	]).toString("base64");
+}
+
+test("指导档 get_window_state：最小化窗口在调用前自动后台恢复、拿到结果后自动重新最小化，截图照常被 wa_cua_guide 捕获", async () => {
+	const wc = fakeWindowControl();
+	const s = setup({ level: "guide", driver: DRIVER, windowControl: wc.control });
+	try {
+		const { ctx } = fakeCtx();
+		(ctx as unknown as { cwd: string }).cwd = s.root;
+		agentStart(s.fire, ctx);
+		const input = { pid: 5752, window_id: 722726, tree_format: "both" };
+		// 1) 驱动调用前：先异步把最小化窗口恢复到「非最小化但不激活」状态
+		const pending = s.fire(
+			"tool_call",
+			{ toolCallId: "call-min-1", toolName: "mcp__cua_driver__get_window_state", input },
+			ctx,
+		);
+		expect(typeof pending?.then).toBe("function"); // 必须等恢复完成才放行驱动调用
+		await pending;
+		expect(wc.calls).toEqual(["restore:722726:5752"]);
+		// 2) 驱动返回截图后：把窗口重新最小化（不激活其他窗口）
+		const cleanup = s.fire(
+			"tool_result",
+			{
+				toolCallId: "call-min-1",
+				toolName: "mcp__cua_driver__get_window_state",
+				input,
+				content: [
+					{ type: "text", text: "tree" },
+					{ type: "image", data: tinyPngB64(), mimeType: "image/png" },
+				],
+				isError: false,
+			},
+			ctx,
+		);
+		await cleanup;
+		expect(wc.calls).toEqual(["restore:722726:5752", "minimize:722726"]);
+		// 3) 截图仍被扩展记住 → wa_cua_guide 正常出图
+		const r = await s.calls.tool.execute(
+			"t1",
+			{ steps: [{ n: 1, x: 128, y: 200, note: "点这里" }] },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(r.content[0].text).toContain("标注图已生成");
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("最小化恢复只在指导档需要截图时触发：非最小化 / include_screenshot:false / auto 档都不动窗口；驱动报错也保证重新最小化", async () => {
+	// 窗口本来就没最小化：只探测（restoreMinimized 返回 restored:false），不重新最小化
+	const notMin = fakeWindowControl({ restored: false });
+	const s1 = setup({ level: "guide", driver: DRIVER, windowControl: notMin.control });
+	try {
+		const { ctx } = fakeCtx();
+		const input = { pid: 5752, window_id: 722726 };
+		await s1.fire("tool_call", { toolCallId: "c-notmin", toolName: "mcp__cua_driver__get_window_state", input }, ctx);
+		expect(notMin.calls).toEqual(["restore:722726:5752"]);
+		await s1.fire(
+			"tool_result",
+			{ toolCallId: "c-notmin", toolName: "mcp__cua_driver__get_window_state", input, content: [{ type: "text", text: "ok" }], isError: false },
+			ctx,
+		);
+		expect(notMin.calls).toEqual(["restore:722726:5752"]); // 没有多余的 minimize
+	} finally {
+		s1.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+
+	// include_screenshot:false（只要控件树）：不需要截图，不碰窗口（同步放行）
+	const skip = fakeWindowControl();
+	const s2 = setup({ level: "guide", driver: DRIVER, windowControl: skip.control });
+	try {
+		const { ctx } = fakeCtx();
+		const ret = s2.fire(
+			"tool_call",
+			{ toolCallId: "c-skip", toolName: "mcp__cua_driver__get_window_state", input: { pid: 5752, window_id: 722726, include_screenshot: false } },
+			ctx,
+		);
+		expect(ret).toBeUndefined();
+		expect(skip.calls).toEqual([]);
+	} finally {
+		s2.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+
+	// auto 档：有自己的 bring_to_front 能力，扩展不介入
+	const auto = fakeWindowControl();
+	const s3 = setup({ level: "auto", driver: DRIVER, windowControl: auto.control });
+	try {
+		const { ctx } = fakeCtx();
+		const ret = s3.fire(
+			"tool_call",
+			{ toolCallId: "c-auto", toolName: "mcp__cua_driver__get_window_state", input: { pid: 5752, window_id: 722726 } },
+			ctx,
+		);
+		expect(ret).toBeUndefined();
+		expect(auto.calls).toEqual([]);
+	} finally {
+		s3.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+
+	// 恢复后驱动仍报错（例如被更高权限窗口拒绝）：也要把窗口重新最小化，不能留在恢复状态
+	const err = fakeWindowControl();
+	const s4 = setup({ level: "guide", driver: DRIVER, windowControl: err.control });
+	try {
+		const { ctx } = fakeCtx();
+		const input = { pid: 5752, window_id: 722726 };
+		await s4.fire("tool_call", { toolCallId: "c-err", toolName: "mcp__cua_driver__get_window_state", input }, ctx);
+		await s4.fire(
+			"tool_result",
+			{ toolCallId: "c-err", toolName: "mcp__cua_driver__get_window_state", input, content: [{ type: "text", text: "screenshot unavailable" }], isError: true },
+			ctx,
+		);
+		expect(err.calls).toEqual(["restore:722726:5752", "minimize:722726"]);
+	} finally {
+		s4.cleanup();
+		rmSync(DRIVER, { force: true });
 	}
 });

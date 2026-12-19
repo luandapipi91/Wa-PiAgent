@@ -217,11 +217,14 @@ test("指导档：白名单含会话与只读/打开工具，不再提供 bring_
 	expect(p).toContain("wa_cua_guide");
 	expect(p).toContain("编号");
 	expect(p).toContain("launch_app");
-	// 不再要求（甚至不再提到）把窗口提到最前；明确说明后台可读、最小化时让用户恢复
+	// 不再要求（甚至不再提到）把窗口提到最前；明确说明后台可读（最小化也自动处理、不让用户去点）
 	expect(p).not.toContain("bring_to_front");
 	expect(p).not.toContain("窗口被挡住就");
+	expect(p).not.toContain("点一下任务栏");
+	expect(p).not.toContain("让用户点");
 	expect(p).toContain("前台");
 	expect(p).toContain("最小化");
+	expect(p).toContain("不抢焦点");
 	// 不要再向用户解释"没有点击权限"
 	expect(p).toContain("不要解释");
 });
@@ -397,4 +400,11 @@ test("指导标注图布局：贴边/越界锚点的徽章仍在图内；无 not
 	expect(wrapped.join("")).toBe("supercalifragilisticexpialidocious");
 	for (const line of wrapped) expect(estimateTextWidth(line, 20)).toBeLessThanOrEqual(80);
 	expect(wrapGuideText("alpha beta gamma", 70, 20).every((l) => !l.startsWith(" ") && !l.endsWith(" "))).toBe(true);
+});
+
+test("createWindowControl：非 Windows 平台不动窗口（restore 返回未恢复、minimize 不抛错）", async () => {
+	const { createWindowControl } = await import("../src/cua.extension");
+	const wc = createWindowControl("linux");
+	expect(await wc.restoreMinimized(12345, 678)).toEqual({ restored: false });
+	await wc.minimizeInactive(12345);
 });

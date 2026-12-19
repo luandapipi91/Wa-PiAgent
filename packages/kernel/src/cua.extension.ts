@@ -15,6 +15,7 @@
 //
 // 本文件会被原样部署到 pi 扩展目录（pi-extensions/cua/index.ts），运行时只能 import node 内置模块。
 
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -198,7 +199,7 @@ const PROMPT_AUTO =
 	"当前等级为「自动」：全部工具可用，你可以自行点击、输入、滚动。不可逆操作（删除、发送、提交、支付）先向用户确认再执行。";
 const PROMPT_GUIDE =
 	"当前等级为「指导」：你不能点击、输入、滚动、拖拽或运行脚本（这些工具未注册）。用户让你做的操作，由你把每一步标在一张窗口截图上、让用户自己点。每次指导严格按下面做：\n" +
-	"1. 不需要把窗口切到前台：get_window_state 直接读取窗口（含截图与控件树），窗口被遮挡、不在前台也能读，也不要把窗口提到最前。只有应用还没打开时才用 launch_app（可以打开应用，但不要在里面点任何东西）。若窗口最小化导致截不到图，请让用户点一下任务栏恢复窗口，不要替他切前台。\n" +
+	"1. 不需要把窗口切到前台，也不要让用户去操作窗口：get_window_state 直接读取窗口（含截图与控件树），窗口被遮挡、不在前台、甚至最小化（list_windows 显示 [off-screen] 时也照读）都能读——最小化的窗口会在后台自动临时恢复、截图后再恢复最小化，全程不切前台、不抢焦点。只有应用还没打开时才用 launch_app（可以打开应用，但不要在里面点任何东西）。\n" +
 	"2. mcp__cua_driver__get_window_state（tree_format:\"both\"）读窗口，记住截图与每个控件的 screenshot_frame。若窗口已经处于用户要的结果，直接说明并结束，不要再教。\n" +
 	"3. 调 wa_cua_guide，steps 里每一步给 { n, x, y, note }：x/y 取该步控件 screenshot_frame 的中心（截图像素坐标），note 写这一步要做什么（如「点这里」「输入 42」，尽量简短）。一次把所有步骤都给全，不要分多次。\n" +
 	"4. 回复：第一行用 ![](工具返回的路径) 嵌入标注图，然后给与编号一一对应的清单，每步一行；不要解释你没有点击权限，不要复述窗口内容，不要问用户要不要继续。";
@@ -245,6 +246,108 @@ export function locateDriver(
 		if (exists(c)) return c;
 	}
 	return null;
+}
+
+// ── 最小化窗口的后台恢复（指导档截图用）────────────────
+//
+// Cua Driver 的 get_window_state 对最小化窗口只能返回 screenshot unavailable（它建议 bring_to_front，
+// 但那会把窗口切到前台）。指导档在调用 get_window_state 前用 Win32 ShowWindow(SW_SHOWNOACTIVATE) 把窗口
+// 临时恢复成「非最小化但不激活」——前台窗口不变、焦点不被抢走；拿到结果后立刻 ShowWindow(SW_SHOWMINNOACTIVE)
+// 重新最小化（同样不激活其它窗口）。实测腾讯文档（Electron）恢复后 ~300ms 可截到正常画面。
+
+export interface WindowControlResult {
+	/** 窗口原本处于最小化（已尝试恢复） */
+	restored: boolean;
+	/** 恢复后仍是最小化（恢复失败） */
+	stillMinimized?: boolean;
+}
+
+export interface WindowControl {
+	restoreMinimized(hwnd: number, pid?: number): Promise<WindowControlResult>;
+	minimizeInactive(hwnd: number): Promise<void>;
+}
+
+function runPowerShell(script: string, timeoutMs = 8000): Promise<string> {
+	return new Promise((resolve, reject) => {
+		// -EncodedCommand 用 UTF-16LE base64，避免引号/中文转义问题
+		const encoded = Buffer.from(script, "utf16le").toString("base64");
+		execFile(
+			"powershell.exe",
+			["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+			{ windowsHide: true, timeout: timeoutMs, maxBuffer: 64 * 1024 },
+			(err, stdout) => (err ? reject(err) : resolve(String(stdout ?? "").trim())),
+		);
+	});
+}
+
+const WIN_API_TYPE = `Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class WaCuaWindowApi {
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+}
+"@
+`;
+
+function parseLastJsonLine(out: string): Record<string, unknown> | null {
+	const line = out
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => l.startsWith("{"))
+		.at(-1);
+	if (!line) return null;
+	try {
+		return JSON.parse(line) as Record<string, unknown>;
+	} catch {
+		return null;
+	}
+}
+
+/** 默认实现：Windows 走 PowerShell P/Invoke；其它平台不动窗口（返回未恢复）。失败一律不抛错。 */
+export function createWindowControl(platform: NodeJS.Platform): WindowControl {
+	return {
+		async restoreMinimized(hwnd, pid) {
+			if (platform !== "win32") return { restored: false };
+			const h = Math.trunc(hwnd);
+			const p = pid && Number.isFinite(pid) ? Math.trunc(pid) : 0;
+			// 4 = SW_SHOWNOACTIVATE（恢复但不激活）；320ms 等窗口首次绘制完成，避免截到空白帧
+			const script =
+				WIN_API_TYPE +
+				`$h = [IntPtr]${h}\n` +
+				`if (-not [WaCuaWindowApi]::IsWindow($h)) { Write-Output '{"exists":false}'; exit 0 }\n` +
+				`$wpid = 0; [WaCuaWindowApi]::GetWindowThreadProcessId($h, [ref]$wpid) | Out-Null\n` +
+				`if (${p} -ne 0 -and $wpid -ne ${p}) { Write-Output '{"exists":false,"pidMismatch":true}'; exit 0 }\n` +
+				`$iconic = [WaCuaWindowApi]::IsIconic($h)\n` +
+				`if ($iconic) { [WaCuaWindowApi]::ShowWindow($h, 4) | Out-Null; Start-Sleep -Milliseconds 320 }\n` +
+				`$after = [WaCuaWindowApi]::IsIconic($h)\n` +
+				`Write-Output ('{"exists":true,"wasIconic":' + $iconic.ToString().ToLower() + ',"iconic":' + $after.ToString().ToLower() + '}')\n`;
+			try {
+				const r = parseLastJsonLine(await runPowerShell(script));
+				if (!r || r.exists !== true) return { restored: false };
+				return { restored: r.wasIconic === true, stillMinimized: r.iconic === true };
+			} catch {
+				return { restored: false };
+			}
+		},
+		async minimizeInactive(hwnd) {
+			if (platform !== "win32") return;
+			const h = Math.trunc(hwnd);
+			// 7 = SW_SHOWMINNOACTIVE（最小化但不激活其它窗口）
+			const script =
+				WIN_API_TYPE +
+				`$h = [IntPtr]${h}\n` +
+				`if ([WaCuaWindowApi]::IsWindow($h)) { [WaCuaWindowApi]::ShowWindow($h, 7) | Out-Null }\n` +
+				`Write-Output '{"ok":true}'\n`;
+			try {
+				await runPowerShell(script);
+			} catch {
+				/* 忽略：尽力恢复原状 */
+			}
+		},
+	};
 }
 
 // ── 指导标注图 ──────────────────────────────────────────
@@ -671,6 +774,8 @@ export interface CuaExtensionOverrides {
 	rootDir?: string;
 	env?: Env;
 	platform?: NodeJS.Platform;
+	/** 测试注入：最小化窗口的后台恢复/复原（缺省走 Windows PowerShell ShowWindow） */
+	windowControl?: WindowControl;
 }
 
 interface ApplyDeps {
@@ -787,6 +892,44 @@ export default function cuaExtension(
 		platform: overrides.platform ?? process.platform,
 		registeredLevel: { value: null },
 	};
+	const windowControl = overrides.windowControl ?? createWindowControl(deps.platform);
+
+	// 已被临时恢复（为了截最小化窗口）的 get_window_state 调用：拿到结果后要立即把窗口重新最小化
+	const pendingRestores = new Map<string, { hwnd: number; timer: ReturnType<typeof setTimeout> }>();
+	const finishRestore = (key: string): Promise<void> | undefined => {
+		const pending = pendingRestores.get(key);
+		if (!pending) return undefined;
+		pendingRestores.delete(key);
+		clearTimeout(pending.timer);
+		return windowControl.minimizeInactive(pending.hwnd).catch(() => {});
+	};
+	/** 指导档 get_window_state 调用前：若窗口最小化，先临时恢复（不激活）；需要时异步等待完成 */
+	const restoreForCapture = (event: {
+		toolCallId?: string;
+		input?: Record<string, unknown>;
+	}): Promise<void> | undefined => {
+		if (deps.platform !== "win32") return undefined;
+		const input = event.input ?? {};
+		// 只要控件树（不要截图）时不需要恢复窗口
+		if (input.include_screenshot === false) return undefined;
+		const hwnd = Number(input.window_id);
+		if (!Number.isFinite(hwnd) || hwnd <= 0) return undefined;
+		const pidNum = Number(input.pid);
+		const pid = Number.isFinite(pidNum) && pidNum > 0 ? Math.trunc(pidNum) : undefined;
+		return windowControl
+			.restoreMinimized(Math.trunc(hwnd), pid)
+			.then((res) => {
+				if (!res.restored || res.stillMinimized) return;
+				const key = event.toolCallId || `${Math.trunc(hwnd)}:${Date.now()}`;
+				// 兵不测：万一结果事件没回来（调用被中断），15 秒后也把窗口恢复最小化
+				const timer = setTimeout(() => {
+					void finishRestore(key);
+				}, 15000);
+				timer.unref?.();
+				pendingRestores.set(key, { hwnd: Math.trunc(hwnd), timer });
+			})
+			.catch(() => {});
+	};
 
 	pi.on("session_start", (_event, ctx) => {
 		applyLevel(deps, ctx);
@@ -796,7 +939,9 @@ export default function cuaExtension(
 		applyLevel(deps, ctx, event.systemPromptOptions.sections as Record<string, string>);
 	});
 
-	pi.on("session_shutdown", (_event, ctx) => {
+	pi.on("session_shutdown", async (_event, ctx) => {
+		// 万一还有被临时恢复的窗口，退出前还原为最小化
+		for (const key of [...pendingRestores.keys()]) await finishRestore(key);
 		ctx.ui.setStatus(STATUS_KEY, undefined);
 	});
 
@@ -815,13 +960,19 @@ export default function cuaExtension(
 				return {
 					block: true,
 					reason:
-						"指导档不会把窗口切到前台：get_window_state 在后台就能读控件树和截图，不需要 bring_to_front。若窗口最小化截不到图，请让用户点一下任务栏恢复窗口。",
+						"指导档不会把窗口切到前台：get_window_state 在后台就能读控件树和截图（最小化窗口也会自动临时恢复再截图），不需要 bring_to_front。直接继续读窗口并标注即可。",
 				};
 			}
 			return {
 				block: true,
 				reason: `用户把自动化控制设为「指导」：只能读窗口和生成标注图，不能执行 ${short}。请用 wa_cua_guide 在截图上标出步骤并配编号清单。`,
 			};
+		}
+		// 指导档：窗口最小化时，先在后台临时恢复再放行 get_window_state（不切前台、不抢焦点）
+		if (level === "guide" && short === "get_window_state") {
+			return restoreForCapture(
+				_event as { toolCallId?: string; input?: Record<string, unknown> },
+			);
 		}
 		return undefined;
 	});
@@ -862,21 +1013,30 @@ export default function cuaExtension(
 		},
 	});
 
-	// 指导档：记住本进程最近一次 get_window_state 返回的截图，供 wa_cua_guide 画标注
+	// 指导档：记住本进程最近一次 get_window_state 返回的截图，供 wa_cua_guide 画标注；
+	// 同时把为截图临时恢复的窗口重新最小化
 	let lastShot: { data: string; mimeType: string } | null = null;
 	pi.on("tool_result", (event) => {
-		const ev = event as { toolName?: string; content?: unknown; isError?: boolean };
-		if (ev.toolName !== `${MCP_TOOL_PREFIX}get_window_state` || ev.isError) return;
-		const blocks = Array.isArray(ev.content)
-			? (ev.content as Array<Record<string, unknown>>)
-			: [];
-		const img = blocks.find((b) => b && b.type === "image" && typeof b.data === "string");
-		if (img) {
-			lastShot = {
-				data: img.data as string,
-				mimeType: String(img.mimeType ?? "image/png"),
-			};
+		const ev = event as {
+			toolName?: string;
+			toolCallId?: string;
+			content?: unknown;
+			isError?: boolean;
+		};
+		if (ev.toolName !== `${MCP_TOOL_PREFIX}get_window_state`) return undefined;
+		if (!ev.isError) {
+			const blocks = Array.isArray(ev.content)
+				? (ev.content as Array<Record<string, unknown>>)
+				: [];
+			const img = blocks.find((b) => b && b.type === "image" && typeof b.data === "string");
+			if (img) {
+				lastShot = {
+					data: img.data as string,
+					mimeType: String(img.mimeType ?? "image/png"),
+				};
+			}
 		}
+		return ev.toolCallId ? finishRestore(ev.toolCallId) : undefined;
 	});
 
 	// 指导档专用工具：把每一步画在截图上（圈 + 编号 + 箭头 + 说明），返回图片路径供回复里嵌入
