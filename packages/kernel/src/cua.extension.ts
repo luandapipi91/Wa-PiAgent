@@ -702,34 +702,45 @@ export function defaultPermissionsStatus(driver: string): boolean {
 	return ok;
 }
 
+/** installing 状态是否已过期（超过安装超时仍未更新）→ 视为死锁，允许重新触发 */
+export function installStale(progress: InstallProgress, now: number): boolean {
+	return now - (Date.parse(progress.updatedAt) || 0) >= CUA_DRIVER_INSTALL_TIMEOUT_MS;
+}
+
 /**
- * 启动检查门：缺驱动且允许自动安装时在后台跑一次安装（不等待）。
- * force（/wa-cua install）绕过「等级 off」与「连续失败」两道门，其余门不绕。
+ * 安装门（同步）：force（/wa-cua install）绕过「等级 off」与「连续失败」两道门，其余门不绕。
+ * 驱动已在也返回 ok:false（无需安装）。
  */
-export async function ensureCuaDriver(
+export function cuaDriverGate(
 	deps: InstallDeps,
-	opts: { force?: boolean } = {},
-): Promise<InstallProgress | null> {
+	force = false,
+): { ok: true } | { ok: false; reason: string } {
 	const locateNow = deps.locateDriver ?? (() => locateDriver(deps.env, deps.platform));
-	if (locateNow()) return null;
-	const progress = readInstallProgress(deps.rootDir);
+	if (locateNow()) return { ok: false, reason: "driver-present" };
 	const gate = shouldAutoInstall({
 		platform: deps.platform,
 		level: readLevel(deps.rootDir),
 		explicitDriverEnv: deps.env[DRIVER_ENV],
-		progress,
+		progress: readInstallProgress(deps.rootDir),
 		now: (deps.now ?? Date.now)(),
 	});
 	if (!gate.ok) {
 		const bypassable = gate.reason === "level-off" || gate.reason === "too-many-failures";
-		if (!(opts.force && bypassable)) return null;
+		if (!(force && bypassable)) return gate;
 	}
+	return { ok: true };
+}
+
+/** 启动检查：缺驱动且门通过时在后台跑一次安装（不等待）。 */
+export async function ensureCuaDriver(deps: InstallDeps): Promise<InstallProgress | null> {
+	if (!cuaDriverGate(deps).ok) return null;
 	return installCuaDriverNow(deps);
 }
 
 // ── 扩展接线 ────────────────────────────────────────────
 
-const USAGE = "用法：/wa-cua [guide|auto|off]（guide 只读+光标指位，auto 自动操作，off 关闭）";
+const USAGE =
+	"用法：/wa-cua [guide|auto|off|install]（guide 指导：只截图标注不点击，auto 自动操作，off 关闭，install 安装/重装驱动）";
 const SWITCH_NOTICE: Readonly<Record<Level, string>> = {
 	auto: "自动化控制已切换为「自动」：智能体可自行点击、输入、操作桌面应用。",
 	guide: "自动化控制已切换为「指导」：只读窗口 + 光标指位，不会点击或输入。",
@@ -772,6 +783,8 @@ interface ApplyDeps {
 	platform: NodeJS.Platform;
 	/** 本进程已注册服务时的等级；null = 未注册 */
 	registeredLevel: { value: Level | null };
+	/** 缺省 Date.now（测试可替换） */
+	now?: () => number;
 }
 
 interface ApplyOutcome {
@@ -781,6 +794,8 @@ interface ApplyOutcome {
 	/** 注册/注销抛错：本轮驱动不可用，提示词未注入，下一轮会重试 */
 	registerFailed: boolean;
 	error?: string;
+	/** 驱动缺失时的安装进度（有则用于状态条与无参说明） */
+	progress: InstallProgress | null;
 }
 
 /** cua-driver 是否已被别处注册：别的扩展（pi API 可见）或 <rootDir>/mcp.json（pi API 看不到，自己读）。 */
@@ -815,6 +830,7 @@ function applyLevel(
 	let driver: string | null = null;
 	let conflict = false;
 	let registerFailed = false;
+	let progress: InstallProgress | null = null;
 	let error: string | undefined;
 	let view: StatusView = { kind: "level", level };
 	try {
@@ -830,7 +846,17 @@ function applyLevel(
 			// 不是"别的扩展占用"（pi 保证同名不能被其它扩展再注册）
 			conflict =
 				registeredLevel.value === null && driverTakenByOthers(pi, rootDir);
-			if (!driver) view = { kind: "driverMissing" };
+			if (!driver) {
+				// 缺驱动：按安装进度区分「安装中 / 安装失败 / 未安装」
+				progress = readInstallProgress(rootDir);
+				if (progress?.state === "installing" && !installStale(progress, deps.now?.() ?? Date.now())) {
+					view = { kind: "installing" };
+				} else if (progress?.state === "failed") {
+					view = { kind: "installFailed" };
+				} else {
+					view = { kind: "driverMissing" };
+				}
+			}
 			else if (conflict) view = { kind: "conflict" };
 			else if (helpers && !helpers.permissionsStatus(driver)) {
 				// macOS 未授辅助功能/屏幕录制：驱动在但用不了，不注册、不注入，等用户授权
@@ -867,7 +893,7 @@ function applyLevel(
 	} catch {
 		/* 忽略：无 UI 通道的上下文 */
 	}
-	return { level, driver, conflict, registerFailed, error };
+	return { level, driver, conflict, registerFailed, error, progress };
 }
 
 /**
@@ -886,6 +912,7 @@ export default function cuaExtension(
 		env,
 		platform,
 		registeredLevel: { value: null },
+		now: overrides.now,
 	};
 	const locate: () => string | null =
 		overrides.locateDriverFn ?? (() => locateDriver(env, platform));
@@ -948,21 +975,55 @@ export default function cuaExtension(
 	pi.registerCommand(COMMAND_NAME, {
 		description:
 			"控制智能体操作本机桌面应用的等级：guide 只读+光标指位 / auto 自动操作 / off 关闭",
-		getArgumentCompletions: () => LEVELS.map((l) => ({ value: l, label: l })),
+		getArgumentCompletions: () => [
+			...LEVELS.map((l) => ({ value: l, label: l })),
+			{ value: "install", label: "install" },
+		],
 		handler: async (args, ctx) => {
 			const raw = (args ?? "").trim();
 			const level = parseLevelArg(raw);
 			if (level === null) {
+				if (raw.toLowerCase() === "install") {
+					// 手动安装/重装：进行中则提示；否则绕过 off 档与失败计数两道门，后台跑
+					const progress = readInstallProgress(deps.rootDir);
+					if (progress?.state === "installing" && !installStale(progress, deps.now?.() ?? Date.now())) {
+						ctx.ui.notify("自动化控制：驱动正在安装中，请稍候（状态条会显示进度）。", "info");
+						return;
+					}
+					const gate = cuaDriverGate(installDeps, true);
+					if (!gate.ok) {
+						const why =
+							gate.reason === "explicit-driver"
+								? "已设置 WA_CUA_DRIVER，驱动由你自行管理"
+								: gate.reason === "unsupported-platform"
+									? "当前平台不支持自动安装"
+									: gate.reason;
+						ctx.ui.notify(`自动化控制：未触发驱动安装（${why}）`, "warning");
+						return;
+					}
+					void installCuaDriverNow(installDeps).catch((err) => {
+						console.error("[wa-cua] 手动安装驱动失败:", err);
+					});
+					ctx.ui.notify(
+						"自动化控制：已开始安装 Cua Driver（从 oss.wapiagent.top 拉取，约几十 MB），装完状态条会自动变绿。",
+						"info",
+					);
+					return;
+				}
 				if (raw) {
 					ctx.ui.notify(USAGE, "warning");
 					return;
 				}
-				const { level: current, driver, conflict, registerFailed, error } =
+				const { level: current, driver, conflict, registerFailed, error, progress } =
 					applyLevel(deps, ctx, undefined, helpers);
-				const lines = [
-					`自动化控制：当前等级「${LEVEL_LABEL[current]}」`,
-					`驱动：${driver ?? `未安装（${installCommand(deps.platform)}）`}`,
-				];
+				const now = deps.now?.() ?? Date.now();
+				let driverLine: string;
+				if (driver) driverLine = `驱动：${driver}`;
+				else if (progress?.state === "installing" && !installStale(progress, now)) driverLine = "驱动：安装中…";
+				else if (progress?.state === "failed") driverLine = `驱动：安装失败（${progress.message ?? "未知原因"}），可 /wa-cua install 重试`;
+				else if (progress?.state === "done") driverLine = `驱动：安装完成但未找到（版本 ${progress.version ?? "未知版本"}），可 /wa-cua install 重试`;
+				else driverLine = `驱动：未安装（启动时会自动安装，或 /wa-cua install；手动：${installCommand(deps.platform)}）`;
+				const lines = [`自动化控制：当前等级「${LEVEL_LABEL[current]}」`, driverLine];
 				if (conflict) {
 					lines.push(
 						"驱动已被其他扩展注册（cua-driver），请卸载 ta-computer-use 或移除 mcp.json 里的同名条目",
@@ -971,7 +1032,7 @@ export default function cuaExtension(
 				if (registerFailed) {
 					lines.push(`驱动注册/注销失败，下一轮对话会重试：${error ?? "未知错误"}`);
 				}
-				lines.push("切换：/wa-cua [guide|auto|off]");
+				lines.push("切换：/wa-cua [guide|auto|off|install]");
 				ctx.ui.notify(lines.join("\n"), "info");
 				return;
 			}

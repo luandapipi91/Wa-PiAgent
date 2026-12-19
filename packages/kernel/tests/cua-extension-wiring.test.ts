@@ -258,7 +258,7 @@ test("/wa-cua 命令：三档切换写文件+刷新状态条+通知；非法给�
 		const h = s.calls.command;
 		expect(
 			h.getArgumentCompletions("").map((i: any) => i.value ?? i.label).sort(),
-		).toEqual(["auto", "guide", "off"]);
+		).toEqual(["auto", "guide", "install", "off"]);
 		await h.handler("guide", ctx);
 		expect(readFileSync(join(s.root, "wa-cua.json"), "utf8")).toBe(
 			'{"level":"guide"}',
@@ -273,7 +273,7 @@ test("/wa-cua 命令：三档切换写文件+刷新状态条+通知；非法给�
 		expect(statuses.at(-1)?.[1]).toContain("自动化 · 自动");
 		expect(notices.at(-1)).toContain("「自动」");
 		await h.handler("bogus", ctx);
-		expect(notices.at(-1)).toContain("用法：/wa-cua [guide|auto|off]");
+		expect(notices.at(-1)).toContain("用法：/wa-cua [guide|auto|off|install]");
 	} finally {
 		s.cleanup();
 		rmSync(DRIVER, { force: true });
@@ -286,8 +286,8 @@ test("/wa-cua 无参（驱动缺失）：通知含当前等级、未安装与安
 		const { ctx, notices } = fakeCtx();
 		await s.calls.command.handler("", ctx);
 		expect(notices.at(-1)).toContain("当前等级「自动」");
-		expect(notices.at(-1)).toContain("未安装（irm https://cua.ai/driver/install.ps1 | iex）");
-		expect(notices.at(-1)).toContain("切换：/wa-cua [guide|auto|off]");
+		expect(notices.at(-1)).toContain("手动：irm https://cua.ai/driver/install.ps1 | iex");
+		expect(notices.at(-1)).toContain("切换：/wa-cua [guide|auto|off|install]");
 	} finally {
 		s.cleanup();
 	}
@@ -340,6 +340,7 @@ test("registerMcpServer 抛错：状态条红色「驱动注册失败」、不�
 	let shouldThrow = true;
 	const handlers = new Map<string, (event: any, ctx: any) => any>();
 	const registered: any[] = [];
+	let commandOpts: any = null;
 	const api = {
 		on: (e: string, fn: any) => {
 			handlers.set(e, fn);
@@ -404,6 +405,7 @@ test("wa_cua_guide 工具：捕获 get_window_state 的截图 → 指导档生�
 	writeLevel(root, "guide");
 	const handlers = new Map<string, (event: any, ctx: any) => any>();
 	let tool: any = null;
+	let commandOpts: any = null;
 	const api = {
 		on: (e: string, fn: any) => {
 			handlers.set(e, fn);
@@ -497,12 +499,15 @@ function setupInstall(opts: {
 		// 安装前找不到、安装后（spawn 之后）才找到：以是否已 spawn 为分界
 		return commands.length > 0 ? driverAfter : null;
 	};
+	let commandOpts: any = null;
 	const api = {
 		on: (e: string, fn: any) => {
 			handlers.set(e, fn);
 			return () => {};
 		},
-		registerCommand: () => {},
+		registerCommand: (_n: string, o: any) => {
+			commandOpts = o;
+		},
 		registerTool: () => {},
 		registerMcpServer: (_n: string, config: any) => {
 			registered.push(config);
@@ -534,7 +539,7 @@ function setupInstall(opts: {
 			await new Promise((r) => setTimeout(r, 5));
 		}
 	};
-	return { root, env, commands, registered, fire, waitFor, handlers, locateCalls: () => locateCalls };
+	return { root, env, commands, registered, fire, waitFor, handlers, locateCalls: () => locateCalls, commandOpts: () => commandOpts };
 }
 
 test("session_start：缺驱动 + win32 → 后台自动安装；桩脚本退出 0 且之后找到驱动 → done、failures 归零", async () => {
@@ -609,4 +614,53 @@ test("darwin：安装成功后再拉起 cua-driver permissions grant；权限未
 	s.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, ctx);
 	expect(statuses.at(-1)?.[1]).toContain("驱动需授权");
 	expect(s.registered).toHaveLength(0);
+});
+
+// ── 状态条安装态 + /wa-cua install（任务 4） ─────────────
+
+const isoNow = () => new Date().toISOString();
+
+test("状态条：installing → 「驱动安装中…」；failed → 「驱动安装失败」；done 但无驱动 → 「驱动未安装」", () => {
+	const s = setupInstall({ driverAfter: null });
+	writeInstallProgress(s.root, { state: "installing", startedAt: isoNow(), updatedAt: isoNow(), failures: 0 });
+	let { ctx, statuses } = fakeCtx();
+	s.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, ctx);
+	expect(statuses.at(-1)?.[1]).toContain("驱动安装中…");
+	writeInstallProgress(s.root, { state: "failed", startedAt: isoNow(), updatedAt: isoNow(), failures: 1, message: "x" });
+	({ ctx, statuses } = fakeCtx());
+	s.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, ctx);
+	expect(statuses.at(-1)?.[1]).toContain("驱动安装失败");
+	writeInstallProgress(s.root, { state: "done", startedAt: isoNow(), updatedAt: isoNow(), failures: 0, version: "0.73.7" });
+	({ ctx, statuses } = fakeCtx());
+	s.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, ctx);
+	expect(statuses.at(-1)?.[1]).toContain("驱动未安装");
+});
+
+test("/wa-cua install：进行中提示；否则触发安装并提示「已开始安装」；补全含 install；无参输出按进度说明", async () => {
+	const s = setupInstall({});
+	const { ctx, notices } = fakeCtx();
+	const commandOpts = s.commandOpts();
+	expect(commandOpts.getArgumentCompletions("").map((i: any) => i.value).sort()).toEqual(["auto", "guide", "install", "off"]);
+	// 进行中
+	writeInstallProgress(s.root, { state: "installing", startedAt: isoNow(), updatedAt: isoNow(), failures: 0 });
+	await commandOpts.handler("install", ctx);
+	expect(notices.at(-1)).toContain("正在安装");
+	// 无参：含进度
+	await commandOpts.handler("", ctx);
+	expect(notices.at(-1)).toContain("安装中");
+	// failed：无参含失败说明与重试命令；install 绕过 too-many-failures
+	writeInstallProgress(s.root, { state: "failed", startedAt: isoNow(), updatedAt: isoNow(), failures: 3, message: "boom" });
+	await commandOpts.handler("", ctx);
+	expect(notices.at(-1)).toContain("安装失败");
+	expect(notices.at(-1)).toContain("/wa-cua install");
+	await commandOpts.handler("install", ctx);
+	expect(notices.at(-1)).toContain("已开始安装");
+	await s.waitFor(() => readInstallProgress(s.root)?.state === "done");
+	// done 但无驱动：无参提示
+	const s2 = setupInstall({ driverAfter: null });
+	writeInstallProgress(s2.root, { state: "done", startedAt: isoNow(), updatedAt: isoNow(), failures: 0, version: "0.73.7" });
+	const c2 = s2.commandOpts();
+	const { ctx: ctx2, notices: n2 } = fakeCtx();
+	await c2.handler("", ctx2);
+	expect(n2.at(-1)).toContain("安装完成但未找到");
 });
