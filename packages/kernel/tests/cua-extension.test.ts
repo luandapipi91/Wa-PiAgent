@@ -227,7 +227,8 @@ test("指导档：白名单含会话与只读/打开工具，不再提供 bring_
 	expect(p).toContain("最小化");
 	expect(p).toContain("不抢焦点");
 	// 图上只放短标签（≤12 字），完整说明留给编号清单——原版标注图能保持清爽的关键
-	expect(p).toContain("不超过 12 个字");
+	expect(p).toContain("短标题：说明");
+	expect(p).toContain("右侧说明面板");
 	// 不要再向用户解释"没有点击权限"
 	expect(p).toContain("不要解释");
 });
@@ -243,82 +244,62 @@ function pngHeader(width: number, height: number): string {
 	return hdr.toString("base64");
 }
 
-/** 圆（点）到矩形的最短距离（测试用） */
-function distToRect(px: number, py: number, r: { x: number; y: number; width: number; height: number }): number {
-	const nx = Math.min(Math.max(px, r.x), r.x + r.width);
-	const ny = Math.min(Math.max(py, r.y), r.y + r.height);
-	return Math.hypot(px - nx, py - ny);
-}
-
-function boxesOverlap(
-	a: { x: number; y: number; width: number; height: number },
-	b: { x: number; y: number; width: number; height: number },
-): boolean {
-	return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-}
-
-// 用户真机 11 步（2026-12-19 06:25 腾讯文档截图，1568×845）：密集工具栏 + 超长说明
-const REAL_STEPS = [
-	{ n: 1, x: 26, y: 19, note: "点左上角绿色图标回到「腾讯文档·首页」：新建文档、搜索和找回历史文件都在这里。" },
-	{ n: 2, x: 440, y: 19, note: "点「+」新开一个标签页；顶部每个标签是一份打开的文档，可随时切换。" },
-	{ n: 3, x: 26, y: 79, note: "「开始」：最常用的区域——字体字号、加粗、颜色、对齐、条件格式、筛选、冻结都在这。" },
-	{ n: 4, x: 53, y: 79, note: "「插入」：插入图片、图表、透视表，以及 PDF 转换、图片转表格、打印。" },
-	{ n: 5, x: 86, y: 79, note: "「数据」：对表格做排序、筛选、数据校验等分析处理。" },
-	{ n: 6, x: 120, y: 79, note: "「公式」：插入函数，做求和、平均、条件统计等计算。" },
-	{ n: 7, x: 153, y: 79, note: "「协作」：多人编辑时的评论、协作记录等入口。" },
-	{ n: 8, x: 1538, y: 54, note: "点「分享」：邀请同事并设置权限（仅查看 / 可编辑）。" },
-	{ n: 9, x: 1464, y: 54, note: "点「AI」：唤起智能助手，可帮你写公式、总结和生成内容。" },
-	{ n: 10, x: 258, y: 53, note: "这里显示自动保存状态；腾讯文档实时保存，无需手动 Ctrl+S。" },
-	{ n: 11, x: 21, y: 833, note: "点底部「+」新建工作表；右键工作表标签可重命名、复制或删除。" },
+// 用户当前图 1 的真实 9 步（2026-12-19 08:26 腾讯文档首页，1568×845）
+const FIG1_STEPS = [
+	{ n: 1, x: 91, y: 97, note: "点「新建」，选在线文档 / 表格 / 幻灯片 / 收集表等类型" },
+	{ n: 2, x: 91, y: 137, note: "点「上传」，把本地 Word / Excel / PPT 导入成在线文档" },
+	{ n: 3, x: 420, y: 56, note: "搜索框：按名称找文档，也能搜模板、文库和工具" },
+	{ n: 4, x: 730, y: 128, note: "点「模板」：用现成模板快速开一份文档（旁边是文库）" },
+	{ n: 5, x: 320, y: 268, note: "「最近文档」列表：点文档名即可打开继续编辑或协作" },
+	{ n: 6, x: 91, y: 241, note: "左侧「云盘」：按文件夹分类管理自己的文档" },
+	{ n: 7, x: 91, y: 272, note: "「本地文件」：浏览电脑里的本地文档，可直接打开或上传" },
+	{ n: 8, x: 91, y: 303, note: "「回收站」：误删的文档到这里找回" },
+	{ n: 9, x: 1541, y: 56, note: "点右上角「AI」：打开 AI 助手，帮你写文档、做表、总结" },
 ];
 
-// 同一批点位 + 新提示词要求的简短标签（≤12 字）
-const SHORT_STEPS = [
-	{ n: 1, x: 26, y: 19, note: "回到首页" },
-	{ n: 2, x: 440, y: 19, note: "新开标签页" },
-	{ n: 3, x: 26, y: 79, note: "开始" },
-	{ n: 4, x: 53, y: 79, note: "插入" },
-	{ n: 5, x: 86, y: 79, note: "数据" },
-	{ n: 6, x: 120, y: 79, note: "公式" },
-	{ n: 7, x: 153, y: 79, note: "协作" },
-	{ n: 8, x: 1538, y: 54, note: "分享" },
-	{ n: 9, x: 1464, y: 54, note: "AI 助手" },
-	{ n: 10, x: 258, y: 53, note: "自动保存状态" },
-	{ n: 11, x: 21, y: 833, note: "新建工作表" },
-];
-
-test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 恢复原版样式（红圈 r24 / 徽章 r16 / 琥珀虚线箭头 / 白字黑描边）、note 做 XML 转义", async () => {
-	const { pngSize, renderGuideSvg, writeGuideFile } = await import("../src/cua.extension");
+test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 输出「截图 + 右侧说明面板」——红圈/编号徽章在截图上、面板红字标题+黑字说明、note 拆标题说明并做 XML 转义", async () => {
+	const { pngSize, renderGuideSvg, layoutGuide, writeGuideFile } = await import("../src/cua.extension");
 	const b64 = pngHeader(640, 360);
 	expect(pngSize(b64)).toEqual({ width: 640, height: 360 });
 	expect(pngSize("AAAA")).toBeNull();
 
-	const svg = renderGuideSvg({
-		imageBase64: b64,
-		mimeType: "image/png",
-		steps: [
-			{ n: 1, x: 100, y: 200, note: "点「6」" },
-			{ n: 2, x: 200, y: 200, note: "点 × & <清零>" },
-		],
-	});
-	// 画布就是原截图大小（不再往下面拼说明区）
-	expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">');
+	const steps = [
+		{ n: 1, x: 100, y: 200, note: "点「6」：按一下" },
+		{ n: 2, x: 200, y: 200, note: "点 × & <清零>" },
+	];
+	const layout = layoutGuide({ width: 640, height: 360, steps });
+	expect(layout.totalWidth).toBe(640 + layout.panel.width);
+	expect(layout.totalHeight).toBe(360);
+
+	const svg = renderGuideSvg({ imageBase64: b64, mimeType: "image/png", steps });
+	expect(svg).toContain(
+		`<svg xmlns="http://www.w3.org/2000/svg" width="${layout.totalWidth}" height="${layout.totalHeight}" viewBox="0 0 ${layout.totalWidth} ${layout.totalHeight}">`,
+	);
 	expect(svg).toContain("data:image/png;base64,");
-	// 恢复原版红圈：r=24、白半透明填充、红描边 5
-	expect(svg.match(/class="wa-anchor" cx="100" cy="200" r="24" fill="rgba\(255,255,255,0\.25\)" stroke="#ef4444" stroke-width="5"\/>/)).toHaveLength(1);
+	// 右侧白底说明面板 + 分隔线
+	expect(svg).toContain(`<rect class="wa-panel-bg" x="640" y="0" width="${layout.panel.width}" height="${layout.totalHeight}" fill="#ffffff"/>`);
+	expect(svg).toContain('class="wa-panel-divider" x1="640"');
+	// 截图上的红圈与编号徽章（原版样式）
+	expect(svg.match(/class="wa-anchor" cx="100" cy="200" r="24"/)).toHaveLength(1);
 	expect(svg.match(/class="wa-anchor" cx="200" cy="200" r="24"/)).toHaveLength(1);
-	// 恢复原版编号徽章：存留原版右上位置 (x+24,y-24)、r=16、白描边 2
 	expect(svg).toContain('<g class="wa-badge"><circle cx="124" cy="176" r="16" fill="#ef4444" stroke="#ffffff" stroke-width="2"/>');
 	expect(svg).toContain(">1</text>");
 	expect(svg).toContain(">2</text>");
-	// 恢复原版相邻步骤琥珀色虚线箭头
-	expect(svg).toContain('<marker id="waCuaArrow"');
-	expect(svg).toContain('class="wa-arrow" x1="100" y1="200" x2="200" y2="200" stroke="#f59e0b" stroke-width="4" stroke-dasharray="12 8" opacity="0.85" marker-end="url(#waCuaArrow)"');
-	// 说明文字仍在图面上：原版白字黑描边（不是底部说明区）
-	expect(svg).not.toContain("wa-legend");
-	expect(svg).toMatch(/<text class="wa-note" data-step="1" x="100" y="252" text-anchor="middle" font-family="system-ui, sans-serif" font-size="20" font-weight="600" fill="#ffffff" stroke="#000000" stroke-width="4" paint-order="stroke" stroke-linejoin="round">点「6」<\/text>/);
-	expect(svg).toContain("点 × &amp; &lt;清零&gt;");
+	// 说明文字只在右侧面板里：红字粗体标题 + 黑字说明
+	expect(svg).toContain('class="wa-panel-title"');
+	expect(svg).toContain(`font-size="${21}" font-weight="700" fill="#ef4444"`);
+	expect(svg).toContain('class="wa-panel-desc"');
+	expect(svg).toContain('font-size="18" font-weight="400" fill="#1f2937"');
+	expect(svg).toContain(">点「6」</text>");
+	expect(svg).toContain(">按一下</text>");
+	// 无标点的整句当标题；XML 转义
+	expect(svg).toContain(">点 × &amp; &lt;清零&gt;</text>");
 	expect(svg).not.toContain("× & <");
+	// 截图上不再有任何说明文字（除了编号数字之外没有 wa-panel 之外的长文本）——由 panel-item 分组承载
+	expect(svg.match(/<g class="wa-panel-item" data-step="/g)).toHaveLength(2);
+	// 不再画旧版的相邻步骤连线/扁图标注
+	expect(svg).not.toContain("wa-legend");
+	expect(svg).not.toContain("marker-end");
 
 	const root = mkdtempSync(join(tmpdir(), "wa-cua-guide-"));
 	try {
@@ -330,107 +311,122 @@ test("指导标注图：pngSize 解析 IHDR；renderGuideSvg 恢复原版样式�
 	}
 });
 
-test("指导标注图布局：原版默认位置——短标签单行 20px 居中贴在锚点圈正下方（基线 = y+52），徽章在原版右上 (x+24,y-24)", async () => {
-	const { layoutGuide } = await import("../src/cua.extension");
-	const l = layoutGuide({ width: 800, height: 600, steps: [{ n: 1, x: 400, y: 300, note: "点这里" }] });
-	expect(l.anchors).toEqual([{ n: 1, x: 400, y: 300 }]);
-	expect(l.badges).toEqual([{ n: 1, x: 424, y: 276 }]);
-	const n = l.notes[0]!;
-	expect(n.fontSize).toBe(20);
-	expect(n.lines).toEqual(["点这里"]);
-	expect(n.centerX).toBe(400);
-	expect(n.box.y).toBe(300 + 24 + 8); // 332
-	expect(n.firstBaselineY).toBe(300 + 52); // 与改版前原版 y+52 一致
-	expect(n.leader).toBeNull();
-	expect(n.box.x).toBeGreaterThanOrEqual(6);
-	expect(n.box.x + n.box.width).toBeLessThanOrEqual(800 - 6);
-});
-
-test("指导标注图布局：用户真机 11 步密集工具栏（超长说明）——说明块仍在图上但互不重叠、不压圈/徽章、不越界；徽章彼此不重叠", async () => {
-	const { layoutGuide, estimateTextWidth, GUIDE_NOTE_FONT_SIZES } = await import("../src/cua.extension");
-	const W = 1568, H = 845;
-	const layout = layoutGuide({ width: W, height: H, steps: REAL_STEPS });
-	// 锚点保持原始截图像素坐标
-	expect(layout.anchors.map((a) => [a.n, a.x, a.y])).toEqual(REAL_STEPS.map((s) => [s.n, s.x, s.y]));
-	expect(layout.notes.map((n) => n.n)).toEqual(REAL_STEPS.map((s) => s.n));
-
-	for (const n of layout.notes) {
-		expect(GUIDE_NOTE_FONT_SIZES).toContain(n.fontSize);
-		expect(n.lines.length).toBeGreaterThanOrEqual(1);
-		expect(n.box.height).toBe(n.lines.length * n.lineHeight);
-		// 说明块完整落在画面内（留 6px 边距）
-		expect(n.box.x).toBeGreaterThanOrEqual(6);
-		expect(n.box.y).toBeGreaterThanOrEqual(6);
-		expect(n.box.x + n.box.width).toBeLessThanOrEqual(W - 6);
-		expect(n.box.y + n.box.height).toBeLessThanOrEqual(H - 6);
-		for (const line of n.lines) {
-			expect(estimateTextWidth(line, n.fontSize)).toBeLessThanOrEqual(n.box.width);
-		}
-		// 不压任何锚点圈 / 编号徽章
-		for (const a of layout.anchors) {
-			expect(distToRect(a.x, a.y, n.box)).toBeGreaterThanOrEqual(24);
-		}
-		for (const b of layout.badges) {
-			expect(distToRect(b.x, b.y, n.box)).toBeGreaterThanOrEqual(16);
-		}
-	}
-	// 说明块两两不重叠（用户的原始诉求）
-	for (let i = 0; i < layout.notes.length; i++) {
-		for (let j = i + 1; j < layout.notes.length; j++) {
-			expect(boxesOverlap(layout.notes[i]!.box, layout.notes[j]!.box)).toBe(false);
-		}
-	}
-	// 徽章：落在画面内、彼此不重叠
-	for (const b of layout.badges) {
-		expect(b.x).toBeGreaterThanOrEqual(16);
-		expect(b.x).toBeLessThanOrEqual(W - 16);
-		expect(b.y).toBeGreaterThanOrEqual(16);
-		expect(b.y).toBeLessThanOrEqual(H - 16);
-	}
-	for (let i = 0; i < layout.badges.length; i++) {
-		for (let j = i + 1; j < layout.badges.length; j++) {
-			const a = layout.badges[i]!, b = layout.badges[j]!;
-			expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(2 * 16 + 2);
-		}
-	}
-});
-
-test("指导标注图布局：短标签（≤12 字）保持原版贴着自己锚点的样子（20px 单行为主、多数无需引线）；长说明自动换行/缩字号；贴边与越界坐标不越界", async () => {
+test("指导标注图布局（参考图样式）：用户图 1 的 9 步 → 右侧白底面板占 ~32% 宽、按编号逐条排红标题+黑说明、纵向不重叠、与截图等高", async () => {
 	const {
+		layoutGuide,
+		estimateTextWidth,
+		GUIDE_PANEL_PADDING_TOP,
+		GUIDE_PANEL_PADDING_BOTTOM,
+	} = await import("../src/cua.extension");
+	const W = 1568, H = 845;
+	const l = layoutGuide({ width: W, height: H, steps: FIG1_STEPS });
+	expect(l.width).toBe(W);
+	expect(l.height).toBe(H);
+	expect(l.panel.x).toBe(W);
+	expect(l.panel.width).toBe(502); // round(1568*0.32)
+	expect(l.totalWidth).toBe(W + 502);
+	expect(l.totalHeight).toBe(H); // 9 条单行说明装得下，和截图等高
+	expect(l.panel.height).toBe(l.totalHeight);
+	expect(l.anchors.map((a) => [a.n, a.x, a.y])).toEqual(FIG1_STEPS.map((s) => [s.n, s.x, s.y]));
+
+	// 每条：编号一一对应、标题/说明拆对
+	expect(l.panel.items.map((i) => i.n)).toEqual(FIG1_STEPS.map((s) => s.n));
+	const first = l.panel.items[0]!;
+	expect(first.top).toBe(GUIDE_PANEL_PADDING_TOP);
+	expect(first.titleLines).toEqual(["点「新建」"]);
+	expect(first.descLines).toEqual(["选在线文档 / 表格 / 幻灯片 / 收集表等类型"]);
+	const titles = l.panel.items.map((i) => i.titleLines.join(""));
+	expect(titles).toEqual([
+		"点「新建」", "点「上传」", "搜索框", "点「模板」", "「最近文档」列表",
+		"左侧「云盘」", "「本地文件」", "「回收站」", "点右上角「AI」",
+	]);
+	// 每条：每行不超面板文字宽度；标题在上、说明在下；条目纵向排开互不重叠
+	for (let i = 0; i < l.panel.items.length; i++) {
+		const it = l.panel.items[i]!;
+		expect(it.titleLines.length).toBeGreaterThanOrEqual(1);
+		for (const line of it.titleLines) {
+			expect(estimateTextWidth(line, 21)).toBeLessThanOrEqual(l.panel.textMaxWidth);
+		}
+		for (const line of it.descLines) {
+			expect(estimateTextWidth(line, 18)).toBeLessThanOrEqual(l.panel.textMaxWidth);
+		}
+		const titleBottom = it.top + it.titleLines.length * 29;
+		if (it.descLines.length > 0) {
+			expect(it.descBaselineY!).toBeGreaterThan(titleBottom);
+			expect(it.badgeCenterY).toBeGreaterThanOrEqual(it.top);
+			expect(it.badgeCenterY).toBeLessThan(titleBottom);
+		}
+		const bottom = titleBottom + it.descLines.length * 27;
+		const next = l.panel.items[i + 1];
+		if (next) expect(next.top).toBeGreaterThanOrEqual(bottom);
+		else expect(bottom).toBeLessThanOrEqual(l.totalHeight - GUIDE_PANEL_PADDING_BOTTOM);
+	}
+});
+
+test("指导标注图布局：截图区只画红圈+编号徽章（不再有图上说明文字）——徽章默认原版右上角、互不重叠、不越界；无 note 时面板为空", async () => {
+	const { layoutGuide, GUIDE_BADGE_RADIUS, GUIDE_ANCHOR_RADIUS } = await import("../src/cua.extension");
+	const W = 1568, H = 845;
+	const l = layoutGuide({ width: W, height: H, steps: FIG1_STEPS });
+	expect(l.anchors[0]).toEqual({ n: 1, x: 91, y: 97 });
+	expect(l.badges).toHaveLength(9);
+	for (const b of l.badges) {
+		expect(b.x).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
+		expect(b.x).toBeLessThanOrEqual(W - GUIDE_BADGE_RADIUS);
+		expect(b.y).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
+		expect(b.y).toBeLessThanOrEqual(H - GUIDE_BADGE_RADIUS);
+	}
+	for (let i = 0; i < l.badges.length; i++) {
+		for (let j = i + 1; j < l.badges.length; j++) {
+			const a = l.badges[i]!, b = l.badges[j]!;
+			expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(2 * GUIDE_BADGE_RADIUS + 2);
+		}
+	}
+	// 默认原版右上位置能放下时保留原版位置：1 号锚点 (91,97) → 徽章 (115,73)
+	expect(l.badges.find((b) => b.n === 1)).toEqual({ n: 1, x: 115, y: 73 });
+	// 锚点圈半径/默认样式常量
+	expect(GUIDE_ANCHOR_RADIUS).toBe(24);
+	expect(GUIDE_BADGE_RADIUS).toBe(16);
+
+	// 没有 note：不产生面板条目，但整体仍是「截图 + 空白面板」
+	const bare = layoutGuide({ width: 640, height: 360, steps: [{ n: 1, x: 100, y: 200 }, { n: 2, x: 200, y: 200 }] });
+	expect(bare.panel.items).toEqual([]);
+	expect(bare.panel.width).toBe(300);
+	expect(bare.totalWidth).toBe(940);
+	expect(bare.totalHeight).toBe(360);
+});
+
+test("splitNoteParts 拆标题/说明；面板自动换行、条目多时整体加高；贴边/越界锚点与徽章不越界；wrapGuideText 行为不变", async () => {
+	const {
+		splitNoteParts,
 		layoutGuide,
 		wrapGuideText,
 		estimateTextWidth,
-		GUIDE_NOTE_FONT_SIZES,
+		GUIDE_PANEL_TITLE_FONT_SIZE,
+		GUIDE_PANEL_DESC_FONT_SIZE,
+		GUIDE_PANEL_PADDING_BOTTOM,
 	} = await import("../src/cua.extension");
-	const W = 1568, H = 845;
-	const sl = layoutGuide({ width: W, height: H, steps: SHORT_STEPS });
-	expect(sl.notes).toHaveLength(11);
-	for (const n of sl.notes) {
-		expect(GUIDE_NOTE_FONT_SIZES).toContain(n.fontSize);
-		expect(n.box.x).toBeGreaterThanOrEqual(6);
-		expect(n.box.y).toBeGreaterThanOrEqual(6);
-		expect(n.box.x + n.box.width).toBeLessThanOrEqual(W - 6);
-		expect(n.box.y + n.box.height).toBeLessThanOrEqual(H - 6);
-		for (const a of sl.anchors) expect(distToRect(a.x, a.y, n.box)).toBeGreaterThanOrEqual(24);
-		for (const b of sl.badges) expect(distToRect(b.x, b.y, n.box)).toBeGreaterThanOrEqual(16);
-	}
-	for (let i = 0; i < sl.notes.length; i++) {
-		for (let j = i + 1; j < sl.notes.length; j++) {
-			expect(boxesOverlap(sl.notes[i]!.box, sl.notes[j]!.box)).toBe(false);
-		}
-	}
-	// 短标签绝大多数保持 20px 单行原版观感，且紧贴锚点（无需引线）
-	expect(sl.notes.filter((n) => n.fontSize === 20 && n.lines.length === 1).length).toBeGreaterThanOrEqual(10);
-	expect(sl.notes.filter((n) => n.leader === null).length).toBeGreaterThanOrEqual(8);
-	// 「开始」仍在 3 号锚点（26,79）的正下方（圈下留 8px）
-	const begin = sl.notes.find((n) => n.n === 3)!;
-	expect(begin.box.y).toBe(79 + 24 + 8);
+	// 标题/说明拆分：冒号、分号、逗号、破折号
+	expect(splitNoteParts("点「新建」，选在线文档 / 表格 / 幻灯片 / 收集表等类型")).toEqual({
+		title: "点「新建」",
+		desc: "选在线文档 / 表格 / 幻灯片 / 收集表等类型",
+	});
+	expect(splitNoteParts("搜索框：按名称找文档。")).toEqual({ title: "搜索框", desc: "按名称找文档。" });
+	expect(splitNoteParts("点「+」新开一个标签页；顶部每个标签可切换")).toEqual({
+		title: "点「+」新开一个标签页",
+		desc: "顶部每个标签可切换",
+	});
+	expect(splitNoteParts("「开始」——最常用的区域")).toEqual({ title: "「开始」", desc: "最常用的区域" });
+	// 无标点 → 整句当标题
+	expect(splitNoteParts("点 × & <清零>")).toEqual({ title: "点 × & <清零>", desc: "" });
+	// 标题过长（>28 字）→ 不拆，整句当标题
+	const longNoPunct = "这是一个没有任何标点而且长度明显超过二十八个字符所以整句话都只能当作标题来换行显示的说明文字";
+	expect(splitNoteParts(longNoPunct)).toEqual({ title: longNoPunct, desc: "" });
 
-	// 贴边 / 越界锚点：坐标夹到画面内，说明块与徽章都不越界
+	// 贴边/越界锚点：夹进画面，徽章与面板条目都在画布内
 	const E = 800, F = 600;
 	const edges = [
 		{ n: 1, x: 1, y: 1, note: "左上角" },
-		{ n: 2, x: E - 1, y: 1, note: "右上角" },
+		{ n: 2, x: E - 1, y: 1, note: "右上角：说明" },
 		{ n: 3, x: E - 1, y: F - 1, note: "右下角" },
 		{ n: 4, x: 1, y: F - 1, note: "左下角" },
 		{ n: 5, x: -20, y: 300, note: "越界坐标" },
@@ -438,39 +434,41 @@ test("指导标注图布局：短标签（≤12 字）保持原版贴着自己�
 	const el = layoutGuide({ width: E, height: F, steps: edges });
 	expect(el.anchors[0]).toMatchObject({ x: 1, y: 1 });
 	expect(el.anchors[4]).toMatchObject({ x: 0, y: 300 });
-	for (const n of el.notes) {
-		expect(n.box.x).toBeGreaterThanOrEqual(0);
-		expect(n.box.y).toBeGreaterThanOrEqual(0);
-		expect(n.box.x + n.box.width).toBeLessThanOrEqual(E);
-		expect(n.box.y + n.box.height).toBeLessThanOrEqual(F);
-	}
 	for (const b of el.badges) {
 		expect(b.x).toBeGreaterThanOrEqual(0);
 		expect(b.x).toBeLessThanOrEqual(E);
 		expect(b.y).toBeGreaterThanOrEqual(0);
 		expect(b.y).toBeLessThanOrEqual(F);
 	}
-
-	// 长说明：自动换行，每行不超框宽；显式换行保留；不重叠
-	const long = "这是一段非常长的说明文字，用来验证标注图会自动换行并且每一行都不会超过可用宽度，Or maybe a really long English explanation as well. ".repeat(2);
-	const l2 = layoutGuide({
-		width: E,
-		height: F,
-		steps: [
-			{ n: 1, x: 400, y: 100, note: long },
-			{ n: 2, x: 400, y: 200, note: "第一行\n第二行" },
-		],
-	});
-	expect(l2.notes[0]!.lines.length).toBeGreaterThan(1);
-	expect(l2.notes[1]!.lines).toEqual(["第一行", "第二行"]);
-	for (const n of l2.notes) {
-		for (const line of n.lines) expect(estimateTextWidth(line, n.fontSize)).toBeLessThanOrEqual(n.box.width);
-		expect(n.box.x).toBeGreaterThanOrEqual(0);
-		expect(n.box.x + n.box.width).toBeLessThanOrEqual(E);
-		expect(n.box.y).toBeGreaterThanOrEqual(0);
-		expect(n.box.y + n.box.height).toBeLessThanOrEqual(F);
+	for (let i = 0; i < el.panel.items.length; i++) {
+		const it = el.panel.items[i]!;
+		const bottom = it.top + it.titleLines.length * 29 + it.descLines.length * 27;
+		const next = el.panel.items[i + 1];
+		if (next) expect(next.top).toBeGreaterThanOrEqual(bottom);
+		else expect(bottom).toBeLessThanOrEqual(el.totalHeight - GUIDE_PANEL_PADDING_BOTTOM);
 	}
-	expect(boxesOverlap(l2.notes[0]!.box, l2.notes[1]!.box)).toBe(false);
+
+	// 长说明：自动换行、每行不超面板文字宽度；条目多时整体加高（totalHeight > 截图高度）
+	const longDesc = "很长的说明文字".repeat(40);
+	const manySteps = [
+		{ n: 1, x: 400, y: 100, note: "长说明： " + longDesc },
+		{ n: 2, x: 400, y: 200, note: "另一条：短说明" },
+	];
+	const l2 = layoutGuide({ width: E, height: F, steps: manySteps });
+	const it0 = l2.panel.items[0]!;
+	expect(it0.titleLines).toEqual(["长说明"]);
+	expect(it0.descLines.length).toBeGreaterThan(1);
+	for (const line of it0.descLines) {
+		expect(estimateTextWidth(line, GUIDE_PANEL_DESC_FONT_SIZE)).toBeLessThanOrEqual(l2.panel.textMaxWidth);
+	}
+	for (const line of it0.titleLines) {
+		expect(estimateTextWidth(line, GUIDE_PANEL_TITLE_FONT_SIZE)).toBeLessThanOrEqual(l2.panel.textMaxWidth);
+	}
+	expect(l2.totalHeight).toBeGreaterThan(F);
+	expect(l2.panel.height).toBe(l2.totalHeight);
+	const it1 = l2.panel.items[1]!;
+	expect(it1.top).toBeGreaterThanOrEqual(it0.top + it0.titleLines.length * 29 + it0.descLines.length * 27);
+	expect(it1.top + 29 + 27).toBeLessThanOrEqual(l2.totalHeight - GUIDE_PANEL_PADDING_BOTTOM);
 
 	// wrapGuideText：中文逐字可断；超长英文词硬切；换行不丢字
 	expect(wrapGuideText("一二三四五六", 40, 20)).toEqual(["一二", "三四", "五六"]);
@@ -479,10 +477,6 @@ test("指导标注图布局：短标签（≤12 字）保持原版贴着自己�
 	expect(wrapped.join("")).toBe("supercalifragilisticexpialidocious");
 	for (const line of wrapped) expect(estimateTextWidth(line, 20)).toBeLessThanOrEqual(80);
 	expect(wrapGuideText("alpha beta gamma", 70, 20).every((l) => !l.startsWith(" ") && !l.endsWith(" "))).toBe(true);
-
-	// 没有 note 的步骤不产生说明块
-	const bare = layoutGuide({ width: 640, height: 360, steps: [{ n: 1, x: 100, y: 200 }, { n: 2, x: 200, y: 200 }] });
-	expect(bare.notes).toEqual([]);
 });
 
 test("createWindowControl：非 Windows 平台不动窗口（restore 返回未恢复、minimize 不抛错）", async () => {
