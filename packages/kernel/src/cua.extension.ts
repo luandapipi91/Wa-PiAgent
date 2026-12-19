@@ -75,7 +75,8 @@ export const GUIDE_TOOLS: readonly string[] = [
 export type StatusView =
 	| { kind: "level"; level: Level }
 	| { kind: "driverMissing" }
-	| { kind: "conflict" };
+	| { kind: "conflict" }
+	| { kind: "registerFailed" };
 
 /** 等级的中文标签（通知与状态条共用） */
 export const LEVEL_LABEL: Readonly<Record<Level, string>> = {
@@ -175,6 +176,8 @@ export function formatStatus(view: StatusView): string {
 			return `🖥 ${colorize("自动化 · 驱动未安装", STATUS_COLORS.alert)}`;
 		case "conflict":
 			return `🖥 ${colorize("自动化 · 驱动被其他扩展占用", STATUS_COLORS.alert)}`;
+		case "registerFailed":
+			return `🖥 ${colorize("自动化 · 驱动注册失败", STATUS_COLORS.alert)}`;
 	}
 }
 
@@ -265,6 +268,9 @@ interface ApplyOutcome {
 	level: Level;
 	driver: string | null;
 	conflict: boolean;
+	/** 注册/注销抛错：本轮驱动不可用，提示词未注入，下一轮会重试 */
+	registerFailed: boolean;
+	error?: string;
 }
 
 /** cua-driver 是否已被别处注册：别的扩展（pi API 可见）或 <rootDir>/mcp.json（pi API 看不到，自己读）。 */
@@ -297,15 +303,18 @@ function applyLevel(
 	const level = readLevel(rootDir);
 	let driver: string | null = null;
 	let conflict = false;
+	let registerFailed = false;
+	let error: string | undefined;
 	let view: StatusView = { kind: "level", level };
 	try {
+		// off 档也定位一次驱动（只是几次 stat），供 /wa-cua 无参输出如实报告；不注册
+		driver = locateDriver(env, platform);
 		if (level === "off") {
 			if (registeredLevel.value !== null) {
 				pi.unregisterMcpServer(MCP_SERVER_NAME);
 				registeredLevel.value = null;
 			}
 		} else {
-			driver = locateDriver(env, platform);
 			conflict = driverTakenByOthers(pi, rootDir);
 			if (!driver) view = { kind: "driverMissing" };
 			else if (conflict) view = { kind: "conflict" };
@@ -320,11 +329,17 @@ function applyLevel(
 			}
 		}
 	} catch (err) {
+		error = err instanceof Error ? err.message : String(err);
 		console.error("[wa-cua] 注册/注销 cua-driver 失败:", err);
+		// 不能让用户看到绿灯却没注册上（规格反目标）：红色 + 不注入提示词，下一轮重试
+		registerFailed = true;
+		view = { kind: "registerFailed" };
 	}
 	if (sections) {
 		const prompt =
-			level !== "off" && driver && !conflict ? promptFor(level) : undefined;
+			level !== "off" && driver && !conflict && !registerFailed
+				? promptFor(level)
+				: undefined;
 		if (prompt) sections[PROMPT_SECTION] = prompt;
 		else delete sections[PROMPT_SECTION];
 	}
@@ -333,7 +348,7 @@ function applyLevel(
 	} catch {
 		/* 忽略：无 UI 通道的上下文 */
 	}
-	return { level, driver, conflict };
+	return { level, driver, conflict, registerFailed, error };
 }
 
 /**
@@ -395,7 +410,8 @@ export default function cuaExtension(
 					ctx.ui.notify(USAGE, "warning");
 					return;
 				}
-				const { level: current, driver, conflict } = applyLevel(deps, ctx);
+				const { level: current, driver, conflict, registerFailed, error } =
+					applyLevel(deps, ctx);
 				const lines = [
 					`自动化控制：当前等级「${LEVEL_LABEL[current]}」`,
 					`驱动：${driver ?? `未安装（${installCommand(deps.platform)}）`}`,
@@ -404,6 +420,9 @@ export default function cuaExtension(
 					lines.push(
 						"驱动已被其他扩展注册（cua-driver），请卸载 ta-computer-use 或移除 mcp.json 里的同名条目",
 					);
+				}
+				if (registerFailed) {
+					lines.push(`驱动注册/注销失败，下一轮对话会重试：${error ?? "未知错误"}`);
 				}
 				lines.push("切换：/wa-cua [guide|auto|off]");
 				ctx.ui.notify(lines.join("\n"), "info");

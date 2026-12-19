@@ -299,3 +299,64 @@ test("session_shutdown 清空状态条", () => {
 		s.cleanup();
 	}
 });
+
+test("off 档 + 驱动已装：无参通知显示驱动路径，不误报未安装", async () => {
+	const s = setup({ level: "off", driver: DRIVER });
+	try {
+		const { ctx, notices } = fakeCtx();
+		await s.calls.command.handler("", ctx);
+		expect(notices.at(-1)).toContain("当前等级「关闭」");
+		expect(notices.at(-1)).toContain(DRIVER);
+		expect(notices.at(-1)).not.toContain("未安装");
+		expect(s.calls.registered).toHaveLength(0);
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("registerMcpServer 抛错：状态条红色「驱动注册失败」、不注入提示词，下一轮重试成功", () => {
+	const root = mkdtempSync(join(tmpdir(), "wa-cua-wire-"));
+	writeFileSync(DRIVER, "");
+	writeLevel(root, "auto");
+	let shouldThrow = true;
+	const handlers = new Map<string, (event: any, ctx: any) => any>();
+	const registered: any[] = [];
+	const api = {
+		on: (e: string, fn: any) => {
+			handlers.set(e, fn);
+			return () => {};
+		},
+		registerCommand: () => {},
+		registerMcpServer: (_n: string, config: any) => {
+			if (shouldThrow) throw new Error("names another extension registered");
+			registered.push(config);
+		},
+		unregisterMcpServer: () => {},
+		getMcpServers: () => [],
+	} as never;
+	try {
+		cuaExtension(api, {
+			rootDir: root,
+			env: { HOME: root, USERPROFILE: root, PATH: "", LOCALAPPDATA: root, WA_CUA_DRIVER: DRIVER },
+			platform: "win32",
+		});
+		const { ctx, statuses } = fakeCtx();
+		const ev = { systemPromptOptions: { sections: {} as Record<string, string> } };
+		handlers.get("before_agent_start")!(ev, ctx);
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 驱动注册失败");
+		expect(statuses.at(-1)?.[1]).toContain("\x1b[38;2;239;68;68m");
+		expect(ev.systemPromptOptions.sections.wa_cua).toBeUndefined();
+		expect(registered).toHaveLength(0);
+		// 冲突消失后下一轮自愈：重新注册并注入
+		shouldThrow = false;
+		const ev2 = { systemPromptOptions: { sections: {} as Record<string, string> } };
+		handlers.get("before_agent_start")!(ev2, ctx);
+		expect(registered).toHaveLength(1);
+		expect(ev2.systemPromptOptions.sections.wa_cua).toContain("「自动」");
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 自动");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+		rmSync(DRIVER, { force: true });
+	}
+});
