@@ -3,6 +3,7 @@
 // 三档提示词、驱动查找（审查重点 4：WA_CUA_DRIVER 显式即裁决、路径含空格/中文原样返回）、根目录解析。
 import { test, expect } from "bun:test";
 import {
+	existsSync,
 	mkdtempSync,
 	readdirSync,
 	mkdirSync,
@@ -407,4 +408,255 @@ test("createWindowControl：非 Windows 平台不动窗口（restore 返回未�
 	const wc = createWindowControl("linux");
 	expect(await wc.restoreMinimized(12345, 678)).toEqual({ restored: false });
 	await wc.minimizeInactive(12345);
+});
+
+test("parseManifest：合法 → 对象；非 JSON/缺字段/版本非 x.y.z/资产名不含版本 → null（审查重点 1）", async () => {
+	const { parseManifest } = await import("../src/cua.extension");
+	const ok = {
+		version: "0.73.7",
+		tag: "cua-driver-v0.73.7",
+		assets: {
+			win32: "cua-driver-rs-0.73.7-windows-x86_64.zip",
+			darwin: "cua-driver-rs-0.73.7-darwin-universal.tar.gz",
+		},
+	};
+	expect(parseManifest(ok)).toEqual(ok);
+	expect(parseManifest(null)).toBeNull();
+	expect(parseManifest("latest")).toBeNull();
+	expect(parseManifest({ ...ok, version: "latest" })).toBeNull();
+	expect(parseManifest({ ...ok, version: "0.73" })).toBeNull();
+	expect(
+		parseManifest({ ...ok, assets: { win32: "x.zip", darwin: "y.tar.gz" } }),
+	).toBeNull();
+	expect(
+		parseManifest({ ...ok, assets: { win32: ok.assets.win32 } }),
+	).toBeNull();
+});
+
+test("buildInstallCommand：win32 带 -NoAutoStart/-NoTest/-NoConnect 与镜像变量；darwin 带 --no-connect --no-test 与版本变量", async () => {
+	const { buildInstallCommand, CUA_DRIVER_MIRROR_URL } = await import("../src/cua.extension");
+	const m = {
+		version: "0.73.7",
+		tag: "cua-driver-v0.73.7",
+		assets: {
+			win32: "cua-driver-rs-0.73.7-windows-x86_64.zip",
+			darwin: "cua-driver-rs-0.73.7-darwin-universal.tar.gz",
+		},
+	};
+	const w = buildInstallCommand("win32", join("C:", "tmp", "scripts"), m, CUA_DRIVER_MIRROR_URL);
+	expect(w.file).toBe("powershell");
+	expect(w.args).toEqual([
+		"-NoProfile",
+		"-ExecutionPolicy",
+		"Bypass",
+		"-File",
+		join("C:", "tmp", "scripts", "install.ps1"),
+		"-Release",
+		"0.73.7",
+		"-NoTest",
+		"-NoConnect",
+		"-NoAutoStart",
+	]);
+	expect(w.env).toEqual({ CUA_DRIVER_RS_DOWNLOAD_BASE_URL: "https://oss.wapiagent.top/cua-driver/" });
+	const d = buildInstallCommand("darwin", "/tmp/scripts", m, CUA_DRIVER_MIRROR_URL);
+	expect(d.file).toBe("bash");
+	expect(d.args).toEqual([join("/tmp/scripts", "install.sh"), "--no-connect", "--no-test"]);
+	expect(d.env).toEqual({
+		CUA_DRIVER_RS_DOWNLOAD_BASE_URL: "https://oss.wapiagent.top/cua-driver/",
+		CUA_DRIVER_RS_VERSION: "0.73.7",
+	});
+});
+
+test("shouldAutoInstall：平台/等级/显式驱动/进行中/失败次数五道门（审查重点 3）", async () => {
+	const { shouldAutoInstall } = await import("../src/cua.extension");
+	const now = 1_000_000_000;
+	expect(
+		shouldAutoInstall({ platform: "linux", level: "guide", explicitDriverEnv: undefined, progress: null, now }).ok,
+	).toBe(false);
+	expect(
+		shouldAutoInstall({ platform: "win32", level: "off", explicitDriverEnv: undefined, progress: null, now }).ok,
+	).toBe(false);
+	expect(
+		shouldAutoInstall({ platform: "win32", level: "guide", explicitDriverEnv: "C:/x/cua-driver.exe", progress: null, now }).ok,
+	).toBe(false);
+	expect(
+		shouldAutoInstall({ platform: "win32", level: "guide", explicitDriverEnv: undefined, progress: null, now }),
+	).toEqual({ ok: true });
+	const running = {
+		state: "installing" as const,
+		startedAt: new Date(now - 60_000).toISOString(),
+		updatedAt: new Date(now - 60_000).toISOString(),
+		failures: 0,
+	};
+	expect(
+		shouldAutoInstall({ platform: "win32", level: "guide", explicitDriverEnv: undefined, progress: running, now }).ok,
+	).toBe(false);
+	const stale = { ...running, updatedAt: new Date(now - 11 * 60_000).toISOString() };
+	expect(
+		shouldAutoInstall({ platform: "win32", level: "guide", explicitDriverEnv: undefined, progress: stale, now }).ok,
+	).toBe(true);
+	const failed3 = { state: "failed" as const, startedAt: "", updatedAt: "", failures: 3, message: "x" };
+	expect(
+		shouldAutoInstall({ platform: "win32", level: "guide", explicitDriverEnv: undefined, progress: failed3, now }).ok,
+	).toBe(false);
+});
+
+test("进度文件：原子读写；镜像地址非 https → installCuaDriverNow 直接 failed 且不发请求（审查重点 5）", async () => {
+	const { readInstallProgress, writeInstallProgress, installCuaDriverNow } = await import("../src/cua.extension");
+	const root = mkdtempSync(join(tmpdir(), "wa-cua-inst-"));
+	try {
+		expect(readInstallProgress(root)).toBeNull();
+		writeInstallProgress(root, { state: "installing", startedAt: "t", updatedAt: "t", failures: 0 });
+		expect(readInstallProgress(root)?.state).toBe("installing");
+		expect(readdirSync(root).filter((f) => f.includes(".tmp-"))).toEqual([]);
+		let fetches = 0;
+		const r = await installCuaDriverNow({
+			rootDir: root,
+			platform: "win32",
+			env: {},
+			mirrorUrl: "http://insecure.example/",
+			fetchFn: (async () => {
+				fetches++;
+				return new Response("{}");
+			}) as never,
+			spawnFn: () => {
+				throw new Error("不应启动");
+			},
+			now: () => 1,
+		});
+		expect(fetches).toBe(0);
+		expect(r.state).toBe("failed");
+		expect(r.message).toContain("https");
+		expect(readInstallProgress(root)?.state).toBe("failed");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("installCuaDriverNow 全流程：latest.json 非法 → failed；合法 → 释放脚本、按平台拼命令、退出 0 且找到驱动 → done", async () => {
+	const { installCuaDriverNow } = await import("../src/cua.extension");
+	const manifest = {
+		version: "0.73.7",
+		tag: "cua-driver-v0.73.7",
+		assets: {
+			win32: "cua-driver-rs-0.73.7-windows-x86_64.zip",
+			darwin: "cua-driver-rs-0.73.7-darwin-universal.tar.gz",
+		},
+	};
+	const mkDeps = (body: unknown, exit: number, driverAfter: string | null, root: string) => {
+		const cmds: Array<{ file: string; args: string[]; env: Record<string, string> }> = [];
+		const scriptsDir = join(root, "scripts");
+		mkdirSync(scriptsDir, { recursive: true });
+		for (const f of ["install.ps1", "_install-common.psm1", "install.sh", "_install-rust.sh", "_install-common.sh"])
+			writeFileSync(join(scriptsDir, f), "# stub\n", "utf8");
+		return {
+			cmds,
+			deps: {
+				rootDir: root,
+				platform: "win32" as const,
+				env: {},
+				mirrorUrl: "https://oss.wapiagent.top/cua-driver/",
+				fetchFn: (async () => new Response(JSON.stringify(body))) as never,
+				spawnFn: (cmd: any) => {
+					cmds.push(cmd);
+					return { exited: Promise.resolve(exit), kill: () => {} };
+				},
+				scriptsDir,
+				now: () => 1,
+				locateDriver: () => driverAfter,
+			},
+		};
+	};
+	const bad = mkDeps({ version: "latest" }, 0, null, mkdtempSync(join(tmpdir(), "wa-cua-inst-")));
+	const r1 = await installCuaDriverNow(bad.deps as never);
+	expect(r1.state).toBe("failed");
+	expect(bad.cmds).toHaveLength(0);
+	const good = mkDeps(manifest, 0, "C:/fake/cua-driver.exe", mkdtempSync(join(tmpdir(), "wa-cua-inst-")));
+	const r2 = await installCuaDriverNow(good.deps as never);
+	expect(r2.state).toBe("done");
+	expect(r2.version).toBe("0.73.7");
+	expect(good.cmds).toHaveLength(1);
+	expect(good.cmds[0]!.args).toContain("-NoAutoStart");
+	expect(good.cmds[0]!.env.CUA_DRIVER_RS_DOWNLOAD_BASE_URL).toBe("https://oss.wapiagent.top/cua-driver/");
+});
+
+test("locateDriver：WA_CUA_DRIVER_FORCE_MISSING=1 时恒为未安装（E2E 在装了真驱动的机器上也能走安装流程）", async () => {
+	const { locateDriver } = await import("../src/cua.extension");
+	expect(
+		locateDriver({ WA_CUA_DRIVER_FORCE_MISSING: "1", WA_CUA_DRIVER: "C:/real/cua-driver.exe" }, "win32", () => true),
+	).toBeNull();
+});
+
+test("镜像门：loopback 的 http（127.0.0.1 / localhost）放行供假镜像测试，其余 http 仍拒绝（审查 Important 1）", async () => {
+	const { installCuaDriverNow } = await import("../src/cua.extension");
+	const manifest = {
+		version: "0.73.7",
+		tag: "cua-driver-rs-v0.73.7",
+		assets: { win32: "cua-driver-rs-0.73.7-windows-x86_64.zip", darwin: "cua-driver-rs-0.73.7-darwin-universal.tar.gz" },
+	};
+	const mk = (mirrorUrl: string) => {
+		const root = mkdtempSync(join(tmpdir(), "wa-cua-mirror-"));
+		const scriptsDir = join(root, "scripts");
+		mkdirSync(scriptsDir, { recursive: true });
+		for (const f of ["install.ps1", "_install-common.psm1", "install.sh", "_install-rust.sh", "_install-common.sh"])
+			writeFileSync(join(scriptsDir, f), "# stub\n", "utf8");
+		let fetches = 0;
+		const deps = {
+			rootDir: root, platform: "win32" as const, env: {}, mirrorUrl, scriptsDir,
+			fetchFn: (async () => { fetches++; return new Response(JSON.stringify(manifest)); }) as never,
+			spawnFn: () => ({ exited: Promise.resolve(0), kill: () => {} }) as never,
+			now: () => 1, locateDriver: () => "C:/fake/cua-driver.exe",
+		};
+		return { root, deps, fetches: () => fetches };
+	};
+	for (const ok of ["http://127.0.0.1:9787/", "http://localhost:9787/", "https://oss.wapiagent.top/cua-driver/"]) {
+		const t = mk(ok);
+		const r = await installCuaDriverNow(t.deps as never);
+		expect(r.state).toBe("done");
+		expect(t.fetches()).toBe(1);
+	}
+	const bad = mk("http://insecure.example/");
+	const r = await installCuaDriverNow(bad.deps as never);
+	expect(r.state).toBe("failed");
+	expect(bad.fetches()).toBe(0);
+});
+
+test("跨进程互斥：新鲜的锁文件在 → 不发请求不启动、进度不动、不计失败；过期锁 → 清掉后继续（审查 Important 2）", async () => {
+	const { installCuaDriverNow, installLockPath } = await import("../src/cua.extension");
+	const manifest = {
+		version: "0.73.7",
+		tag: "cua-driver-rs-v0.73.7",
+		assets: { win32: "cua-driver-rs-0.73.7-windows-x86_64.zip", darwin: "cua-driver-rs-0.73.7-darwin-universal.tar.gz" },
+	};
+	const mk = (root: string, nowMs: number) => {
+		const scriptsDir = join(root, "scripts");
+		mkdirSync(scriptsDir, { recursive: true });
+		for (const f of ["install.ps1", "_install-common.psm1", "install.sh", "_install-rust.sh", "_install-common.sh"])
+			writeFileSync(join(scriptsDir, f), "# stub\n", "utf8");
+		let fetches = 0;
+		const deps = {
+			rootDir: root, platform: "win32" as const, env: {}, mirrorUrl: "https://oss.wapiagent.top/cua-driver/", scriptsDir,
+			fetchFn: (async () => { fetches++; return new Response(JSON.stringify(manifest)); }) as never,
+			spawnFn: () => ({ exited: Promise.resolve(0), kill: () => {} }) as never,
+			now: () => nowMs, locateDriver: () => "C:/fake/cua-driver.exe",
+		};
+		return { deps, fetches: () => fetches };
+	};
+	// 新鲜锁：另一进程正在安装
+	const root1 = mkdtempSync(join(tmpdir(), "wa-cua-lock-"));
+	writeFileSync(installLockPath(root1), new Date(9_999_000).toISOString());
+	writeFileSync(join(root1, "cua-driver-install.json"), JSON.stringify({ state: "installing", startedAt: "x", updatedAt: new Date(9_999_000).toISOString(), failures: 0 }));
+	const t1 = mk(root1, 10_000_000);
+	const r1 = await installCuaDriverNow(t1.deps as never);
+	expect(t1.fetches()).toBe(0);
+	expect(r1.state).toBe("installing");
+	expect(existsSync(installLockPath(root1))).toBe(true);
+	// 过期锁（写入时间早于超时）→ 清掉并继续
+	const root2 = mkdtempSync(join(tmpdir(), "wa-cua-lock-"));
+	writeFileSync(installLockPath(root2), new Date(10_000_000 - 11 * 60_000).toISOString());
+	const t2 = mk(root2, 10_000_000);
+	const r2 = await installCuaDriverNow(t2.deps as never);
+	expect(r2.state).toBe("done");
+	expect(t2.fetches()).toBe(1);
+	expect(existsSync(installLockPath(root2))).toBe(false); // 完成后释放
 });

@@ -15,11 +15,21 @@
 //
 // 本文件会被原样部署到 pi 扩展目录（pi-extensions/cua/index.ts），运行时只能 import node 内置模块。
 
-import { execFile } from "node:child_process";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { mkdirSync } from "node:fs";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 // ── 常量 ────────────────────────────────────────────────
@@ -88,7 +98,10 @@ export type StatusView =
 	| { kind: "level"; level: Level }
 	| { kind: "driverMissing" }
 	| { kind: "conflict" }
-	| { kind: "registerFailed" };
+	| { kind: "registerFailed" }
+	| { kind: "installing" }
+	| { kind: "installFailed" }
+	| { kind: "needsPermission" };
 
 /** 等级的中文标签（通知与状态条共用） */
 export const LEVEL_LABEL: Readonly<Record<Level, string>> = {
@@ -190,6 +203,12 @@ export function formatStatus(view: StatusView): string {
 			return `🖥 ${colorize("自动化 · 驱动被其他扩展占用", STATUS_COLORS.alert)}`;
 		case "registerFailed":
 			return `🖥 ${colorize("自动化 · 驱动注册失败", STATUS_COLORS.alert)}`;
+		case "installing":
+			return `🖥 ${colorize("自动化 · 驱动安装中…", STATUS_COLORS.guide)}`;
+		case "installFailed":
+			return `🖥 ${colorize("自动化 · 驱动安装失败", STATUS_COLORS.alert)}`;
+		case "needsPermission":
+			return `🖥 ${colorize("自动化 · 驱动需授权", STATUS_COLORS.guide)}`;
 	}
 }
 
@@ -223,6 +242,7 @@ export function locateDriver(
 	exists: (p: string) => boolean = existsSync,
 ): string | null {
 	const exe = platform === "win32" ? "cua-driver.exe" : "cua-driver";
+	if (env[DRIVER_FORCE_MISSING_ENV] === "1") return null;
 	const explicit = env[DRIVER_ENV];
 	if (explicit) return exists(explicit) ? explicit : null;
 
@@ -753,9 +773,469 @@ export function writeGuideFile(cwd: string, svg: string): string {
 	return file.replace(/\\/g, "/");
 }
 
+// ── 驱动自动安装（OSS 镜像 + 内置官方脚本） ──────────────
+//
+// 国内用户装不到 Cua Driver（cua.ai / GitHub 不可达）。缺驱动时从自家 OSS 拉 latest.json 钉死版本的资产，
+// 用随扩展部署的官方安装脚本（镜像变量指向 OSS）后台安装。进度文件兼作互斥锁与节流计数。
+
+/** OSS 镜像根地址（末尾带斜杠），资产按 <base>/<tag>/<asset> 布局 */
+export const CUA_DRIVER_MIRROR_URL = "https://oss.wapiagent.top/cua-driver/";
+export const CUA_DRIVER_INSTALL_TIMEOUT_MS = 10 * 60_000;
+/** 连续自动安装失败这么多次后就不再自动触发，只响应 /wa-cua install */
+export const CUA_DRIVER_MAX_AUTO_FAILURES = 3;
+export const CUA_DRIVER_SCRIPT_FILES = [
+	"install.ps1",
+	"_install-common.psm1",
+	"install.sh",
+	"_install-rust.sh",
+	"_install-common.sh",
+] as const;
+/** 测试注入：覆盖镜像地址与脚本目录 */
+export const DRIVER_MIRROR_ENV = "WA_CUA_DRIVER_MIRROR_URL";
+export const DRIVER_SCRIPTS_DIR_ENV = "WA_CUA_DRIVER_SCRIPTS_DIR";
+/** 测试注入（E2E）：置 1 时驱动查找恒为「未安装」，让后台安装流程在装了真驱动的机器上也能被走到 */
+export const DRIVER_FORCE_MISSING_ENV = "WA_CUA_DRIVER_FORCE_MISSING";
+export const INSTALL_PROGRESS_FILE = "cua-driver-install.json";
+
+export interface DriverManifest {
+	version: string;
+	tag: string;
+	assets: { win32: string; darwin: string };
+}
+
+export type InstallState = "installing" | "done" | "failed";
+
+export interface InstallProgress {
+	state: InstallState;
+	startedAt: string;
+	updatedAt: string;
+	version?: string;
+	message?: string;
+	/** 连续自动安装失败次数（done 归零） */
+	failures: number;
+}
+
+export interface InstallCommand {
+	file: string;
+	args: string[];
+	env: Record<string, string>;
+}
+
+/** 解析 OSS 的 latest.json；版本必须 x.y.z，两个资产名都必须含 -<版本>-，否则 null（不猜版本）。 */
+export function parseManifest(json: unknown): DriverManifest | null {
+	if (!json || typeof json !== "object") return null;
+	const o = json as Record<string, unknown>;
+	const { version, tag, assets } = o;
+	if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) return null;
+	if (typeof tag !== "string" || !tag) return null;
+	if (!assets || typeof assets !== "object") return null;
+	const a = assets as Record<string, unknown>;
+	if (typeof a.win32 !== "string" || typeof a.darwin !== "string") return null;
+	const marker = `-${version}-`;
+	if (!a.win32.includes(marker) || !a.darwin.includes(marker)) return null;
+	return { version, tag, assets: { win32: a.win32, darwin: a.darwin } };
+}
+
+/**
+ * 官方安装脚本的调用方式：
+ * - Windows 以文件方式运行才能吃 param() 块；-NoAutoStart 避免官方默认的 UAC 自提权；
+ * - macOS --no-connect --no-test：不改写机器上其它 agent 的配置、不访问 GitHub。
+ */
+export function buildInstallCommand(
+	platform: "win32" | "darwin",
+	scriptsDir: string,
+	m: DriverManifest,
+	mirrorUrl: string,
+): InstallCommand {
+	if (platform === "win32") {
+		return {
+			file: "powershell",
+			args: [
+				"-NoProfile",
+				"-ExecutionPolicy",
+				"Bypass",
+				"-File",
+				join(scriptsDir, "install.ps1"),
+				"-Release",
+				m.version,
+				"-NoTest",
+				"-NoConnect",
+				"-NoAutoStart",
+			],
+			env: { CUA_DRIVER_RS_DOWNLOAD_BASE_URL: mirrorUrl },
+		};
+	}
+	return {
+		file: "bash",
+		args: [join(scriptsDir, "install.sh"), "--no-connect", "--no-test"],
+		env: {
+			CUA_DRIVER_RS_DOWNLOAD_BASE_URL: mirrorUrl,
+			CUA_DRIVER_RS_VERSION: m.version,
+		},
+	};
+}
+
+/** 自动安装的五道门：平台 → 等级 → 显式驱动 → 进行中且未超时 → 连续失败次数。 */
+export function shouldAutoInstall(o: {
+	platform: NodeJS.Platform;
+	level: Level;
+	explicitDriverEnv: string | undefined;
+	progress: InstallProgress | null;
+	now: number;
+}): { ok: true } | { ok: false; reason: string } {
+	if (o.platform !== "win32" && o.platform !== "darwin") {
+		return { ok: false, reason: "unsupported-platform" };
+	}
+	if (o.level === "off") return { ok: false, reason: "level-off" };
+	if (o.explicitDriverEnv) return { ok: false, reason: "explicit-driver" };
+	const p = o.progress;
+	if (
+		p?.state === "installing" &&
+		o.now - (Date.parse(p.updatedAt) || 0) < CUA_DRIVER_INSTALL_TIMEOUT_MS
+	) {
+		return { ok: false, reason: "already-running" };
+	}
+	if (p && p.failures >= CUA_DRIVER_MAX_AUTO_FAILURES) {
+		return { ok: false, reason: "too-many-failures" };
+	}
+	return { ok: true };
+}
+
+/** 校验过的版本号才允许拼 URL（防注入）在插件端是 parseManifest；这里校验镜像地址：https，或 loopback 的 http（仅测试假镜像） */
+export function isAllowedMirrorUrl(url: string): boolean {
+	return url.startsWith("https://") || /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//.test(url);
+}
+
+export function installProgressPath(rootDir: string): string {
+	return join(rootDir, INSTALL_PROGRESS_FILE);
+}
+
+/** 跨进程互斥锁（O_EXCL 独占创建）；带 mtime，复用安装超时判 stale */
+export function installLockPath(rootDir: string): string {
+	return `${installProgressPath(rootDir)}.lock`;
+}
+
+/** 拿到锁返回 true；被其它进程持有（且未过期）返回 false。过期的残留锁会被清掉重试一次。 */
+export function acquireInstallLock(rootDir: string, now: number): boolean {
+	const path = installLockPath(rootDir);
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			const fd = openSync(path, "wx");
+			writeFileSync(fd, new Date(now).toISOString());
+			closeSync(fd);
+			return true;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "EEXIST") return false;
+			try {
+				// 以持锁者写入的时间戳判 stale（内容优先，兜底 mtime）
+				const written = Date.parse(readFileSync(path, "utf8").trim());
+				const age = now - (Number.isFinite(written) ? written : statSync(path).mtimeMs);
+				if (age < CUA_DRIVER_INSTALL_TIMEOUT_MS) return false;
+				rmSync(path, { force: true });
+			} catch {
+				return false;
+			}
+		}
+	}
+	return false;
+}
+
+export function releaseInstallLock(rootDir: string): void {
+	try {
+		rmSync(installLockPath(rootDir), { force: true });
+	} catch {
+		/* 忽略 */
+	}
+}
+
+export function readInstallProgress(rootDir: string): InstallProgress | null {
+	try {
+		const parsed = JSON.parse(readFileSync(installProgressPath(rootDir), "utf8")) as InstallProgress;
+		if (
+			parsed &&
+			typeof parsed === "object" &&
+			["installing", "done", "failed"].includes(parsed.state) &&
+			typeof parsed.failures === "number"
+		) {
+			return parsed;
+		}
+		return null;
+	} catch {
+		return null;
+	}
+}
+
+export function writeInstallProgress(rootDir: string, p: InstallProgress): void {
+	mkdirSync(rootDir, { recursive: true });
+	const target = installProgressPath(rootDir);
+	const tmp = `${target}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+	writeFileSync(tmp, JSON.stringify(p), "utf8");
+	renameSync(tmp, target);
+}
+
+/** 校验 5 份官方脚本齐全（随扩展部署在 ./cua-driver/），返回脚本目录。 */
+export function extractInstallScripts(scriptsDir: string): string {
+	for (const f of CUA_DRIVER_SCRIPT_FILES) {
+		if (!existsSync(join(scriptsDir, f))) throw new Error(`安装脚本缺失: ${join(scriptsDir, f)}`);
+	}
+	return scriptsDir;
+}
+
+export interface InstallDeps {
+	rootDir: string;
+	platform: NodeJS.Platform;
+	env: Env;
+	mirrorUrl: string;
+	fetchFn: (url: string, init?: RequestInit) => Promise<Response>;
+	spawnFn: (cmd: InstallCommand, opts: { logPath: string }) => { exited: Promise<number>; kill(): void };
+	/** 缺省：env 覆盖 → 扩展目录旁的 ./cua-driver/ */
+	scriptsDir?: string;
+	/** 缺省 Date.now */
+	now?: () => number;
+	/** 缺省 CUA_DRIVER_INSTALL_TIMEOUT_MS */
+	timeoutMs?: number;
+	/** 装完后复核驱动是否可见；缺省 locateDriver(env, platform) */
+	locateDriver?: () => string | null;
+	/** 日志目录；缺省 <rootDir>/logs */
+	logDir?: string;
+	/** macOS 权限是否已授（辅助功能 + 屏幕录制）；缺省调驱动的 permissions status */
+	permissionsStatusFn?: (driver: string) => boolean;
+}
+
+/** 扩展目录旁的脚本目录（部署在 pi-extensions/cua/，脚本在 pi-extensions/cua/cua-driver/）。 */
+export function defaultScriptsDir(): string {
+	return fileURLToPath(new URL("./cua-driver/", import.meta.url));
+}
+
+/**
+ * 执行一次安装：进度 installing → 读 latest.json → 校验脚本 → 跑官方脚本 → 复核驱动 → done/failed。
+ * 任何失败都落到进度文件（failures+1），绝不抛错。
+ */
+export async function installCuaDriverNow(deps: InstallDeps): Promise<InstallProgress> {
+	const nowMs = deps.now ?? Date.now;
+	const iso = () => new Date(nowMs()).toISOString();
+	const prev = readInstallProgress(deps.rootDir);
+	const startedAt = iso();
+	let version: string | undefined;
+	const write = (p: InstallProgress): InstallProgress => {
+		writeInstallProgress(deps.rootDir, p);
+		return p;
+	};
+	const fail = (message: string): InstallProgress =>
+		write({
+			state: "failed",
+			startedAt,
+			updatedAt: iso(),
+			version,
+			message,
+			failures: (prev?.failures ?? 0) + 1,
+		});
+
+	if (!isAllowedMirrorUrl(deps.mirrorUrl)) {
+		return fail("镜像地址必须为 https://（或本机 loopback 的 http）");
+	}
+	// 跨进程互斥：另一个 pi 进程（子代理等）正在装就不重复装，也不计失败
+	if (!acquireInstallLock(deps.rootDir, nowMs())) {
+		return (
+			readInstallProgress(deps.rootDir) ?? {
+				state: "installing",
+				startedAt: startedAt,
+				updatedAt: startedAt,
+				failures: prev?.failures ?? 0,
+			}
+		);
+	}
+	try {
+	return await runInstall(deps, { prev, startedAt, iso, write, fail, version: (v: string) => { version = v; }, getVersion: () => version });
+	} finally {
+		releaseInstallLock(deps.rootDir);
+	}
+}
+
+/** 安装主体（已持锁）：读 latest.json → 校验脚本 → 跑官方脚本 → 复核驱动 → done/failed。 */
+async function runInstall(
+	deps: InstallDeps,
+	h: {
+		prev: InstallProgress | null;
+		startedAt: string;
+		iso: () => string;
+		write: (p: InstallProgress) => InstallProgress;
+		fail: (message: string) => InstallProgress;
+		version: (v: string) => void;
+		getVersion: () => string | undefined;
+	},
+): Promise<InstallProgress> {
+	const { prev, startedAt, iso, write, fail } = h;
+	const version = h.getVersion;
+	const setVersion = h.version;
+	write({ state: "installing", startedAt, updatedAt: startedAt, failures: prev?.failures ?? 0 });
+
+	let manifest: DriverManifest | null = null;
+	try {
+		const res = await deps.fetchFn(`${deps.mirrorUrl}latest.json`, {
+			signal: AbortSignal.timeout(10_000),
+		});
+		manifest = parseManifest(await res.json());
+	} catch {
+		manifest = null;
+	}
+	if (!manifest) return fail("读取 latest.json 失败或内容非法");
+	setVersion(manifest.version);
+
+	let scriptsDir: string;
+	try {
+		scriptsDir = extractInstallScripts(
+			deps.scriptsDir ?? deps.env[DRIVER_SCRIPTS_DIR_ENV] ?? defaultScriptsDir(),
+		);
+	} catch (err) {
+		return fail(err instanceof Error ? err.message : String(err));
+	}
+
+	const cmd = buildInstallCommand(
+		deps.platform === "darwin" ? "darwin" : "win32",
+		scriptsDir,
+		manifest,
+		deps.mirrorUrl,
+	);
+	const logPath = join(deps.logDir ?? join(deps.rootDir, "logs"), "cua-driver-install.log");
+	let exit: number | "timeout";
+	try {
+		const proc = deps.spawnFn(cmd, { logPath });
+		const timeoutMs = deps.timeoutMs ?? CUA_DRIVER_INSTALL_TIMEOUT_MS;
+		exit = await Promise.race([
+			proc.exited,
+			new Promise<"timeout">((r) => {
+				const t = setTimeout(() => {
+					try {
+						proc.kill();
+					} catch {
+						/* 忽略 */
+					}
+					r("timeout");
+				}, timeoutMs);
+				t.unref?.();
+			}),
+		]);
+	} catch (err) {
+		return fail(`启动安装脚本失败: ${err instanceof Error ? err.message : String(err)}`);
+	}
+	if (exit === "timeout") return fail("安装超时（已终止）");
+	if (exit !== 0) return fail(`安装脚本退出码 ${exit}`);
+	const found = deps.locateDriver
+		? deps.locateDriver()
+		: locateDriver(deps.env, deps.platform);
+	if (!found) return fail("安装脚本成功退出但未找到驱动");
+	if (deps.platform === "darwin") {
+		// macOS 装完要用户在系统设置里授权辅助功能/屏幕录制：后台拉起官方引导窗，不等它
+		try {
+			const p = deps.spawnFn(
+				{ file: found, args: ["permissions", "grant"], env: {} },
+				{ logPath },
+			);
+			p.exited.catch(() => {});
+		} catch {
+			/* 引导弹窗失败不影响安装结果 */
+		}
+	}
+	return write({ state: "done", startedAt, updatedAt: iso(), version: version(), failures: 0 });
+}
+
+/** 默认进程启动：输出追加写日志文件，Windows 隐藏控制台窗口。 */
+export function defaultSpawnFn(
+	cmd: InstallCommand,
+	opts: { logPath: string },
+): { exited: Promise<number>; kill(): void } {
+	mkdirSync(join(opts.logPath, ".."), { recursive: true });
+	const fd = openSync(opts.logPath, "a");
+	const proc = spawn(cmd.file, cmd.args, {
+		env: { ...process.env, ...cmd.env },
+		stdio: ["ignore", fd, fd],
+		windowsHide: true,
+	});
+	const exited = new Promise<number>((resolve) => {
+		proc.on("error", () => resolve(1));
+		proc.on("exit", (code) => {
+			try {
+				closeSync(fd);
+			} catch {
+				/* 忽略 */
+			}
+			resolve(code ?? 1);
+		});
+	});
+	return { exited, kill: () => proc.kill() };
+}
+
+const permissionsCache = new Map<string, { at: number; ok: boolean }>();
+const PERMISSIONS_CACHE_MS = 60_000;
+
+/**
+ * macOS：问驱动权限是否已授（`cua-driver permissions status --json`）。
+ * 非 darwin 恒为 true；查询失败或输出不认识时不拦（返回 true），避免误报「需授权」。
+ */
+export function defaultPermissionsStatus(driver: string): boolean {
+	if (process.platform !== "darwin") return true;
+	const cached = permissionsCache.get(driver);
+	if (cached && Date.now() - cached.at < PERMISSIONS_CACHE_MS) return cached.ok;
+	let ok = true;
+	try {
+		const r = spawnSync(driver, ["permissions", "status", "--json"], {
+			encoding: "utf8",
+			timeout: 15_000,
+			windowsHide: true,
+		});
+		const parsed = JSON.parse(r.stdout || "{}") as Record<string, unknown>;
+		const pick = (v: unknown): boolean =>
+			typeof v === "boolean" ? v : typeof v === "object" && v !== null ? Boolean((v as { granted?: boolean }).granted) : true;
+		if ("accessibility" in parsed || "screenRecording" in parsed) {
+			ok = pick(parsed.accessibility) && pick(parsed.screenRecording);
+		}
+	} catch {
+		ok = true;
+	}
+	permissionsCache.set(driver, { at: Date.now(), ok });
+	return ok;
+}
+
+/** installing 状态是否已过期（超过安装超时仍未更新）→ 视为死锁，允许重新触发 */
+export function installStale(progress: InstallProgress, now: number): boolean {
+	return now - (Date.parse(progress.updatedAt) || 0) >= CUA_DRIVER_INSTALL_TIMEOUT_MS;
+}
+
+/**
+ * 安装门（同步）：force（/wa-cua install）绕过「等级 off」与「连续失败」两道门，其余门不绕。
+ * 驱动已在也返回 ok:false（无需安装）。
+ */
+export function cuaDriverGate(
+	deps: InstallDeps,
+	force = false,
+): { ok: true } | { ok: false; reason: string } {
+	const locateNow = deps.locateDriver ?? (() => locateDriver(deps.env, deps.platform));
+	if (locateNow()) return { ok: false, reason: "driver-present" };
+	const gate = shouldAutoInstall({
+		platform: deps.platform,
+		level: readLevel(deps.rootDir),
+		explicitDriverEnv: deps.env[DRIVER_ENV],
+		progress: readInstallProgress(deps.rootDir),
+		now: (deps.now ?? Date.now)(),
+	});
+	if (!gate.ok) {
+		const bypassable = gate.reason === "level-off" || gate.reason === "too-many-failures";
+		if (!(force && bypassable)) return gate;
+	}
+	return { ok: true };
+}
+
+/** 启动检查：缺驱动且门通过时在后台跑一次安装（不等待）。 */
+export async function ensureCuaDriver(deps: InstallDeps): Promise<InstallProgress | null> {
+	if (!cuaDriverGate(deps).ok) return null;
+	return installCuaDriverNow(deps);
+}
+
 // ── 扩展接线 ────────────────────────────────────────────
 
-const USAGE = "用法：/wa-cua [guide|auto|off]（guide 只读+光标指位，auto 自动操作，off 关闭）";
+const USAGE =
+	"用法：/wa-cua [guide|auto|off|install]（guide 指导：只截图标注不点击，auto 自动操作，off 关闭，install 安装/重装驱动）";
 const SWITCH_NOTICE: Readonly<Record<Level, string>> = {
 	auto: "自动化控制已切换为「自动」：智能体可自行点击、输入、操作桌面应用。",
 	guide: "自动化控制已切换为「指导」：只读窗口 + 光标指位，不会点击或输入。",
@@ -769,13 +1249,28 @@ function installCommand(platform: NodeJS.Platform): string {
 		: "curl -fsSL https://cua.ai/driver/install.sh | sh";
 }
 
-/** 测试注入点：根目录 / 环境 / 平台 */
+/** 测试注入点：根目录 / 环境 / 平台，以及安装流程的可替换依赖 */
 export interface CuaExtensionOverrides {
 	rootDir?: string;
 	env?: Env;
 	platform?: NodeJS.Platform;
 	/** 测试注入：最小化窗口的后台恢复/复原（缺省走 Windows PowerShell ShowWindow） */
 	windowControl?: WindowControl;
+	mirrorUrl?: string;
+	fetchFn?: InstallDeps["fetchFn"];
+	spawnFn?: InstallDeps["spawnFn"];
+	scriptsDir?: string;
+	now?: () => number;
+	timeoutMs?: number;
+	locateDriverFn?: () => string | null;
+	permissionsStatusFn?: (driver: string) => boolean;
+}
+
+interface ApplyHelpers {
+	/** 定位驱动（测试可替换） */
+	locate: () => string | null;
+	/** macOS 权限是否已授（测试可替换） */
+	permissionsStatus: (driver: string) => boolean;
 }
 
 interface ApplyDeps {
@@ -785,6 +1280,8 @@ interface ApplyDeps {
 	platform: NodeJS.Platform;
 	/** 本进程已注册服务时的等级；null = 未注册 */
 	registeredLevel: { value: Level | null };
+	/** 缺省 Date.now（测试可替换） */
+	now?: () => number;
 }
 
 interface ApplyOutcome {
@@ -794,6 +1291,10 @@ interface ApplyOutcome {
 	/** 注册/注销抛错：本轮驱动不可用，提示词未注入，下一轮会重试 */
 	registerFailed: boolean;
 	error?: string;
+	/** 驱动缺失时的安装进度（有则用于状态条与无参说明） */
+	progress: InstallProgress | null;
+	/** macOS 驱动在但系统授权未给（辅助功能/屏幕录制） */
+	needsPermission: boolean;
 }
 
 /** cua-driver 是否已被别处注册：别的扩展（pi API 可见）或 <rootDir>/mcp.json（pi API 看不到，自己读）。 */
@@ -821,17 +1322,20 @@ function applyLevel(
 	deps: ApplyDeps,
 	ctx: ExtensionContext,
 	sections?: Record<string, string>,
+	helpers?: ApplyHelpers,
 ): ApplyOutcome {
 	const { pi, rootDir, env, platform, registeredLevel } = deps;
 	const level = readLevel(rootDir);
 	let driver: string | null = null;
 	let conflict = false;
 	let registerFailed = false;
+	let needsPermission = false;
+	let progress: InstallProgress | null = null;
 	let error: string | undefined;
 	let view: StatusView = { kind: "level", level };
 	try {
 		// off 档也定位一次驱动（只是几次 stat），供 /wa-cua 无参输出如实报告；不注册
-		driver = locateDriver(env, platform);
+		driver = helpers ? helpers.locate() : locateDriver(env, platform);
 		if (level === "off") {
 			if (registeredLevel.value !== null) {
 				pi.unregisterMcpServer(MCP_SERVER_NAME);
@@ -842,8 +1346,27 @@ function applyLevel(
 			// 不是"别的扩展占用"（pi 保证同名不能被其它扩展再注册）
 			conflict =
 				registeredLevel.value === null && driverTakenByOthers(pi, rootDir);
-			if (!driver) view = { kind: "driverMissing" };
+			if (!driver) {
+				// 缺驱动：按安装进度区分「安装中 / 安装失败 / 未安装」
+				progress = readInstallProgress(rootDir);
+				if (progress?.state === "installing" && !installStale(progress, deps.now?.() ?? Date.now())) {
+					view = { kind: "installing" };
+				} else if (progress?.state === "failed") {
+					view = { kind: "installFailed" };
+				} else {
+					view = { kind: "driverMissing" };
+				}
+			}
 			else if (conflict) view = { kind: "conflict" };
+			else if (helpers && !helpers.permissionsStatus(driver)) {
+				// macOS 未授辅助功能/屏幕录制：驱动在但用不了——不注入提示词；已注册的 MCP 注销，等用户授权
+				view = { kind: "needsPermission" };
+				needsPermission = true;
+				if (registeredLevel.value !== null) {
+					pi.unregisterMcpServer(MCP_SERVER_NAME);
+					registeredLevel.value = null;
+				}
+			}
 			else if (registeredLevel.value !== level) {
 				// 同名重复注册会替换先前的；只在等级变化时重注册，避免每轮重启 MCP 进程
 				pi.registerMcpServer(MCP_SERVER_NAME, {
@@ -863,7 +1386,7 @@ function applyLevel(
 	}
 	if (sections) {
 		const prompt =
-			level !== "off" && driver && !conflict && !registerFailed
+			level !== "off" && driver && !conflict && !registerFailed && !needsPermission
 				? promptFor(level)
 				: undefined;
 		if (prompt) sections[PROMPT_SECTION] = prompt;
@@ -874,7 +1397,7 @@ function applyLevel(
 	} catch {
 		/* 忽略：无 UI 通道的上下文 */
 	}
-	return { level, driver, conflict, registerFailed, error };
+	return { level, driver, conflict, registerFailed, error, progress, needsPermission };
 }
 
 /**
@@ -885,12 +1408,32 @@ export default function cuaExtension(
 	overrides: CuaExtensionOverrides = {},
 ): void {
 	const env = overrides.env ?? process.env;
+	const platform = overrides.platform ?? process.platform;
+	const rootDir = overrides.rootDir ?? rootDirFromEnv(env);
 	const deps: ApplyDeps = {
 		pi,
-		rootDir: overrides.rootDir ?? rootDirFromEnv(env),
+		rootDir,
 		env,
-		platform: overrides.platform ?? process.platform,
+		platform,
 		registeredLevel: { value: null },
+		now: overrides.now,
+	};
+	const locate: () => string | null =
+		overrides.locateDriverFn ?? (() => locateDriver(env, platform));
+	const permissionsStatus = overrides.permissionsStatusFn ?? defaultPermissionsStatus;
+	const helpers: ApplyHelpers = { locate, permissionsStatus };
+	const installDeps: InstallDeps = {
+		rootDir,
+		platform,
+		env,
+		mirrorUrl: overrides.mirrorUrl ?? env[DRIVER_MIRROR_ENV] ?? CUA_DRIVER_MIRROR_URL,
+		fetchFn: overrides.fetchFn ?? ((u, i) => fetch(u, i)),
+		spawnFn: overrides.spawnFn ?? defaultSpawnFn,
+		scriptsDir: overrides.scriptsDir ?? (env[DRIVER_SCRIPTS_DIR_ENV] || undefined),
+		now: overrides.now,
+		timeoutMs: overrides.timeoutMs,
+		locateDriver: locate,
+		permissionsStatusFn: permissionsStatus,
 	};
 	const windowControl = overrides.windowControl ?? createWindowControl(deps.platform);
 
@@ -932,11 +1475,20 @@ export default function cuaExtension(
 	};
 
 	pi.on("session_start", (_event, ctx) => {
-		applyLevel(deps, ctx);
+		applyLevel(deps, ctx, undefined, helpers);
+		// 启动检查：缺驱动且允许时后台自动安装，不阻塞会话
+		void ensureCuaDriver(installDeps).catch((err) => {
+			console.error("[wa-cua] 自动安装驱动失败:", err);
+		});
 	});
 
 	pi.on("before_agent_start", (event, ctx) => {
-		applyLevel(deps, ctx, event.systemPromptOptions.sections as Record<string, string>);
+		applyLevel(
+			deps,
+			ctx,
+			event.systemPromptOptions.sections as Record<string, string>,
+			helpers,
+		);
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
@@ -980,22 +1532,67 @@ export default function cuaExtension(
 	pi.registerCommand(COMMAND_NAME, {
 		description:
 			"控制智能体操作本机桌面应用的等级：guide 只读+光标指位 / auto 自动操作 / off 关闭",
-		getArgumentCompletions: () => LEVELS.map((l) => ({ value: l, label: l })),
+		getArgumentCompletions: () => [
+			...LEVELS.map((l) => ({ value: l, label: l })),
+			{ value: "install", label: "install" },
+		],
 		handler: async (args, ctx) => {
 			const raw = (args ?? "").trim();
 			const level = parseLevelArg(raw);
 			if (level === null) {
+				if (raw.toLowerCase() === "install") {
+					// 手动安装/重装：进行中则提示；否则绕过 off 档与失败计数两道门，后台跑
+					const progress = readInstallProgress(deps.rootDir);
+					if (progress?.state === "installing" && !installStale(progress, deps.now?.() ?? Date.now())) {
+						ctx.ui.notify("自动化控制：驱动正在安装中，请稍候（状态条会显示进度）。", "info");
+						return;
+					}
+					const gate = cuaDriverGate(installDeps, true);
+					if (!gate.ok) {
+						const why =
+							gate.reason === "explicit-driver"
+								? "已设置 WA_CUA_DRIVER，驱动由你自行管理"
+								: gate.reason === "unsupported-platform"
+									? "当前平台不支持自动安装"
+									: gate.reason;
+						ctx.ui.notify(`自动化控制：未触发驱动安装（${why}）`, "warning");
+						return;
+					}
+					void installCuaDriverNow(installDeps).catch((err) => {
+						console.error("[wa-cua] 手动安装驱动失败:", err);
+					});
+					ctx.ui.notify(
+						"自动化控制：已开始安装 Cua Driver（从 oss.wapiagent.top 拉取，约几十 MB），装完状态条会自动变绿。",
+						"info",
+					);
+					return;
+				}
 				if (raw) {
 					ctx.ui.notify(USAGE, "warning");
 					return;
 				}
-				const { level: current, driver, conflict, registerFailed, error } =
-					applyLevel(deps, ctx);
-				const lines = [
-					`自动化控制：当前等级「${LEVEL_LABEL[current]}」`,
-					`驱动：${driver ?? `未安装（${installCommand(deps.platform)}）`}`,
-				];
-				if (conflict) {
+				const {
+					level: current,
+					driver,
+					conflict,
+					registerFailed,
+					error,
+					progress,
+					needsPermission,
+				} = applyLevel(deps, ctx, undefined, helpers);
+				const now = deps.now?.() ?? Date.now();
+				let driverLine: string;
+				if (driver) driverLine = `驱动：${driver}${needsPermission ? "（未授权）" : ""}`;
+				else if (progress?.state === "installing" && !installStale(progress, now)) driverLine = "驱动：安装中…";
+				else if (progress?.state === "failed") driverLine = `驱动：安装失败（${progress.message ?? "未知原因"}），可 /wa-cua install 重试`;
+				else if (progress?.state === "done") driverLine = `驱动：安装完成但未找到（版本 ${progress.version ?? "未知版本"}），可 /wa-cua install 重试`;
+				else driverLine = `驱动：未安装（启动时会自动安装，或 /wa-cua install；手动：${installCommand(deps.platform)}）`;
+				const lines = [`自动化控制：当前等级「${LEVEL_LABEL[current]}」`, driverLine];
+				if (needsPermission) {
+					lines.push(
+						"驱动已安装，但 macOS 还没给它授权：请在「系统设置 → 隐私与安全性」里为 CuaDriver 开启「辅助功能」与「屏幕录制」（引导窗会自动弹出；或 /wa-cua install 重新拉起）。",
+					);
+				} else if (conflict) {
 					lines.push(
 						"驱动已被其他扩展注册（cua-driver），请卸载 ta-computer-use 或移除 mcp.json 里的同名条目",
 					);
@@ -1003,12 +1600,12 @@ export default function cuaExtension(
 				if (registerFailed) {
 					lines.push(`驱动注册/注销失败，下一轮对话会重试：${error ?? "未知错误"}`);
 				}
-				lines.push("切换：/wa-cua [guide|auto|off]");
+				lines.push("切换：/wa-cua [guide|auto|off|install]");
 				ctx.ui.notify(lines.join("\n"), "info");
 				return;
 			}
 			writeLevel(deps.rootDir, level);
-			applyLevel(deps, ctx);
+			applyLevel(deps, ctx, undefined, helpers);
 			ctx.ui.notify(SWITCH_NOTICE[level], "info");
 		},
 	});

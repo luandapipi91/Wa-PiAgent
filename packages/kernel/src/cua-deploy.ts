@@ -30,6 +30,19 @@ export const CUA_SEED_MARKER = ".wa-pi-seeded-cua";
 /** 用户主动卸载标记文件名（相对 <rootDir>）；语义同 pi-speed */
 export const CUA_UNINSTALL_MARKER = ".wa-pi-uninstalled-cua";
 
+// 官方安装脚本（MIT）随扩展部署到 pi-extensions/cua/cua-driver/，扩展运行时从 OSS 拉驱动资产执行。
+// Bun text import：编译期把脚本全文内嵌为字符串，打包产物不需要额外的资产文件。
+// @ts-expect-error Bun text import：非 TS 模块
+import installPs1 from "../assets/cua-driver/install.ps1" with { type: "text" };
+// @ts-expect-error Bun text import：非 TS 模块
+import installCommonPsm1 from "../assets/cua-driver/_install-common.psm1" with { type: "text" };
+// @ts-expect-error Bun text import：非 TS 模块
+import installSh from "../assets/cua-driver/install.sh" with { type: "text" };
+// @ts-expect-error Bun text import：非 TS 模块
+import installRustSh from "../assets/cua-driver/_install-rust.sh" with { type: "text" };
+// @ts-expect-error Bun text import：非 TS 模块
+import installCommonSh from "../assets/cua-driver/_install-common.sh" with { type: "text" };
+
 export const CUA_SPEC: BuiltinExtensionSpec = {
 	extName: CUA_EXT_NAME,
 	pkgName: CUA_PKG_NAME,
@@ -38,6 +51,14 @@ export const CUA_SPEC: BuiltinExtensionSpec = {
 	sourceFileName: "cua.extension.ts",
 	seedMarker: CUA_SEED_MARKER,
 	uninstallMarker: CUA_UNINSTALL_MARKER,
+	extraFiles: {
+		"install.ps1": installPs1,
+		"_install-common.psm1": installCommonPsm1,
+		"install.sh": installSh,
+		"_install-rust.sh": installRustSh,
+		"_install-common.sh": installCommonSh,
+	},
+	extraSubdir: "cua-driver",
 };
 
 export type CuaReadyOptions = BuiltinReadyOptions;

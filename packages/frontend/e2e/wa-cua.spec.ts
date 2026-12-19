@@ -1,6 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { E2E_WS_PORT } from "../playwright.config";
+import { E2E_WA_PI_DIR, E2E_WS_PORT } from "../playwright.config";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	createProject,
 	saveProvider,
@@ -13,7 +15,7 @@ import {
 // 无参/非法参数提示、禁用后状态栏项消失。
 //
 // 前提：global-setup 已把 @wa-pi/cua 默认禁用（避免常驻状态栏项打破其它 spec），并把
-// WA_CUA_DRIVER 指向不存在的路径（驱动查找「显式即裁决」→ E2E 里稳定落在「驱动未安装」）。
+// 镜像指向 global-setup 的本地假镜像、脚本目录指向桩脚本：后台安装走一遍后进度 failed（桩不装真驱动），状态条红色「驱动未安装/安装失败」。
 // 本 spec 第一条用例在设置页把它切回已启用，结束时再切回禁用。
 // 命令走 pi 的扩展命令通道，不产生 LLM 轮次；依赖真实 pi 进程，按 PI_E2E=1 门控。
 //
@@ -153,9 +155,9 @@ test.describe.serial("内置「自动化控制」插件 /wa-cua", () => {
 		await textbox.fill("/wa-cua guide");
 		await page.keyboard.press("Escape"); // 收起 / 菜单，避免干扰发送
 		await page.getByTestId("composer-send").click();
-		// 驱动查找「显式即裁决」：E2E 的 WA_CUA_DRIVER 不存在 → 非 off 档一律红色「驱动未安装」
+		// E2E 桩脚本不装真驱动：后台安装后进度 failed（未找到驱动），非 off 档状态条红色
 		await expect(page.getByTestId("ext-status-bar")).toContainText(
-			"自动化 · 驱动未安装",
+			/自动化 · 驱动(未安装|安装失败)/,
 			{ timeout: 20_000 },
 		);
 	});
@@ -186,10 +188,10 @@ test.describe.serial("内置「自动化控制」插件 /wa-cua", () => {
 		await page.getByTestId("composer-send").click();
 		// 无参：系统提示含当前等级与驱动状态（同一条消息里同时出现）
 		await expect(
-			notice(page, "当前等级「自动」", "未安装"),
+			notice(page, "当前等级「自动」", "/wa-cua install"),
 		).toBeVisible({ timeout: 20_000 });
 		await expect(page.getByTestId("ext-status-bar")).toContainText(
-			"自动化 · 驱动未安装",
+			/自动化 · 驱动(未安装|安装失败)/,
 			{ timeout: 20_000 },
 		);
 	});
@@ -199,6 +201,35 @@ test.describe.serial("内置「自动化控制」插件 /wa-cua", () => {
 		const sessionId = await newSessionWith("/wa-cua bogus");
 		await openSession(page, sessionId);
 		await expect(notice(page, "用法：/wa-cua")).toBeVisible({ timeout: 20_000 });
+	});
+
+	test("驱动安装：无参说明安装失败并给重试命令；/wa-cua install 重新触发", async ({
+		page,
+	}) => {
+		test.setTimeout(180_000);
+		// 前面几个会话的 session_start 已把桩安装跑满 3 次（每次「未找到驱动」计一次失败），
+		// 之后自动安装被节流，进度停在 failed：无参说明如实报告并给重试命令
+		const sessionId = await newSessionWith("/wa-cua");
+		const textbox = await openSession(page, sessionId);
+		await expect(notice(page, "安装失败", "/wa-cua install")).toBeVisible({
+			timeout: 20_000,
+		});
+		// 假镜像 + 桩确实被走到：前面 3 个会话各触发一次自动安装，桩各追加一行
+		const marker = join(E2E_WA_PI_DIR, "cua-stub-runs.txt");
+		const runs = () => (existsSync(marker) ? readFileSync(marker, "utf8").split("\n").filter(Boolean).length : 0);
+		await expect.poll(runs).toBeGreaterThanOrEqual(3);
+		const before = runs();
+		// 手动 install 绕过失败计数门，重新触发（桩脚本再次"装完"→ 仍找不到驱动）
+		await textbox.fill("/wa-cua install");
+		await page.keyboard.press("Escape");
+		await page.getByTestId("composer-send").click();
+		await expect(notice(page, "已开始安装")).toBeVisible({ timeout: 20_000 });
+		// 手动 install 后桩再跑一次
+		await expect.poll(runs).toBe(before + 1);
+		await expect(page.getByTestId("ext-status-bar")).toContainText(
+			/自动化 · 驱动(安装中…|未安装|安装失败)/,
+			{ timeout: 20_000 },
+		);
 	});
 
 	test("禁用后：新会话没有该命令、没有状态栏项、切换通知不再出现", async ({
