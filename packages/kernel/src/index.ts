@@ -27,6 +27,7 @@ import { refreshCatalogAndRegenerate } from "./model-catalog-refresh";
 import { ensureBridgeExtension } from "./bridge-extension";
 import { ensureWebAccessExtension } from "./web-access-deploy";
 import { ensurePiSpeedReady } from "./pi-speed-deploy";
+import { ensureCuaReady } from "./cua-deploy";
 import { deployTuiHostExtension } from "./tui-host-deploy";
 import { ensureSystemProject } from "./ensure-system-project";
 import { cleanupExpiredWorkdirs } from "./workdir-cleaner";
@@ -304,6 +305,12 @@ export async function startKernel(opts?: {
 	const piSpeed = await ensurePiSpeedReady();
 	if (piSpeed.error) {
 		console.error("[pi-speed] 部署失败（不影响启动）:", piSpeed.error);
+	}
+
+	// 内置「自动化控制」扩展：同一部署链路；/wa-cua guide|auto|off 切等级，失败不阻塞启动。
+	const cua = await ensureCuaReady();
+	if (cua.error) {
+		console.error("[cua] 部署失败（不影响启动）:", cua.error);
 	}
 
 	// 迁移旧版 agent 数据（含 name 字段、文件名用内部 name）到 displayName 作 id（幂等）

@@ -13,6 +13,12 @@ import {
   markPiSpeedUninstalled,
   reinstallPiSpeedPackage,
 } from "../pi-speed-deploy";
+import {
+  CUA_PKG_NAME,
+  isCuaInstalled,
+  markCuaUninstalled,
+  reinstallCuaPackage,
+} from "../cua-deploy";
 
 export const registerExtensionRoutes: RouteRegistrar = (
   r,
@@ -43,6 +49,9 @@ export const registerExtensionRoutes: RouteRegistrar = (
     if (b.name === PI_SPEED_PKG_NAME) {
       await markPiSpeedUninstalled();
     }
+    if (b.name === CUA_PKG_NAME) {
+      await markCuaUninstalled();
+    }
     return callApi({ type: "extension:uninstall", name: b.name });
   });
 
@@ -67,6 +76,20 @@ export const registerExtensionRoutes: RouteRegistrar = (
       ok: !result.error,
       error: result.error,
       installed: await isPiSpeedInstalled(),
+    });
+  });
+
+  // 内置「自动化控制」扩展：同上，查询安装状态 / 卸载后一键装回
+  r.add("GET", "/api/extensions/cua", async () =>
+    Response.json({ installed: await isCuaInstalled() }),
+  );
+
+  r.add("POST", "/api/extensions/cua/reinstall", async () => {
+    const result = await reinstallCuaPackage();
+    return Response.json({
+      ok: !result.error,
+      error: result.error,
+      installed: await isCuaInstalled(),
     });
   });
 
