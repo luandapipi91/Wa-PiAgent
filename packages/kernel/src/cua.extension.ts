@@ -2,8 +2,9 @@
 //
 // 用途：让智能体通过 Cua Driver（MIT，用户自行安装）操作本机桌面应用，并用三档等级控制它能做到哪一步：
 //   auto  全部工具可用，智能体自行点击、输入；
-//   guide 只读窗口 + 移动 agent 光标：用文字告诉用户点哪里并把光标移过去，动作类工具不可达；
+//   guide 只读窗口 + 在截图上标注每一步：用文字告诉用户点哪里，动作类工具不可达；
 //   off   不注册驱动、不注入提示词。
+// 默认等级 guide（最安全），用户按需切到 auto。
 //
 // 等级事实源：<rootDir>/wa-cua.json（全局、持久化）。切换入口是斜杠命令 /wa-cua [guide|auto|off]。
 // 指导档的门禁主机制是 pi 的 toolExposure：服务级 hidden + 白名单精确名 direct，
@@ -24,6 +25,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 export type Level = "auto" | "guide" | "off";
 export const LEVELS: readonly Level[] = ["auto", "guide", "off"];
+/** 默认等级（用户拍板：升级/新装后默认开启且为指导档，最安全） */
+export const DEFAULT_LEVEL: Level = "guide";
 export const LEVEL_FILE_NAME = "wa-cua.json";
 /** 注册到 pi 的 MCP 服务名；工具命名空间即 mcp__cua_driver__* */
 export const MCP_SERVER_NAME = "cua-driver";
@@ -115,7 +118,7 @@ export function levelFilePath(rootDir: string): string {
 	return join(rootDir, LEVEL_FILE_NAME);
 }
 
-/** 读等级；任何读取/解析失败一律按 auto（默认档）处理，绝不抛错。 */
+/** 读等级；任何读取/解析失败一律按默认档（指导）处理，绝不抛错。 */
 export function readLevel(rootDir: string): Level {
 	try {
 		const raw = readFileSync(levelFilePath(rootDir), "utf8");
@@ -123,9 +126,9 @@ export function readLevel(rootDir: string): Level {
 		const level = parsed?.level;
 		return typeof level === "string" && LEVELS.includes(level as Level)
 			? (level as Level)
-			: "auto";
+			: DEFAULT_LEVEL;
 	} catch {
-		return "auto";
+		return DEFAULT_LEVEL;
 	}
 }
 

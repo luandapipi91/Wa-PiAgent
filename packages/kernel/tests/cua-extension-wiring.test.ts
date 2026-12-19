@@ -201,7 +201,7 @@ test("off：不注册、不注入、状态条「关闭」；已注册则注销�
 	}
 });
 
-test("驱动缺失：不注册、不注入、状态条红色「驱动未安装」；损坏的等级文件按 auto 不抛错", () => {
+test("驱动缺失：不注册、不注入、状态条红色「驱动未安装」；损坏的等级文件按 guide（默认档）不抛错", () => {
 	const s = setup({ level: "auto" });
 	try {
 		const { ctx, statuses } = fakeCtx();

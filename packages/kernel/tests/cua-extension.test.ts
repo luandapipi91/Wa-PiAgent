@@ -35,22 +35,22 @@ test("parseLevelArg：三参数大小写不敏感；空/非法 → null", () => 
 	expect(parseLevelArg("bogus")).toBeNull();
 });
 
-test("readLevel：缺失/损坏/非法值/路径是目录 → auto；合法值往返", () => {
+test("readLevel：缺失/损坏/非法值/路径是目录 → guide（默认指导档）；合法值往返", () => {
 	const root = mkdtempSync(join(tmpdir(), "wa-cua-"));
 	try {
-		expect(readLevel(root)).toBe("auto"); // 文件缺失
-		writeLevel(root, "guide");
-		expect(readLevel(root)).toBe("guide");
+		expect(readLevel(root)).toBe("guide"); // 文件缺失 → 默认指导档
+		writeLevel(root, "auto");
+		expect(readLevel(root)).toBe("auto"); // 非默认值往返
 		writeFileSync(join(root, "wa-cua.json"), "{ not json");
-		expect(readLevel(root)).toBe("auto"); // 审查重点 1
+		expect(readLevel(root)).toBe("guide"); // 审查重点 1：损坏 → 回落默认指导档
 		writeFileSync(
 			join(root, "wa-cua.json"),
 			JSON.stringify({ level: "xxx" }),
 		);
-		expect(readLevel(root)).toBe("auto");
+		expect(readLevel(root)).toBe("guide");
 		rmSync(join(root, "wa-cua.json"));
 		mkdirSync(join(root, "wa-cua.json"));
-		expect(readLevel(root)).toBe("auto"); // 路径是目录
+		expect(readLevel(root)).toBe("guide"); // 路径是目录
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

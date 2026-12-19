@@ -1383,7 +1383,7 @@ const en = {
 				"Shows live tokens/s and time to first token below the composer (e.g. ~48 tok/s · TTFT 0.9s). Can be uninstalled anytime.",
 			officialCuaName: "Automation control",
 			officialCuaDesc:
-				"Control how far the agent may drive desktop apps on this computer with /wa-cua guide|auto|off (guide: read + point only; auto: full control; off). The current level shows below the composer.",
+				"Control how far the agent may drive desktop apps on this computer with /wa-cua guide|auto|off (guide: annotates steps on a screenshot, never clicks — the default; auto: full control; off). The current level shows below the composer.",
 			installedBadge: "Installed",
 			installTitle: "Install new plugin",
 			repairBtn: "Repair dependencies",
