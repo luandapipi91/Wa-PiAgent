@@ -70,14 +70,14 @@ test("writeLevel：原子写，不留 .tmp-* 残骸，内容为 {\"level\":...}"
 	}
 });
 
-test("exposureFor：guide 服务级 hidden + 白名单精确名 direct；auto 服务级 direct", () => {
+test("exposureFor：guide 服务级 hidden + 白名单精确名 direct；auto 服务级 codemode", () => {
 	const g = exposureFor("guide");
 	expect(g.exposure).toBe("hidden");
 	expect(Object.keys(g.toolExposure!).sort()).toEqual([...GUIDE_TOOLS].sort());
 	for (const v of Object.values(g.toolExposure!)) expect(v).toBe("direct");
 	expect(g.toolExposure!.click).toBeUndefined();
 	const a = exposureFor("auto");
-	expect(a.exposure).toBe("direct");
+	expect(a.exposure).toBe("codemode");
 	expect(a.toolExposure).toBeUndefined();
 });
 
@@ -108,9 +108,15 @@ test("formatStatus：五种情形的文案与颜色", () => {
 	);
 });
 
-test("promptFor：off → undefined；auto/guide 含关键约束", () => {
+test("promptFor：off → undefined；auto/guide 含关键约束（后台不占键鼠 / codemode 先 describeNamespace）", () => {
 	expect(promptFor("off")).toBeUndefined();
+	for (const level of ["auto", "guide"] as const) {
+		expect(promptFor(level)).toContain("不占用用户的鼠标和键盘");
+	}
 	expect(promptFor("auto")).toContain("mcp__cua_driver__");
+	expect(promptFor("auto")).toContain("tools.mcp__cua_driver__");
+	expect(promptFor("auto")).toContain('describeNamespace("mcp__cua_driver")');
+	expect(promptFor("auto")).toContain("codemode");
 	expect(promptFor("auto")).toContain("不可逆操作");
 	expect(promptFor("guide")).toContain("「指导」");
 	expect(promptFor("guide")).toContain("wa_cua_guide");
@@ -389,9 +395,9 @@ test("指导标注图布局：截图区只画红圈+编号徽章（不再有图�
 			expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(2 * GUIDE_BADGE_RADIUS + 2);
 		}
 	}
-	// 徽章默认在标注框右上方外侧（与框留出画箭头的间隙）：1 号锚点 (91,97) 默认红圈 r24 → 徽章中心在 45° 方向距圆心 24+16+12=52 → (128,60)
+	// 徽章默认在标注框右上方外侧（与框留出画箭头的间隙）：1 号锚点 (91,97) 默认红圈 r24 → 徽章中心在 45° 方向距圆心 24+16+20=60 → (133,55)
 	expect(l.frames[0]).toMatchObject({ n: 1, shape: "circle", r: 24, dashed: false });
-	expect(l.badges.find((b) => b.n === 1)).toEqual({ n: 1, x: 128, y: 60 });
+	expect(l.badges.find((b) => b.n === 1)).toEqual({ n: 1, x: 133, y: 55 });
 	// 锚点圈半径/默认样式常量
 	expect(GUIDE_ANCHOR_RADIUS).toBe(24);
 	expect(GUIDE_BADGE_RADIUS).toBe(16);
@@ -517,17 +523,16 @@ test("指导标注图布局：标注框支持圆/椭圆/圆角矩形与虚线，
 		// 每个徽章都有一条连到框边的小箭头
 		expect(frame.arrow).not.toBeNull();
 		const a = frame.arrow!;
-		// 箭头起点在徽章边缘（距徽章圆心 ≈ R+1.5）
-		const startDist = Math.hypot(a.x1 - b.x, a.y1 - b.y);
-		expect(startDist).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
-		expect(startDist).toBeLessThanOrEqual(GUIDE_BADGE_RADIUS + 3);
+		// 箭头线从徽章圆心出发（被徽章盖住，视觉上从数字底部连到框边，中间没有断线）
+		expect(a.x1).toBe(b.x);
+		expect(a.y1).toBe(b.y);
 		// 箭头终点落在框的包围盒上（允许 1.2px 外扩描边余量）
 		expect(a.x2).toBeGreaterThanOrEqual(frame.left - 2);
 		expect(a.x2).toBeLessThanOrEqual(frame.right + 2);
 		expect(a.y2).toBeGreaterThanOrEqual(frame.top - 2);
 		expect(a.y2).toBeLessThanOrEqual(frame.bottom + 2);
-		// 箭头有实际长度（中间留了画箭头的间隙）
-		expect(Math.hypot(a.x2 - a.x1, a.y2 - a.y1)).toBeGreaterThanOrEqual(6);
+		// 箭头有足够长的可见线段（徽章外沿到框边至少 16px 以上，叠上箭头尖清晰可见）
+		expect(Math.hypot(a.x2 - a.x1, a.y2 - a.y1)).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS + 12);
 		// 徽章不压框：徽章中心在框包围盒外
 		const outside = b.x >= frame.right - 1 || b.x <= frame.left + 1 || b.y >= frame.bottom - 1 || b.y <= frame.top + 1;
 		expect(outside).toBe(true);
@@ -542,6 +547,53 @@ test("指导标注图布局：标注框支持圆/椭圆/圆角矩形与虚线，
 	expect(svg).toContain('<marker id="waBadgeArrow"');
 	expect(svg.match(/class="wa-arrow" data-step="/g)).toHaveLength(6);
 	expect(svg.match(/marker-end="url\(#waBadgeArrow\)"/g)).toHaveLength(6);
+});
+
+// 用户最新一版截图（2026-12-19 09:17，腾讯文档使用教程，9 步都带 w/h + shape:rect）——徽章一度压到别的步骤的框上
+const LATEST_STEPS = [
+	{ n: 1, x: 92, y: 98, w: 159, h: 31, shape: "rect" as const, note: "新建文档：点左侧蓝色「新建」→ 选在线文档 / 表格 / 幻灯片 / 智能文档等，从空白开始" },
+	{ n: 2, x: 730, y: 129, w: 340, h: 67, shape: "rect" as const, note: "套用模板：不想从零写？点「模板」，按场景挑现成模板直接编辑" },
+	{ n: 3, x: 92, y: 138, w: 159, h: 31, shape: "rect" as const, note: "上传本地文件：点「上传」，把电脑里的 Word / Excel / PPT / PDF 转成在线文档" },
+	{ n: 4, x: 741, y: 56, w: 1060, h: 32, shape: "rect" as const, note: "搜索：在顶部搜索框输入关键词，可搜文档、模板、文库和工具" },
+	{ n: 5, x: 242, y: 195, w: 61, h: 25, shape: "rect" as const, note: "最近文档 & 收藏：默认列出最近查看的文件，点文件名即可打开；切到旁边「收藏」看标星文档" },
+	{ n: 6, x: 1219, y: 195, w: 58, h: 25, shape: "rect" as const, note: "筛选：文件多时点「筛选」，按类型、所有者、时间等缩小范围" },
+	{ n: 7, x: 92, y: 241, w: 159, h: 28, shape: "rect" as const, note: "云盘：点「云盘」按文件夹管理文档（可新建、移动、共享），左侧小箭头可展开子目录" },
+	{ n: 8, x: 92, y: 303, w: 159, h: 28, shape: "rect" as const, note: "回收站：文件误删了到这里找回；确认不要的文档也可在此彻底删除" },
+	{ n: 9, x: 1424, y: 745, w: 249, h: 40, shape: "rect" as const, note: "AI 助手：在右侧输入框描述需求（如“帮我写本周周报”），回车或点发送即可生成 / 处理" },
+];
+
+test("指导标注图布局：徽章避让所有步骤的标注框（用户最新 9 步 rect 数据，不再出现数字压到别的框上）；箭头线从数字连到框边", async () => {
+	const { layoutGuide, GUIDE_BADGE_RADIUS } = await import("../src/cua.extension");
+	const l = layoutGuide({ width: 1568, height: 845, steps: LATEST_STEPS });
+	expect(l.frames).toHaveLength(9);
+	const distToFrame = (x: number, y: number, f: (typeof l.frames)[number]) => {
+		const nx = Math.min(Math.max(x, f.left), f.right);
+		const ny = Math.min(Math.max(y, f.top), f.bottom);
+		return Math.hypot(x - nx, y - ny);
+	};
+	for (const b of l.badges) {
+		const own = l.frames.find((f) => f.n === b.n)!;
+		// 徽章不压自己的框
+		expect(distToFrame(b.x, b.y, own)).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
+		// 也不压任何别的步骤的框（修复：用户截图里 1/2/7 号徽章曾压到搜索框/最近文档框）
+		for (const other of l.frames) {
+			if (other === own) continue;
+			expect(distToFrame(b.x, b.y, other)).toBeGreaterThanOrEqual(GUIDE_BADGE_RADIUS);
+		}
+		// 箭头线从徽章圆心连到框边，长度足够（> 徽章半径，保证框和数字之间有一截清楚的连线+箭头）
+		const a = own.arrow!;
+		expect(a).not.toBeNull();
+		expect(a.x1).toBe(b.x);
+		expect(a.y1).toBe(b.y);
+		expect(Math.hypot(a.x2 - a.x1, a.y2 - a.y1)).toBeGreaterThan(GUIDE_BADGE_RADIUS + 10);
+	}
+	// 徽章两两不重叠
+	for (let i = 0; i < l.badges.length; i++) {
+		for (let j = i + 1; j < l.badges.length; j++) {
+			const a = l.badges[i]!, b = l.badges[j]!;
+			expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(2 * GUIDE_BADGE_RADIUS + 2);
+		}
+	}
 });
 
 test("createWindowControl：非 Windows 平台不动窗口（restore 返回未恢复、minimize 不抛错）", async () => {

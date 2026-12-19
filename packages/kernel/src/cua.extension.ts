@@ -1,7 +1,7 @@
 // cua.extension.ts —— wa-pi 内置「自动化控制」扩展。
 //
 // 用途：让智能体通过 Cua Driver（MIT，用户自行安装）操作本机桌面应用，并用三档等级控制它能做到哪一步：
-//   auto  全部工具可用，智能体自行点击、输入；
+//   auto  全部工具可用（codemode 曝光，脚本以 tools.mcp__cua_driver__* 调用），智能体自行点击、输入；
 //   guide 只读窗口 + 在截图上标注每一步：用文字告诉用户点哪里，动作类工具不可达；
 //   off   不注册驱动、不注入提示词。
 // 默认等级 guide（最安全），用户按需切到 auto。
@@ -42,6 +42,9 @@ export const LEVEL_FILE_NAME = "wa-cua.json";
 /** 注册到 pi 的 MCP 服务名；工具命名空间即 mcp__cua_driver__* */
 export const MCP_SERVER_NAME = "cua-driver";
 export const MCP_TOOL_PREFIX = "mcp__cua_driver__";
+/** 服务器简介：codemode 曝光下出现在 mcp_servers 提示词段与 describeNamespace 结果里 */
+export const SERVER_DESCRIPTION =
+	"在后台操作本机桌面应用：读取窗口控件树与截图、点击、输入、滚动（Cua Driver）";
 /** 扩展状态条 key */
 export const STATUS_KEY = "waCua";
 /** 注入系统提示词的段名 */
@@ -160,11 +163,12 @@ export function writeLevel(rootDir: string, level: Level): void {
 
 /**
  * 按等级生成 MCP 注册配置的曝光部分。
+ * auto：服务级 codemode（与 ta-computer-use 一致）——工具不进模型工具表，只在 codemode 脚本里
+ *   以 tools.mcp__cua_driver__* 调用（先 describeNamespace 看用法），脚本内可循环/条件/裁剪返回。
  * guide：服务级 hidden，只有白名单精确名 direct（pi 解析顺序：精确名 → 模式 → 服务级）。
- * auto：服务级 direct。
  */
 export function exposureFor(level: Level): {
-	exposure: "direct" | "hidden";
+	exposure: "codemode" | "hidden";
 	toolExposure?: Record<string, "direct">;
 } {
 	if (level === "guide") {
@@ -172,7 +176,7 @@ export function exposureFor(level: Level): {
 		for (const t of GUIDE_TOOLS) toolExposure[t] = "direct";
 		return { exposure: "hidden", toolExposure };
 	}
-	return { exposure: "direct" };
+	return { exposure: "codemode" };
 }
 
 /** truecolor 前景色包裹（与 pi-speed 同款，AnsiText 支持）。 */
@@ -213,9 +217,9 @@ export function formatStatus(view: StatusView): string {
 }
 
 const PROMPT_COMMON =
-	'你可以通过 Cua Driver 操作这台电脑上的桌面应用。工具在 mcp__cua_driver__* 命名空间（首次使用先 describeNamespace("mcp__cua_driver")）。只在任务确实需要桌面应用时使用。对某个窗口动手前先调 get_window_state 读取控件树和截图，按名称/角色定位控件；每次动作后根据返回的 effect 与 escalation 决定是否重读窗口。';
+	"Cua Driver 在后台操作这台电脑上的桌面应用，不占用用户的鼠标和键盘。只在任务确实需要桌面应用时使用。对某个窗口动手前先调 get_window_state 读取控件树和截图，按名称/角色定位控件；每次动作后根据返回的 effect 与 escalation 决定是否重读窗口。";
 const PROMPT_AUTO =
-	"当前等级为「自动」：全部工具可用，你可以自行点击、输入、滚动。不可逆操作（删除、发送、提交、支付）先向用户确认再执行。";
+	'当前等级为「自动」：全部工具可用，你可以自行点击、输入、滚动。工具在 mcp__cua_driver__* 命名空间，通过 codemode 脚本以 tools.mcp__cua_driver__* 调用；首次使用先在脚本里 describeNamespace("mcp__cua_driver") 查看工具和用法。不可逆操作（删除、发送、提交、支付）先向用户确认再执行。';
 const PROMPT_GUIDE =
 	"当前等级为「指导」：你不能点击、输入、滚动、拖拽或运行脚本（这些工具未注册）。用户让你做的操作，由你把每一步标在一张窗口截图上、让用户自己点。每次指导严格按下面做：\n" +
 	"1. 不需要把窗口切到前台，也不要让用户去操作窗口：get_window_state 直接读取窗口（含截图与控件树），窗口被遮挡、不在前台、甚至最小化（list_windows 显示 [off-screen] 时也照读）都能读——最小化的窗口会在后台自动临时恢复、截图后再恢复最小化，全程不切前台、不抢焦点。只有应用还没打开时才用 launch_app（可以打开应用，但不要在里面点任何东西）。\n" +
@@ -403,7 +407,7 @@ export const GUIDE_BADGE_RADIUS = 16;
 /** 红框与控件边界之间的留白 */
 export const GUIDE_FRAME_PADDING = 6;
 /** 徽章与框边之间的间隙（正好留给连接小箭头） */
-export const GUIDE_BADGE_GAP = 12;
+export const GUIDE_BADGE_GAP = 20;
 /** 右侧说明面板：条目编号徽章半径 */
 export const GUIDE_PANEL_BADGE_RADIUS = 15;
 /** 右侧说明面板：标题字号（红字粗体） */
@@ -539,6 +543,13 @@ function clampNumber(v: number, lo: number, hi: number): number {
 
 function positiveNumber(v: unknown): number | null {
 	return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/** 点（圆心）到矩形的最短距离 */
+function pointRectDistance(px: number, py: number, r: { x: number; y: number; width: number; height: number }): number {
+	const nx = clampNumber(px, r.x, r.x + r.width);
+	const ny = clampNumber(py, r.y, r.y + r.height);
+	return Math.hypot(px - nx, py - ny);
 }
 
 const num = (v: number) => String(Math.round(v * 10) / 10);
@@ -697,8 +708,23 @@ function placeBadges(frames: GuideFrameLayout[], W: number, H: number): GuideBad
 	const placed: GuideBadgeLayout[] = [];
 	const inBounds = (x: number, y: number) =>
 		x >= R + GUIDE_EDGE && x <= W - R - GUIDE_EDGE && y >= R + GUIDE_EDGE && y <= H - R - GUIDE_EDGE;
-	const fits = (x: number, y: number): boolean => {
+	const fits = (selfFrame: GuideFrameLayout, x: number, y: number): boolean => {
 		if (!inBounds(x, y)) return false;
+		// 不压其它步骤的标注框（自己的框由「框外沿法线外扩」的几何保证不会压）
+		for (const other of frames) {
+			if (other === selfFrame) continue;
+			if (
+				pointRectDistance(x, y, {
+					x: other.left,
+					y: other.top,
+					width: other.right - other.left,
+					height: other.bottom - other.top,
+				}) < R + 4
+			) {
+				return false;
+			}
+		}
+		// 不与其它编号徽章重叠
 		for (const b of placed) {
 			if (Math.hypot(x - b.x, y - b.y) < 2 * R + 4) return false;
 		}
@@ -718,7 +744,7 @@ function placeBadges(frames: GuideFrameLayout[], W: number, H: number): GuideBad
 				const d = frameBoundaryDistance(frame, rad) + startGap + extra;
 				const bx = Math.round(frame.cx + Math.cos(rad) * d);
 				const by = Math.round(frame.cy + Math.sin(rad) * d);
-				if (fits(bx, by)) {
+				if (fits(frame, bx, by)) {
 					chosen = { x: bx, y: by };
 					break outer;
 				}
@@ -749,9 +775,8 @@ function frameArrow(frame: GuideFrameLayout, badge: GuideBadgeLayout): { x1: num
 	const boundary = frameBoundaryDistance(frame, Math.atan2(dy, dx));
 	const ex = frame.cx + ux * (boundary + 1.2);
 	const ey = frame.cy + uy * (boundary + 1.2);
-	const sx = badge.x - ux * (GUIDE_BADGE_RADIUS + 1.5);
-	const sy = badge.y - uy * (GUIDE_BADGE_RADIUS + 1.5);
-	return { x1: Math.round(sx * 10) / 10, y1: Math.round(sy * 10) / 10, x2: Math.round(ex * 10) / 10, y2: Math.round(ey * 10) / 10 };
+	// 起点放在徽章圆心（藏在徽章下面，徽章画在箭头之上）——视觉上一条线从数字底部连到框边箭头
+	return { x1: badge.x, y1: badge.y, x2: Math.round(ex * 10) / 10, y2: Math.round(ey * 10) / 10 };
 }
 
 /**
@@ -861,7 +886,7 @@ export function renderGuideSvg(opts: {
 		`<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="${totalHeight}" viewBox="0 0 ${totalWidth} ${totalHeight}">`,
 	);
 	parts.push(
-		`<defs><marker id="waBadgeArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#ef4444"/></marker></defs>`,
+		`<defs><marker id="waBadgeArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#ef4444"/></marker></defs>`,
 	);
 	// 白底（右侧面板/条目多时下方留白都用它）
 	parts.push(`<rect x="0" y="0" width="${totalWidth}" height="${totalHeight}" fill="#ffffff"/>`);
@@ -1547,6 +1572,7 @@ function applyLevel(
 				pi.registerMcpServer(MCP_SERVER_NAME, {
 					command: driver,
 					args: ["mcp"],
+					description: SERVER_DESCRIPTION,
 					...exposureFor(level),
 				});
 				registeredLevel.value = level;
