@@ -500,6 +500,8 @@ function setupInstall(opts: {
 		return commands.length > 0 ? driverAfter : null;
 	};
 	let commandOpts: any = null;
+	const unregistered: string[] = [];
+	const perm = { ok: opts.permissions ?? true };
 	const api = {
 		on: (e: string, fn: any) => {
 			handlers.set(e, fn);
@@ -512,7 +514,9 @@ function setupInstall(opts: {
 		registerMcpServer: (_n: string, config: any) => {
 			registered.push(config);
 		},
-		unregisterMcpServer: () => {},
+		unregisterMcpServer: (n: string) => {
+			unregistered.push(n);
+		},
 		getMcpServers: () => [],
 	} as never;
 	cuaExtension(api, {
@@ -521,7 +525,7 @@ function setupInstall(opts: {
 		platform: opts.platform ?? "win32",
 		scriptsDir,
 		timeoutMs: opts.timeoutMs,
-		permissionsStatusFn: () => opts.permissions ?? true,
+		permissionsStatusFn: () => perm.ok,
 		fetchFn: (async () => new Response(JSON.stringify(MANIFEST))) as never,
 		spawnFn: (cmd: any) => {
 			commands.push(cmd);
@@ -539,7 +543,7 @@ function setupInstall(opts: {
 			await new Promise((r) => setTimeout(r, 5));
 		}
 	};
-	return { root, env, commands, registered, fire, waitFor, handlers, locateCalls: () => locateCalls, commandOpts: () => commandOpts };
+	return { root, env, commands, registered, fire, waitFor, handlers, locateCalls: () => locateCalls, commandOpts: () => commandOpts, unregistered, perm };
 }
 
 test("session_start：缺驱动 + win32 → 后台自动安装；桩脚本退出 0 且之后找到驱动 → done、failures 归零", async () => {
@@ -663,4 +667,36 @@ test("/wa-cua install：进行中提示；否则触发安装并提示「已开�
 	const { ctx: ctx2, notices: n2 } = fakeCtx();
 	await c2.handler("", ctx2);
 	expect(n2.at(-1)).toContain("安装完成但未找到");
+});
+
+test("macOS 未授权：无参输出给授权指引而不是「卸载其它扩展」；权限被撤后已注册的 MCP 注销（审查 Important 3）", async () => {
+	const s = setupInstall({ platform: "darwin", permissions: false });
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await s.waitFor(() => s.commands.length === 2);
+	const { ctx, notices } = fakeCtx();
+	await s.commandOpts().handler("", ctx);
+	expect(notices.at(-1)).toContain("授权");
+	expect(notices.at(-1)).not.toContain("ta-computer-use");
+	// 已注册后权限被撤：下一次 before_agent_start 应注销 MCP
+	const s2 = setupInstall({ platform: "darwin", permissions: true });
+	s2.fire("session_start", {}, fakeCtx().ctx);
+	await s2.waitFor(() => readInstallProgress(s2.root)?.state === "done");
+	s2.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, fakeCtx().ctx);
+	expect(s2.registered.length).toBe(1);
+	expect(s2.unregistered).toHaveLength(0);
+	s2.perm.ok = false;
+	const { ctx: ctx3, statuses } = fakeCtx();
+	s2.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, ctx3);
+	expect(statuses.at(-1)?.[1]).toContain("驱动需授权");
+	expect(s2.unregistered).toEqual(["cua-driver"]);
+});
+
+test("macOS 未授权时不注入提示词：sections 里的 wa_cua 被删掉（模型不该被告知有桌面工具）", () => {
+	const s = setupInstall({ platform: "darwin", permissions: false });
+	s.fire("session_start", {}, fakeCtx().ctx);
+	s.perm.ok = false;
+	const { ctx } = fakeCtx();
+	const ev = { systemPromptOptions: { sections: { wa_cua: "旧内容" } as Record<string, string> } };
+	s.fire("before_agent_start", ev, ctx);
+	expect(ev.systemPromptOptions.sections.wa_cua).toBeUndefined();
 });

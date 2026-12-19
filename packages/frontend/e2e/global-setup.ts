@@ -302,10 +302,12 @@ async function globalSetup() {
 			WA_PI_SKIP_AGENT_SEED: "1",
 			// 内置「自动化控制」：镜像指向本地假镜像、脚本目录指向桩脚本 → E2E 里确定性地走一遍
 			// 「后台安装 → 桩脚本成功退出但未装真驱动 → 进度 failed（未找到驱动）」，不碰 OSS 与真驱动
-			WA_CUA_DRIVER_MIRROR_URL: `http://127.0.0.1:${E2E_CUA_MIRROR_PORT}/`,
+			WA_CUA_DRIVER_MIRROR_URL: `http://127.0.0.1:${E2E_CUA_MIRROR_PORT}/cua-driver/`,
 			WA_CUA_DRIVER_SCRIPTS_DIR: CUA_STUBS_DIR,
 			// 驱动查找强制「未安装」：本机若装了真驱动，安装流程否则不会被走到
 			WA_CUA_DRIVER_FORCE_MISSING: "1",
+			// 桩脚本每次运行追加一行到此文件，E2E 据此断言假镜像 + 桩链路真的被走到
+			WA_CUA_E2E_STUB_MARKER: join(E2E_WA_PI_DIR, "cua-stub-runs.txt"),
 			// 开启渠道 mock 适配器 + mock 测试端点，供 channels.spec.ts 全链路 E2E
 			WA_PI_CHANNELS_MOCK: "1",
 			// embedding 模型目录（显式声明意图，实际由下方 ...process.env 透传）：E2E 可指向

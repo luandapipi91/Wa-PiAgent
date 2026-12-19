@@ -3,6 +3,7 @@
 // 三档提示词、驱动查找（审查重点 4：WA_CUA_DRIVER 显式即裁决、路径含空格/中文原样返回）、根目录解析。
 import { test, expect } from "bun:test";
 import {
+	existsSync,
 	mkdtempSync,
 	readdirSync,
 	mkdirSync,
@@ -439,4 +440,78 @@ test("locateDriver：WA_CUA_DRIVER_FORCE_MISSING=1 时恒为未安装（E2E 在�
 	expect(
 		locateDriver({ WA_CUA_DRIVER_FORCE_MISSING: "1", WA_CUA_DRIVER: "C:/real/cua-driver.exe" }, "win32", () => true),
 	).toBeNull();
+});
+
+test("镜像门：loopback 的 http（127.0.0.1 / localhost）放行供假镜像测试，其余 http 仍拒绝（审查 Important 1）", async () => {
+	const { installCuaDriverNow } = await import("../src/cua.extension");
+	const manifest = {
+		version: "0.73.7",
+		tag: "cua-driver-rs-v0.73.7",
+		assets: { win32: "cua-driver-rs-0.73.7-windows-x86_64.zip", darwin: "cua-driver-rs-0.73.7-darwin-universal.tar.gz" },
+	};
+	const mk = (mirrorUrl: string) => {
+		const root = mkdtempSync(join(tmpdir(), "wa-cua-mirror-"));
+		const scriptsDir = join(root, "scripts");
+		mkdirSync(scriptsDir, { recursive: true });
+		for (const f of ["install.ps1", "_install-common.psm1", "install.sh", "_install-rust.sh", "_install-common.sh"])
+			writeFileSync(join(scriptsDir, f), "# stub\n", "utf8");
+		let fetches = 0;
+		const deps = {
+			rootDir: root, platform: "win32" as const, env: {}, mirrorUrl, scriptsDir,
+			fetchFn: (async () => { fetches++; return new Response(JSON.stringify(manifest)); }) as never,
+			spawnFn: () => ({ exited: Promise.resolve(0), kill: () => {} }) as never,
+			now: () => 1, locateDriver: () => "C:/fake/cua-driver.exe",
+		};
+		return { root, deps, fetches: () => fetches };
+	};
+	for (const ok of ["http://127.0.0.1:9787/", "http://localhost:9787/", "https://oss.wapiagent.top/cua-driver/"]) {
+		const t = mk(ok);
+		const r = await installCuaDriverNow(t.deps as never);
+		expect(r.state).toBe("done");
+		expect(t.fetches()).toBe(1);
+	}
+	const bad = mk("http://insecure.example/");
+	const r = await installCuaDriverNow(bad.deps as never);
+	expect(r.state).toBe("failed");
+	expect(bad.fetches()).toBe(0);
+});
+
+test("跨进程互斥：新鲜的锁文件在 → 不发请求不启动、进度不动、不计失败；过期锁 → 清掉后继续（审查 Important 2）", async () => {
+	const { installCuaDriverNow, installLockPath } = await import("../src/cua.extension");
+	const manifest = {
+		version: "0.73.7",
+		tag: "cua-driver-rs-v0.73.7",
+		assets: { win32: "cua-driver-rs-0.73.7-windows-x86_64.zip", darwin: "cua-driver-rs-0.73.7-darwin-universal.tar.gz" },
+	};
+	const mk = (root: string, nowMs: number) => {
+		const scriptsDir = join(root, "scripts");
+		mkdirSync(scriptsDir, { recursive: true });
+		for (const f of ["install.ps1", "_install-common.psm1", "install.sh", "_install-rust.sh", "_install-common.sh"])
+			writeFileSync(join(scriptsDir, f), "# stub\n", "utf8");
+		let fetches = 0;
+		const deps = {
+			rootDir: root, platform: "win32" as const, env: {}, mirrorUrl: "https://oss.wapiagent.top/cua-driver/", scriptsDir,
+			fetchFn: (async () => { fetches++; return new Response(JSON.stringify(manifest)); }) as never,
+			spawnFn: () => ({ exited: Promise.resolve(0), kill: () => {} }) as never,
+			now: () => nowMs, locateDriver: () => "C:/fake/cua-driver.exe",
+		};
+		return { deps, fetches: () => fetches };
+	};
+	// 新鲜锁：另一进程正在安装
+	const root1 = mkdtempSync(join(tmpdir(), "wa-cua-lock-"));
+	writeFileSync(installLockPath(root1), new Date(9_999_000).toISOString());
+	writeFileSync(join(root1, "cua-driver-install.json"), JSON.stringify({ state: "installing", startedAt: "x", updatedAt: new Date(9_999_000).toISOString(), failures: 0 }));
+	const t1 = mk(root1, 10_000_000);
+	const r1 = await installCuaDriverNow(t1.deps as never);
+	expect(t1.fetches()).toBe(0);
+	expect(r1.state).toBe("installing");
+	expect(existsSync(installLockPath(root1))).toBe(true);
+	// 过期锁（写入时间早于超时）→ 清掉并继续
+	const root2 = mkdtempSync(join(tmpdir(), "wa-cua-lock-"));
+	writeFileSync(installLockPath(root2), new Date(10_000_000 - 11 * 60_000).toISOString());
+	const t2 = mk(root2, 10_000_000);
+	const r2 = await installCuaDriverNow(t2.deps as never);
+	expect(r2.state).toBe("done");
+	expect(t2.fetches()).toBe(1);
+	expect(existsSync(installLockPath(root2))).toBe(false); // 完成后释放
 });

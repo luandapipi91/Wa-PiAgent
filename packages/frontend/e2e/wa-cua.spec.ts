@@ -1,6 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { E2E_WS_PORT } from "../playwright.config";
+import { E2E_WA_PI_DIR, E2E_WS_PORT } from "../playwright.config";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	createProject,
 	saveProvider,
@@ -212,11 +214,18 @@ test.describe.serial("内置「自动化控制」插件 /wa-cua", () => {
 		await expect(notice(page, "安装失败", "/wa-cua install")).toBeVisible({
 			timeout: 20_000,
 		});
+		// 假镜像 + 桩确实被走到：前面 3 个会话各触发一次自动安装，桩各追加一行
+		const marker = join(E2E_WA_PI_DIR, "cua-stub-runs.txt");
+		const runs = () => (existsSync(marker) ? readFileSync(marker, "utf8").split("\n").filter(Boolean).length : 0);
+		await expect.poll(runs).toBeGreaterThanOrEqual(3);
+		const before = runs();
 		// 手动 install 绕过失败计数门，重新触发（桩脚本再次"装完"→ 仍找不到驱动）
 		await textbox.fill("/wa-cua install");
 		await page.keyboard.press("Escape");
 		await page.getByTestId("composer-send").click();
 		await expect(notice(page, "已开始安装")).toBeVisible({ timeout: 20_000 });
+		// 手动 install 后桩再跑一次
+		await expect.poll(runs).toBe(before + 1);
 		await expect(page.getByTestId("ext-status-bar")).toContainText(
 			/自动化 · 驱动(安装中…|未安装|安装失败)/,
 			{ timeout: 20_000 },
