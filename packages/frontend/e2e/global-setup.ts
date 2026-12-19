@@ -260,6 +260,8 @@ async function globalSetup() {
 			WA_PI_DIR: E2E_WA_PI_DIR,
 			WA_PI_WS_PORT: String(E2E_WS_PORT),
 			WA_PI_SKIP_AGENT_SEED: "1",
+			// 内置「自动化控制」：驱动查找「显式即裁决」，指向不存在路径 → E2E 里确定性地落在「驱动未安装」分支
+			WA_CUA_DRIVER: join(E2E_WA_PI_DIR, "missing-cua-driver.exe"),
 			// 开启渠道 mock 适配器 + mock 测试端点，供 channels.spec.ts 全链路 E2E
 			WA_PI_CHANNELS_MOCK: "1",
 			// embedding 模型目录（显式声明意图，实际由下方 ...process.env 透传）：E2E 可指向
@@ -298,12 +300,38 @@ async function globalSetup() {
 		const ok = await checkPort(E2E_WS_PORT);
 		if (ok) {
 			writeFileSync(join(E2E_WA_PI_DIR, ".kernel-pid"), String(child.pid));
+			await disableCuaBuiltin();
 			return;
 		}
 		await new Promise((r) => setTimeout(r, 300));
 	}
 	child.kill();
 	throw new Error(`E2E kernel 启动超时（端口 ${E2E_WS_PORT} 未监听）`);
+}
+
+// 内置「自动化控制」插件（@wa-pi/cua）：E2E 环境默认禁用——它会在每个会话的扩展状态栏常驻一项，
+// 会打破 extension-hot-reload.spec.ts「卸载后 ext-status-bar 消失」的断言；wa-cua.spec.ts 自行启用并在结束时禁用。
+// 等 seed 完成后再切（启动时 seed 与监听几乎同时，直接切可能 404）；插件缺席只警告不中止。
+async function disableCuaBuiltin(): Promise<void> {
+	const base = `http://127.0.0.1:${E2E_WS_PORT}`;
+	const deadline = Date.now() + 15000;
+	while (Date.now() < deadline) {
+		const list = (await fetch(`${base}/api/extensions`)
+			.then((r) => r.json())
+			.catch(() => null)) as {
+			packages?: Array<{ name: string }>;
+		} | null;
+		if (list?.packages?.some((p) => p.name === "@wa-pi/cua")) {
+			await fetch(`${base}/api/extensions/toggle`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ name: "@wa-pi/cua", enabled: false }),
+			}).catch(() => {});
+			return;
+		}
+		await new Promise((r) => setTimeout(r, 300));
+	}
+	console.warn("[e2e] 内置「自动化控制」插件未出现在 /api/extensions，跳过默认禁用");
 }
 
 // kernel 已去 WS 化（SSE /api/events + REST /api/*），用 HTTP 探活代替 WebSocket
