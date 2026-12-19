@@ -9,7 +9,7 @@ import {
 	writeFile,
 	mkdir,
 } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -108,4 +108,24 @@ test("清理", async () => {
 	const dirs = await readdir(tmpdir());
 	const mine = dirs.filter((d) => d.startsWith("wa-cua-deploy-"));
 	for (const d of mine) await rm(join(tmpdir(), d), { recursive: true, force: true });
+});
+
+test("部署：5 份官方安装脚本（编译期内嵌）随扩展写到 pi-extensions/cua/cua-driver/，内容为真实脚本", async () => {
+	const s = await setup();
+	await ensureCuaReady({ rootDir: s.root, sourceFile: s.sourceFile });
+	const dir = join(s.extDir, "cua-driver");
+	const expectHead: Record<string, string> = {
+		"install.ps1": "# cua-driver-rs installer",
+		"_install-common.psm1": "# _install-common.psm1",
+		"install.sh": "#!/bin/bash",
+		"_install-rust.sh": "#!/usr/bin/env bash",
+		"_install-common.sh": "# _install-common.sh",
+	};
+	for (const [f, head] of Object.entries(expectHead)) {
+		const content = readFileSync(join(dir, f), "utf8");
+		expect(content.startsWith(head)).toBe(true);
+		expect(content.length).toBeGreaterThan(1000);
+	}
+	// pi-speed 不受影响：没有附加文件目录
+	expect(existsSync(join(s.root, "pi-extensions", "pi-speed", "extras"))).toBe(false);
 });

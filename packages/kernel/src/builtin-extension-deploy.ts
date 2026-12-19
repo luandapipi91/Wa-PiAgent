@@ -29,6 +29,10 @@ export interface BuiltinExtensionSpec {
 	description: string;
 	/** 扩展入口源文件名：dev 下与本模块同目录，打包下在 assets/ 平铺 */
 	sourceFileName: string;
+	/** 随扩展部署的附加文件：文件名 → 全文（编译期内嵌为字符串）；缺省无 */
+	extraFiles?: Readonly<Record<string, string>>;
+	/** 附加文件部署到 <extDir>/ 下的子目录名；缺省 "extras" */
+	extraSubdir?: string;
 	/** 一次性 seed 标记文件名（相对 <rootDir>） */
 	seedMarker: string;
 	/**
@@ -113,7 +117,7 @@ export async function isBuiltinInstalled(
 	);
 }
 
-/** 把扩展入口与 package.json 写入目标目录（幂等，内容随源刷新）。 */
+/** 把扩展入口与 package.json 写入目标目录（幂等，内容随源刷新）；附加文件写到 <extDir>/<extraSubdir>/。 */
 async function deployFiles(
 	spec: BuiltinExtensionSpec,
 	extDir: string,
@@ -128,6 +132,9 @@ async function deployFiles(
 		pi: { extensions: ["./index.ts"] },
 	};
 	await writeAtomic(join(extDir, "package.json"), JSON.stringify(pkg, null, 2));
+	for (const [name, content] of Object.entries(spec.extraFiles ?? {})) {
+		await writeAtomic(join(extDir, spec.extraSubdir ?? "extras", name), content);
+	}
 }
 
 /**
