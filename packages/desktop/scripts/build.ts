@@ -141,6 +141,9 @@ function ensureSqliteDylib(arch: TargetArch) {
   // 强制 bun runtime 执行（与前端 vite --bun 同理）。env 镜像变量已在上方 process.env 设置，
   // bun 子进程继承，electron-builder 仍能走 npmmirror 镜像。
   // 双架构：显式 --x64/--arm64（不依赖构建机默认）；win/linux 不传（固定 x64）。
+  // --publish never：electron-builder 在 CI 环境下默认隐式发布（onTagOrDraft 策略下
+  // isPublish=true，会向 publish.url 直传产物）；本项目发布统一走 publish-oss.ts
+  // （可审计、按顺序先传安装包后传清单），必须显式关掉内置发布。
   const archFlags = target === "mac" ? arches.map((a) => `--${a}`) : [];
   run("bun", [
     "--bun",
@@ -148,6 +151,8 @@ function ensureSqliteDylib(arch: TargetArch) {
     "electron-builder",
     `--${target}`,
     ...archFlags,
+    "--publish",
+    "never",
   ]);
   // 收尾校准：electron-builder 在 afterAllArtifactBuild 之后还会重写 latest-mac.yml，
   // 而 zip 已被 ditto 重打包 → 必须在子进程退出后按文件实际值再校一次（否则 OTA 校验失败）。

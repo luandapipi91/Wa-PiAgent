@@ -92,6 +92,15 @@ test("artifact 覆盖双架构 dmg/zip/blockmap/latest-mac.yml，缺文件即失
 	expect(uploadStep.with["if-no-files-found"]).toBe("error");
 });
 
+test("CI 发布护栏：build.ts 对 electron-builder 显式 --publish never；electron 版本钉死", () => {
+	// electron-builder 在 CI 下默认隐式发布（onTagOrDraft → isPublish=true）→ 必须显式关掉
+	const buildTs = readFileSync(join(import.meta.dir, "..", "scripts", "build.ts"), "utf8");
+	expect(buildTs).toMatch(/electron-builder[\s\S]{0,300}--publish[\s\S]{0,80}never/);
+	// electron-builder 需要精确版本号（范围号在全新安装、无 lockfile 的 CI 上直接报错）
+	const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8"));
+	expect(pkg.devDependencies.electron).toMatch(/^\d+\.\d+\.\d+$/);
+});
+
 test("发布：unsigned 明确拒绝；publish=true 才上传且校验 R2 凭证", () => {
 	const guard = steps.find((s) => s.name === "发布前安全校验")!;
 	expect(guard.if).toContain("inputs.publish");
