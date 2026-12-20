@@ -1,0 +1,152 @@
+# 在 GitHub 托管的 macOS runner 上构建 macOS 安装包（dmg + zip，x64 / arm64）。
+#
+# 为什么不在 Windows 上打：macOS 打包链的多步只有 macOS 能做——
+#   - 签名：codesign / security（scripts/mac-sign.cjs，未签名会 TCC 权限失效 + OTA 断更新）
+#   - zip 重打包：ditto（scripts/after-all-artifact-build.cjs，保 framework 符号链接）
+#   - 图标：sips + iconutil（scripts/generate-icons.sh）
+#   - SQLite dylib：clang -arch（packages/kernel/scripts/build-sqlite-dylib.ts）
+#
+# 手动触发（Actions → Build macOS → Run workflow）。
+#
+# 需要的仓库 Secrets：
+#   MAC_CSC_LINK          发版 Mac 钥匙串里既有自签名证书 "WA PI Agent Self-Signed" 导出的
+#                         .p12（base64 单行：base64 -i cert.p12 | tr -d '\n'）
+#   MAC_CSC_KEY_PASSWORD  导出 p12 时设置的密码
+#   R2_ACCESS_KEY_ID      （仅 publish=true 时需要）发版上传 Cloudflare R2
+#   R2_SECRET_ACCESS_KEY  （仅 publish=true 时需要）
+# 可选仓库 Variables：
+#   MAC_CERT_NAME         证书 Common Name，缺省 "WA PI Agent Self-Signed"
+#
+# ⚠ 必须复用既有自签名证书：已装用户的 Squirrel.Mac 更新校验绑定该证书（certificate root），
+#   换新证书/未签名/ad-hoc 都会让老用户自动更新失败（0.9.1 断更新事故）。
+name: Build macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "目标架构（both 一次出 x64 + arm64）"
+        type: choice
+        default: both
+        options:
+          - both
+          - x64
+          - arm64
+      run_tests:
+        description: "运行全量测试门禁（四包 typecheck + 全部测试，显著拉长构建时间）"
+        type: boolean
+        default: false
+      unsigned:
+        description: "跳过签名（未签名测试包，不可用于发版/自动更新）"
+        type: boolean
+        default: false
+      publish:
+        description: "构建后上传到 OSS 发版（需 R2 secrets；unsigned 时拒绝）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-mac-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-mac:
+    # 托管 macOS runner（随 GitHub 最新稳定镜像，当前为 Apple Silicon；x64 包由 build.ts 交叉编译）
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Bun 1.5.0
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: 安装依赖
+        run: bun install
+
+      - name: 导入 macOS 签名证书
+        if: ${{ !inputs.unsigned }}
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          MAC_CERT_NAME: ${{ vars.MAC_CERT_NAME || 'WA PI Agent Self-Signed' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MAC_CSC_LINK:-}" ] || [ -z "${MAC_CSC_KEY_PASSWORD:-}" ]; then
+            echo "::error::缺少签名证书 secrets（MAC_CSC_LINK / MAC_CSC_KEY_PASSWORD）。从发版 Mac 钥匙串导出既有自签名证书的 p12 并 base64 后存入仓库 Secrets；或勾选 unsigned 先打测试包。"
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          printf '%s' "$MAC_CSC_LINK" | openssl base64 -d -A -out "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          # -A：允许 codesign 无弹窗访问私钥；set-key-partition-list 解除钥匙串授权弹框（CI 无人值守）
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MAC_CSC_KEY_PASSWORD" -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+          security default-keychain -d user -s "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          if ! security find-certificate -c "$MAC_CERT_NAME" -a -p | grep -q "BEGIN CERTIFICATE"; then
+            echo "::error::导入的 p12 里找不到证书 \"$MAC_CERT_NAME\"。若证书名不同请设置仓库变量 MAC_CERT_NAME。"
+            exit 1
+          fi
+          echo "✅ 签名证书已导入：$MAC_CERT_NAME"
+
+      - name: 构建 macOS 安装包
+        env:
+          # 未签名测试包：跳过 mac-sign（ad-hoc/未签名包会让已装用户 OTA 校验失败，禁止发布）
+          WA_PI_SKIP_MAC_SIGN: ${{ inputs.unsigned && '1' || '' }}
+          WA_PI_SELF_SIGNED_CERT: ${{ vars.MAC_CERT_NAME || 'WA PI Agent Self-Signed' }}
+          # GitHub 托管 runner 在海外，直连官方源比 build.ts 默认的 npmmirror 更快
+          # （build.ts 用 ??= 设置，已存在的环境变量优先）
+          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+          ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
+        run: |
+          set -euo pipefail
+          cd packages/desktop
+          ARGS=(--target=mac "--arch=${{ inputs.arch }}")
+          if [ "${{ inputs.run_tests }}" != "true" ]; then ARGS+=(--no-test); fi
+          bun run scripts/build.ts "${ARGS[@]}"
+
+      - name: 读取版本号
+        id: meta
+        run: echo "version=$(bun -e 'console.log(require("./packages/desktop/package.json").version)')" >> "$GITHUB_OUTPUT"
+
+      - name: 上传安装包 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wapi-mac-${{ steps.meta.outputs.version }}-${{ inputs.arch }}${{ inputs.unsigned && '-unsigned' || '' }}
+          path: |
+            packages/desktop/release/latest-mac.yml
+            packages/desktop/release/WaPi-Setup-${{ steps.meta.outputs.version }}-*.dmg
+            packages/desktop/release/WaPi-Setup-${{ steps.meta.outputs.version }}-*.dmg.blockmap
+            packages/desktop/release/WaPi-Setup-${{ steps.meta.outputs.version }}-*.zip
+            packages/desktop/release/WaPi-Setup-${{ steps.meta.outputs.version }}-*.zip.blockmap
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 发布前安全校验
+        if: ${{ inputs.publish && inputs.unsigned }}
+        run: |
+          echo "::error::unsigned 测试包不能发布：未签名/ad-hoc 签名会让已装用户 OTA 更新校验失败（0.9.1 教训）"
+          exit 1
+
+      - name: 上传到 OSS 发版
+        if: ${{ inputs.publish && !inputs.unsigned }}
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::error::缺少 R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY secrets"
+            exit 1
+          fi
+          bun run scripts/publish-oss.ts "${{ steps.meta.outputs.version }}"
