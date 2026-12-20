@@ -67,7 +67,9 @@ jobs:
           bun-version: "1.5.0"
 
       - name: 安装依赖
-        run: bun install
+        # stage-native-assets 按 Node 解析规则从 packages/kernel 找传递依赖 onnxruntime-node / sharp /
+        # @img/colour 等；Bun 隔离布局下这些包只在 .bun 存储里不暴露，必须用 hoisted 布局
+        run: bun install --linker=hoisted
 
       - name: 导入 macOS 签名证书
         if: ${{ !inputs.unsigned }}

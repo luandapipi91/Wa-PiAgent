@@ -38,6 +38,9 @@ test("只支持手动触发；mac 目标在 macOS runner 上构建", () => {
 	expect(job["runs-on"]).toMatch(/^macos-/);
 	expect(steps[1].uses).toMatch(/^oven-sh\/setup-bun@/);
 	expect(steps[1].with["bun-version"]).toBe("1.5.0");
+	// 原生资产 staging 要求传递依赖（onnxruntime-node/sharp 等）可被 Node 解析规则找到 → hoisted 布局
+	const installStep = steps.find((s) => s.name === "安装依赖")!;
+	expect(String(installStep.run)).toContain("bun install --linker=hoisted");
 });
 
 test("dispatch 输入：arch 默认 both（x64+arm64），测试/未签名/发布默认关闭", () => {
