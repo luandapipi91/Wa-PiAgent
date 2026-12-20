@@ -28,15 +28,22 @@ export function openMemoryDb(waPiDir: string): Database {
 
   mkdirSync(waPiDir, { recursive: true });
   const db = new Database(path, { create: true });
-  db.run("PRAGMA journal_mode = WAL");
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run(SCHEMA_SQL);
-  // 结构迁移（内含写 schema_version）：必须在建表后、任何读取前执行，
-  // 且不能先写版本号——否则存量库的旧版本号会被覆盖、迁移被跳过。
-  migrateMemoryDb(db);
-  // 向量列声明是「连接级」的（扩展要求每个新连接重新 init），但量化数据在库内持久化，
-  // 不需要重新 vector_quantize。失败不阻断打开——记忆功能整体仍可用，只是没有语义通道。
-  initVectorColumn(db);
+  try {
+    db.run("PRAGMA journal_mode = WAL");
+    db.run("PRAGMA busy_timeout = 5000");
+    db.run(SCHEMA_SQL);
+    // 结构迁移（内含写 schema_version）：必须在建表后、任何读取前执行，
+    // 且不能先写版本号——否则存量库的旧版本号会被覆盖、迁移被跳过。
+    migrateMemoryDb(db);
+    // 向量列声明是「连接级」的（扩展要求每个新连接重新 init），但量化数据在库内持久化，
+    // 不需要重新 vector_quantize。失败不阻断打开——记忆功能整体仍可用，只是没有语义通道。
+    initVectorColumn(db);
+  } catch (e) {
+    // 打开/迁移中途抛错（如库文件损坏）先关句柄再抛：泄漏的句柄在 Windows 上会把文件钉在
+    // 「待删除」状态（目录 EBUSY 删不掉），与 session-search/db.ts initDb 同款处理。
+    db.close();
+    throw e;
+  }
   cache.set(path, db);
   return db;
 }

@@ -126,10 +126,13 @@ test("client.steer reject → 消息保留在 pending", async () => {
 	await am.prompt(session.id, "运行中", { model: MODEL }); // 置 busy
 	fake!.nextSteerError = new Error("EPIPE: rpc 写失败");
 	await am.steerMessage(session.id, "引导消息");
-	// steer 的 catch 链是异步的，让出宏任务
-	await new Promise((r) => setTimeout(r, 20));
-	const pendings = await listAll(session.id);
-	const steerEntry = pendings.find((e) => e.text === "引导消息");
+	// steer 的 catch 链是异步的，且 markPendingFailed 是一次 WAL 读→写（磁盘 I/O）：
+	// 不能固定睡 20ms 就断言（负载高时 I/O 未完成 → failures 仍为 0，全量批里间歇性红），轮询等它落盘
+	await until(async () => {
+		const e = (await listAll(session.id)).find((p) => p.text === "引导消息");
+		return !!e && e.failures === 1;
+	});
+	const steerEntry = (await listAll(session.id)).find((e) => e.text === "引导消息");
 	expect(steerEntry).toBeDefined(); // 消息保留，未丢失
 	expect(steerEntry!.failures).toBe(1); // 失败次数 +1
 });

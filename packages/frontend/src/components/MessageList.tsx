@@ -71,6 +71,7 @@ import { OutputsTab } from "./blocks/OutputsTab";
 import {
 	togglePreservingViewport,
 	isViewportToggleInFlight,
+	registerViewportFollowGuard,
 } from "./blocks/toggleViewport";
 import { ToolCallsSegment } from "./blocks/ToolCallNested";
 import { AnsiText } from "./ui/AnsiText";
@@ -1134,11 +1135,15 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 		// 最小位移阈值：无输入标记时，几 px 的 scrollTop 回退是虚拟列表测量收敛的微调
 		// （实测进入会话贴底后还有 2px 回正，maxScrollTop 不变），不是用户上翻；有输入
 		// 标记时只要回退就按用户意图处理（缓慢拖滚动条 1px 也算）。
+		// 「回落后仍贴底」不算上翻：用户上翻必然离底，而贴底跟随中收起卡片时内容收缩、
+		// 浏览器把 scrollTop clamp 到新底部（st === max）也是一次回落——它与 pointerdown
+		// 同帧发生，有输入标记时会被误判成用户上翻而关掉跟随（展开后「卡在一半」的收起路径）。
 		else if (
 			st <
 				lastScrollTopRef.current -
 					(isUserScrollInput() ? 1 : NO_INPUT_SCROLL_MIN_DELTA) &&
-			(isUserScrollInput() || maxScrollTop >= prevMax)
+			(isUserScrollInput() || maxScrollTop >= prevMax) &&
+			maxScrollTop - st > 1
 		) {
 			setStickBottom(false);
 			userScrolledAwayRef.current = true;
@@ -1165,6 +1170,14 @@ export function MessageList({ sessionId, readOnly = false }: Props) {
 			}
 			if (el instanceof HTMLElement) {
 				scrollerElRef.current = el;
+				// 贴底跟随中（用户停在底部 + 流式/思考进行中）手动展开/收起过程卡：视口归跟随
+				// 逻辑独占，toggleViewport 不做锚点回位/露出补偿（两套逻辑抢视口会把程序化回落
+				// 判成用户上翻而关掉跟随，见 toggleViewport 的 followGuards 注释）。
+				// guard 读 ref，始终取最新值。
+				registerViewportFollowGuard(
+					el,
+					() => stickBottomRef.current && autoScrollActiveRef.current,
+				);
 				// 与 Virtuoso 自身一致标 passive：该 listener 不 preventDefault，且避免未来误加
 				el.addEventListener("scroll", handleScrollerScroll, { passive: true });
 				el.addEventListener("wheel", markUserScrollInput, { passive: true });

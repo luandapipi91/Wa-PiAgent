@@ -88,7 +88,21 @@ export function bunTargetFor(
 	return arch === hostArch() ? undefined : `bun-darwin-${arch}`;
 }
 
-/** bun build --compile 参数（纯函数，便于测试断言） */
+/**
+ * bun build --compile 参数（纯函数，便于测试断言）。
+ *
+ * Bun 1.5 编译特性取舍（2026-12-20 实测，Windows x64，同一测量脚本）：
+ * - 不用 `bun compile` / `--aot`：内核产物同时充当所有子进程的 bun 运行时（BUN_BE_BUN=1 →
+ *   pi RPC 子进程 / bun add 装插件 / MCP 服务器，见 rpc-client.resolvePiRuntime 与
+ *   npm-package-service），而 AOT 产物不含 bun 命令行——实测 `BUN_BE_BUN=1` 直接报
+ *   "this executable doesn't include the Bun command line"，整条子进程链全断；另外 AOT 只能在
+ *   构建机所在平台编译（本链路要交叉出 win/linux/mac）、启动时读不到 --asset 嵌入资产
+ *   （B:\~BUN\root\file-snapshot.ts ENOENT）、产物 245MB 反而更大。
+ * - 不用 `--trim`：同样移除 bun 命令行，后果同上。
+ * - 不用 `--bytecode-order`：按启动 profile 重排后热启动 654ms→713ms，无收益（内核启动耗时在 I/O 不在字节码布局）。
+ * - Bun 1.5 运行时本身的红利随产物自动带入：常驻 RSS 120MB→88MB（-27%）、Windows 事件循环改 IOCP
+ *   （子进程输出读取提速）、新分配器、空闲 CPU 大降、TLS/HTTP/fetch 安全修复；代价是产物 162MB→217MB（+34%）。
+ */
 export function buildCompileArgs(
 	outfile: string,
 	assetDir: string,
@@ -145,6 +159,33 @@ export function isBunShim(candidate: string): boolean {
 }
 
 /**
+ * 读 bun 可执行文件的真实版本号（"1.5.0"），读不到返回 null。
+ * 打包链路用它把编译器版本打到日志里，并对低于 1.5.0 的 bun 告警（上方取舍均以 1.5 实测为准）。
+ */
+export function bunVersionOf(bunPath: string): string | null {
+	try {
+		const r = spawnSync(bunPath, ["--version"], { encoding: "utf8", timeout: 10_000 });
+		const v = (r.stdout ?? "").trim();
+		return /^\d+\.\d+\.\d+$/.test(v) ? v : null;
+	} catch {
+		return null;
+	}
+}
+
+/** 语义化版本比较：a >= b（按 major.minor.patch 逐段） */
+export function versionAtLeast(a: string, b: string): boolean {
+	const pa = a.split(".").map(Number);
+	const pb = b.split(".").map(Number);
+	for (let i = 0; i < 3; i++) {
+		if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
+	}
+	return true;
+}
+
+/** 打包链路实测依据的最低 Bun 版本（见 buildCompileArgs 注释） */
+export const MEASURED_BUN_MIN = "1.5.0";
+
+/**
  * 找一个能真编译的 bun（跳过桌面端 shim）。
  *
  * 候选顺序：桌面端注入的真 bun（WA_PI_PI_RUNTIME）→ bun 官方安装器默认位置
@@ -196,6 +237,16 @@ export async function compileKernelBinary(
 	const assetDir = stageAssetDir();
 	try {
 		const args = buildCompileArgs(outfile, assetDir, target, arch);
+		// 编译器版本显式打出来：1.5 的取舍与实测都在 buildCompileArgs 注释里，用老 bun 编出来
+		// 的产物拿不到那些红利，且容易被忽略（PATH 被 shim 顶掉时 resolveCompilerBun 会静默换源）。
+		const bunVer = bunVersionOf(bunPath);
+		console.log(
+			`[compile] 编译器 bun ${bunVer ?? "(版本未知)"} @ ${bunPath}`,
+		);
+		if (bunVer && !versionAtLeast(bunVer, MEASURED_BUN_MIN))
+			console.warn(
+				`[compile] ⚠️ bun ${bunVer} 低于 ${MEASURED_BUN_MIN}：产物拿不到 Bun ${MEASURED_BUN_MIN} 运行时改进（常驻内存 -27% 等），建议升级后重新打包`,
+			);
 		console.log(`[compile] $ bun ${args.join(" ")}`);
 		const r = spawnSync(bunPath, args, { stdio: "inherit" });
 		if (r.status !== 0)

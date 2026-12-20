@@ -13,6 +13,9 @@ import {
   kernelBinaryName,
   isBunShim,
   resolveCompilerBun,
+  bunVersionOf,
+  versionAtLeast,
+  MEASURED_BUN_MIN,
 } from "../scripts/compile-binary";
 import { buildWebAccessBundle } from "../src/web-access-bundle";
 import { TUI_HOST_EXTENSION_FILES } from "../src/tui-host-deploy";
@@ -52,6 +55,31 @@ test("buildCompileArgs: 入口是 desktop-server.ts，含 --compile/--smol/--ext
     expect(i).toBeGreaterThan(-1);
     expect(args[i + 1]).toBe(pkg);
   }
+});
+
+// Bun 1.5 取舍（2026-12-20 实测）：不用 bun compile/--aot 与 --trim（产物充当子进程的 bun 运行时，
+// 二者都移除 bun 命令行 → BUN_BE_BUN=1 报错）、不用 --bytecode-order（无收益）；编译器版本显式打日志
+// 并对低于实测版本（1.5.0）的 bun 告警。
+test("buildCompileArgs: 不含 --aot / --trim / --bytecode-order（会移除 bun 命令行或无收益）", () => {
+  const args = buildCompileArgs("/tmp/out/WaPiKernel.exe", "/tmp/assets");
+  expect(args).not.toContain("--aot");
+  expect(args).not.toContain("--trim");
+  expect(args.some((a) => a.startsWith("--bytecode-order"))).toBe(false);
+});
+
+test("versionAtLeast: 按 major.minor.patch 逐段比较", () => {
+  expect(versionAtLeast("1.5.0", MEASURED_BUN_MIN)).toBe(true);
+  expect(versionAtLeast("1.5.1", "1.5.0")).toBe(true);
+  expect(versionAtLeast("2.0.0", "1.5.0")).toBe(true);
+  expect(versionAtLeast("1.4.5", "1.5.0")).toBe(false);
+  expect(versionAtLeast("1.10.0", "1.9.9")).toBe(true);
+  expect(versionAtLeast("1.5.0", "1.5.1")).toBe(false);
+});
+
+test("bunVersionOf: 真实 bun 返回 x.y.z；不存在/非 bun 返回 null", () => {
+  const real = resolveCompilerBun();
+  if (real) expect(bunVersionOf(real)).toMatch(/^\d+\.\d+\.\d+$/);
+  expect(bunVersionOf(join(tmpdir(), "definitely-not-a-bun.exe"))).toBeNull();
 });
 
 test("buildCompileArgs: target=win 追加 --target bun-windows-x64（交叉编译）", () => {

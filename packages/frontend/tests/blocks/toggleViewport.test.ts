@@ -3,7 +3,11 @@
 // 「折叠 → 列表高度骤减 → scrollTop 被 clamp → 锚点视口位置漂移」场景。
 // 补偿是延迟单次执行（delayMs 可注入），测试传 0 后用微任务等待回调。
 import { test, expect, mock } from "bun:test";
-import { togglePreservingViewport } from "../../src/components/blocks/toggleViewport";
+import {
+	togglePreservingViewport,
+	registerViewportFollowGuard,
+	isViewportToggleInFlight,
+} from "../../src/components/blocks/toggleViewport";
 
 interface ScrollerMock {
 	el: HTMLElement;
@@ -362,5 +366,47 @@ test("展开后内容本就在视口内：不做无谓滚动", async () => {
 	await flushConverged();
 	expect(m.scrollTop).toBe(before);
 
+	m.el.remove();
+});
+
+// ===== 列表贴底跟随中（流式/思考进行中且用户停在底部）：手动展开/收起不接管视口 =====
+//
+// 用户反馈：贴底跟随时展开长思考卡/执行记录后「不再自动到底、卡在一半」。根因是两套逻辑
+// 抢视口：MessageList 的 200ms 跟随 interval 先把视口拽到展开后的新底部，这里的锚点回位
+// 再把视口拉回点击处（-增长量），这次程序化回落落在 pointerdown 后的「用户输入」窗口内，
+// 被 handleScrollerScroll 判成用户上翻 → stickBottom=false → 跟随彻底停止。
+// 修复：MessageList 注册 follow guard；跟随中 togglePreservingViewport 只执行状态切换，
+// 视口完全交给跟随逻辑（内容增长/收缩统一贴底），也不设抑制窗口（贴底回拉必须保留）。
+
+test("贴底跟随中展开：只执行切换，视口不动、不设抑制窗口", async () => {
+	const m = makeLayoutScroller({
+		scrollTop: 1000,
+		bodyHeight: 0,
+		clientHeight: 500,
+		anchorDocTop: 1400, // 锚点贴近视口底部：无 guard 时会走「露出新内容」把视口下移
+	});
+	registerViewportFollowGuard(m.el, () => true);
+	togglePreservingViewport(m.anchor, () => m.setBodyHeight(400), 0);
+	await flushConverged();
+	// 视口一动不动（由跟随逻辑贴底）；对照：无 guard 时同布局会把视口下移 400
+	expect(m.scrollTop).toBe(1000);
+	// 不抑制 MessageList 的贴底回拉（抑制窗口会让跟随停 1.2s 再把用户拽走）
+	expect(isViewportToggleInFlight()).toBe(false);
+	registerViewportFollowGuard(m.el);
+	m.el.remove();
+});
+
+test("guard 判定「未跟随」（false）：维持原有露出补偿", async () => {
+	const m = makeLayoutScroller({
+		scrollTop: 1000,
+		bodyHeight: 0,
+		clientHeight: 500,
+		anchorDocTop: 1400,
+	});
+	registerViewportFollowGuard(m.el, () => false);
+	togglePreservingViewport(m.anchor, () => m.setBodyHeight(400), 0);
+	await flushConverged();
+	expect(m.scrollTop).toBe(1400);
+	registerViewportFollowGuard(m.el);
 	m.el.remove();
 });

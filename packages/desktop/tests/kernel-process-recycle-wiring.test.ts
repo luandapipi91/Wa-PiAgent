@@ -12,8 +12,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const SRC = join(import.meta.dirname, "..", "src");
-const mainSrc = () => readFileSync(join(SRC, "main.cjs"), "utf8");
-const sidecarSrc = () => readFileSync(join(SRC, "kernel-sidecar.cjs"), "utf8");
+// 统一成 LF 再断言：Windows 上 core.autocrlf=true 会把工作区检出成 CRLF，
+// 跨行字面量（如 "app.relaunch();\n\t\tapp.exit(0);"）在 CRLF 下永远匹配不上（与接线是否正确无关）
+const readSrc = (name: string) =>
+	readFileSync(join(SRC, name), "utf8").replace(/\r\n/g, "\n");
+const mainSrc = () => readSrc("main.cjs");
+const sidecarSrc = () => readSrc("kernel-sidecar.cjs");
 
 test("kernel-sidecar：spawnOnce 里 spawn 成功即回调 onSpawn({pid, createdAt})（回调异常不打断启动）", () => {
   const src = sidecarSrc();

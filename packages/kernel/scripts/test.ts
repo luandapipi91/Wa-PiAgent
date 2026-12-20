@@ -78,6 +78,10 @@ const LOAD_SENSITIVE_TESTS = [
 	// MCP 工具级开关的真 pi 契约：每次 spawn 真 pi + 真连 stdio MCP fixture（探针 9s），
 	// 并行批的负载下 MCP 冷启动可被拖过探针窗口 → 主批排除、串行补跑稳定。
 	"tests/mcp-tool-gating.test.ts",
+	// 后台任务管理器：每个用例 spawn 真实 Git Bash 子进程（echo/sleep）并等其 settle，
+	// --parallel=4 --max-concurrency=8 下 Windows 进程创建 + Defender 扫描可被拖到 5s/15s 以上
+	//（2026-12-20 两轮全量批各红 1 例、单跑 30/30×3 稳绿）→ 主批排除、串行补跑。
+	"tests/background-tasks.test.ts",
 ];
 
 // 记忆语义检索重用例：真实 embedding 模型推理（加载 + 逐条推理），并行批的高负载下

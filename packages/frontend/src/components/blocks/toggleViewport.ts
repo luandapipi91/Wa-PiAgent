@@ -43,6 +43,32 @@ export function isViewportToggleInFlight(): boolean {
 	return Date.now() < suppressRepinUntil;
 }
 
+/**
+ * 各滚动容器的「是否正处于贴底跟随」判定（MessageList 在 attachScroller 时注册）。
+ *
+ * 背景（用户反馈：贴底跟随时展开长思考卡/执行记录后「不再自动到底、卡在一半」）：
+ * 流式/思考进行中，MessageList 每 200ms 把视口贴到末行；用户此时点开一张长卡，
+ * 这里的锚点回位会把视口从「已被拽到的新底部」拉回点击处（-增长量）。这次程序化回落
+ * 落在 pointerdown 后 350ms 的「用户输入」窗口内，被 MessageList 判成用户上翻 →
+ * 关闭贴底跟随 → 后续流式内容全在视口下方。
+ *
+ * 约定：跟随中视口归跟随逻辑独占——手动展开/收起只是「内容高度变化」，由它统一贴底；
+ * 本模块只执行状态切换，不做锚点回位/露出补偿，也不设抑制窗口（贴底回拉必须保留）。
+ * 不在跟随中（用户上翻阅读历史 / 回合已结束）时维持原有补偿。
+ * 按 scroller 元素隔离（WeakMap），多列表实例互不串扰。
+ */
+const followGuards = new WeakMap<HTMLElement, () => boolean>();
+
+/** 注册/清除某个滚动容器的贴底跟随判定（guard 省略即清除）。 */
+export function registerViewportFollowGuard(
+	scroller: HTMLElement | null,
+	guard?: () => boolean,
+): void {
+	if (!scroller) return;
+	if (guard) followGuards.set(scroller, guard);
+	else followGuards.delete(scroller);
+}
+
 export function togglePreservingViewport(
 	anchor: HTMLElement,
 	apply: () => void,
@@ -51,6 +77,11 @@ export function togglePreservingViewport(
 	const scroller = anchor.closest<HTMLElement>("[data-virtuoso-scroller]");
 	if (!scroller) {
 		// 非虚拟列表环境（组件测试/其他容器）：无 scroller 可补偿，直接切换
+		apply();
+		return;
+	}
+	// 列表贴底跟随中：视口归跟随逻辑，这里只切换状态（见 followGuards 注释）
+	if (followGuards.get(scroller)?.()) {
 		apply();
 		return;
 	}

@@ -140,7 +140,13 @@ test("[状态机] 引导空闲直发在途（auto-compact 前置 RPC 未回）�
 	fake.emit({ type: "agent_settled" });
 	await until(() => fake.prompted.length === 2, "首条消息 drain 投递");
 	expect(fake.prompted).toEqual([STEER, FIRST]);
-	expect(await listPending(session.id)).toEqual([]);
+	// 账本在 RPC 应答后异步 ack（读→写几次磁盘 I/O），不能在 prompted 刚变 2 时就断言为空
+	// （与下一用例的轮询写法一致；磁盘慢/负载高时一次性断言必输——本用例曾被记为时序抖动）
+	const ledgerDeadline = Date.now() + 2000;
+	while ((await listPending(session.id)).length > 0) {
+		if (Date.now() > ledgerDeadline) throw new Error("首条投递后账本未清空");
+		await sleep(5);
+	}
 });
 
 /**

@@ -40,11 +40,13 @@ function newManager(over: Partial<BackgroundTaskManagerDeps> = {}) {
 	return { m, events };
 }
 
-/** 轮询 m.get 直到任务非 running（上限 5s），返回终态记录 */
+/** 轮询 m.get 直到任务非 running，返回终态记录。
+ *  上限 15s：任务是真实 shell 子进程（echo/sleep），Windows 并行全量批 + Defender 扫描新进程时
+ *  spawn 可达数秒，5s 曾在全量批里间歇性超时；断言只看终态，放宽上限不削弱它 */
 async function waitForSettled(
 	m: BackgroundTaskManager,
 	taskId: string,
-	timeoutMs = 5000,
+	timeoutMs = 15000,
 ): Promise<BackgroundTaskRecord> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {

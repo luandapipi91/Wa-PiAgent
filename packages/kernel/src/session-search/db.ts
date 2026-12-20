@@ -15,23 +15,32 @@ export function sessionSearchDbPath(waPiDir: string): string {
 /** 打开并初始化一个库连接（可能抛：目录不可写、文件损坏且重建后仍不可用） */
 function initDb(path: string): Database {
 	const db = new Database(path, { create: true });
-	db.run("PRAGMA journal_mode = WAL");
-	db.run("PRAGMA busy_timeout = 5000");
-	const current = (
-		db.query("PRAGMA user_version").get() as { user_version: number }
-	).user_version;
-	if (current !== SCHEMA_VERSION) {
-		// 版本不符（含首次建库的 0）：丢掉三张表重建。索引是派生数据，重建成本可控。
-		db.run("DROP TABLE IF EXISTS session_messages");
-		db.run("DROP TABLE IF EXISTS session_messages_fts");
-		db.run("DROP TABLE IF EXISTS session_index_state");
-		db.run(SCHEMA_SQL);
-		db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-	} else {
-		// 表被手工删除时补建
-		db.run(SCHEMA_SQL);
+	try {
+		db.run("PRAGMA journal_mode = WAL");
+		db.run("PRAGMA busy_timeout = 5000");
+		const current = (
+			db.query("PRAGMA user_version").get() as { user_version: number }
+		).user_version;
+		if (current !== SCHEMA_VERSION) {
+			// 版本不符（含首次建库的 0）：丢掉三张表重建。索引是派生数据，重建成本可控。
+			db.run("DROP TABLE IF EXISTS session_messages");
+			db.run("DROP TABLE IF EXISTS session_messages_fts");
+			db.run("DROP TABLE IF EXISTS session_index_state");
+			db.run(SCHEMA_SQL);
+			db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+		} else {
+			// 表被手工删除时补建
+			db.run(SCHEMA_SQL);
+		}
+		return db;
+	} catch (e) {
+		// 初始化中途抛错（典型：文件损坏 "file is not a database"）必须先关句柄再抛。
+		// 调用方的 catch 拿不到本函数内尚未返回的 db，关不到它；泄漏的句柄在 Windows 上会把
+		// 已 unlink 的文件钉在「待删除」状态，所在目录删不掉（EBUSY）——自愈重建本身能成功，
+		// 但测试夹具/临时目录清理会失败。
+		db.close();
+		throw e;
 	}
-	return db;
 }
 
 /** 打开（必要时新建）会话搜索库；同一路径重复调用返回同一连接 */

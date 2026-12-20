@@ -13,11 +13,12 @@ import {
 } from "./background-task-deliver";
 import { WSServer } from "./ws-server";
 import { createSessionSearchService } from "./session-search/service";
+import { closeAllSessionSearchDbs } from "./session-search/db";
 import { SkillManager } from "./skill-manager";
 import { ExtensionManager } from "./extension-manager";
 import { MemoryStore } from "./memory-store";
 import { MemoryDao } from "./memory/dao";
-import { openMemoryDb } from "./memory/db";
+import { closeAllMemoryDbs, openMemoryDb } from "./memory/db";
 import { importLegacyMemories } from "./memory/import";
 import { migrateGlobalMcpFile, normalizeMcpStdioCwd } from "./mcp-migrate";
 import { migrateLegacySessions } from "./migrate";
@@ -1141,17 +1142,21 @@ const bgLogPruneTimer = setInterval(
 	BACKGROUND_LOG_PRUNE_INTERVAL_MS,
 );
 
-	// 优雅退出：RPC 架构下每个会话是一个 pi 子进程，kernel 退出时必须统一回收，
-	// 避免孤儿进程滞留（SIGINT/SIGTERM 先 disposeAll 再停 server）。
-	// 注意：pi 子进程在 stdin 关闭后也会自行退出（EOF 兜底），这里是主动加速回收。
-	const shutdown = async (signal: string) => {
-		console.log(`[kernel] ${signal} 收到，回收 pi 子进程并停止服务...`);
+	// 启动期打开的资源统一释放序列：信号退出（shutdown）与测试/嵌入场景的 stop() 共用一份，
+	// 避免两份清单各自演化而漏项（此前 stop() 只释放了 1/3：定时任务目录 watch、会话正文索引/
+	// 记忆库连接、cron、渠道长连接、后台任务、pi 子进程都没收——Windows 下 sqlite 句柄与
+	// fs.watch 句柄会把 WA_PI_DIR 钉成 EBUSY，删也删不掉，memory-db-open-failure 用例的
+	// afterAll 因此在全量批里间歇性红）。
+	// 顺序：先断进站与定时触发（渠道/cron/定时器/watch），再终止后台任务、回收 pi 子进程，
+	// 最后停 HTTP、关库句柄、落盘崩溃日志。
+	const releaseKernelResources = async (reason: string) => {
 		clearInterval(reapTimer);
 		clearInterval(archiveTimer); // 回收站自动归档
 		clearInterval(bgLogPruneTimer); // 后台任务日志清理
 		stopProxyWatch();
 		eventThrottle.dispose();
 		(server as any).kbWatchStopAll(); // 停止知识库文件监听 + 清运行登记表（fs.watch 句柄 + 轮询 interval）
+		watcher.stop(); // 停止定时任务目录热加载（fs.watch 句柄 + 5s 轮询）
 		scheduler.stopAll(); // 停止全部 cron 调度（避免退出期再触发新执行）
 		// 先断渠道长连接（避免关闭期收到新进站再触发 agent 调用），再终止后台任务、回收 pi 子进程
 		await channelManager.stop().catch(() => {});
@@ -1160,25 +1165,32 @@ const bgLogPruneTimer = setInterval(
 		await agentManager.disposeAll().catch(() => {});
 		// 关闭知识库登记库句柄（Windows：句柄挂着会让测试/重启时目录无法删除）
 		agentManager.disposeKnowledgeStore();
+		// 会话正文索引 / 记忆库连接是模块级缓存（同进程复用），停内核时一并关闭并清缓存：
+		// 实测 stop() 后正是这个 sqlite 句柄把 WA_PI_DIR 钉成 EBUSY
+		closeAllSessionSearchDbs();
+		closeAllMemoryDbs();
 		// 子代理已全部回收：把仍标记 running 的实例修正为 interrupted（下次启动还有一道兜底）
-		await sweepOrphanRunning("kernel 退出").catch(() => {});
+		await sweepOrphanRunning(reason).catch(() => {});
 		await server.stop().catch(() => {});
 		await crashLogger.flush().catch(() => {}); // 确保崩溃日志落盘
+	};
+
+	// 优雅退出：RPC 架构下每个会话是一个 pi 子进程，kernel 退出时必须统一回收，
+	// 避免孤儿进程滞留（SIGINT/SIGTERM 先 disposeAll 再停 server）。
+	// 注意：pi 子进程在 stdin 关闭后也会自行退出（EOF 兜底），这里是主动加速回收。
+	const shutdown = async (signal: string) => {
+		console.log(`[kernel] ${signal} 收到，回收 pi 子进程并停止服务...`);
+		await releaseKernelResources(`kernel 退出(${signal})`);
 		process.exit(0);
 	};
 	process.on("SIGINT", () => void shutdown("SIGINT"));
 	process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
-	// stop 除停 server 外还需释放启动期打开的资源（知识库登记库句柄）——
-	// Windows 上句柄挂着会让测试/重启无法删除 WA_PI_DIR 目录（EBUSY）
 	return {
 		port: server.actualPort,
 		backgroundTasks,
-		stop: async () => {
-			stopProxyWatch();
-			(server as any).kbWatchStopAll(); // Windows：fs.watch 句柄挂着会锁目录（与登记库句柄同理）
-			await server.stop().catch(() => {});
-			agentManager.disposeKnowledgeStore();
-		},
+		// stop = 同一条释放序列（不退出进程）：测试/嵌入场景停掉内核后要能删掉 WA_PI_DIR、
+		// 不留 watch/子进程/定时器
+		stop: () => releaseKernelResources("kernel stop()"),
 	};
 }
