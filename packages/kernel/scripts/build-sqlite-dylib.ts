@@ -37,6 +37,12 @@ export function sqliteDylibFileName(arch: DylibArch): string {
 	return arch === "arm64" ? "libsqlite3-arm64.dylib" : "libsqlite3.dylib";
 }
 
+/** 项目架构名 → clang -arch 参数值。clang 不认 "x64"（报 invalid arch name），
+ *  macOS 的 Intel 架构名是 x86_64；arm64 两端同名。 */
+export function clangArchName(arch: DylibArch): string {
+	return arch === "x64" ? "x86_64" : "arm64";
+}
+
 /** clang 编译参数（纯函数，便于测试断言）。 */
 export function clangDylibArgs(opts: {
 	src: string;
@@ -61,7 +67,7 @@ export function clangDylibArgs(opts: {
 	return [
 		"clang",
 		"-arch",
-		opts.arch,
+		clangArchName(opts.arch),
 		"-dynamiclib",
 		opts.src,
 		"-o",

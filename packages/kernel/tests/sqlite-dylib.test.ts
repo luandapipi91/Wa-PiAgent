@@ -9,6 +9,7 @@ import {
 	parseDylibArch,
 	sqliteDylibFileName,
 	clangDylibArgs,
+	clangArchName,
 } from "../scripts/build-sqlite-dylib";
 
 test("parseDylibArch: --arch 显式覆盖 host；缺省随 host；非法值抛错", () => {
@@ -25,6 +26,12 @@ test("sqliteDylibFileName: x64 沿用原名，arm64 带后缀（同目录并存�
 	expect(sqliteDylibFileName("arm64")).toBe("libsqlite3-arm64.dylib");
 });
 
+test("clangArchName: x64 → x86_64（clang 不认 x64），arm64 不变", () => {
+	// CI 实测：clang -arch x64 报 invalid arch name '-arch x64'
+	expect(clangArchName("x64")).toBe("x86_64");
+	expect(clangArchName("arm64")).toBe("arm64");
+});
+
 test("clangDylibArgs: 显式 -arch 交叉编译，产物路径与特性 flag 不被改动", () => {
 	const args = clangDylibArgs({
 		src: "/tmp/sqlite3.c",
@@ -33,6 +40,12 @@ test("clangDylibArgs: 显式 -arch 交叉编译，产物路径与特性 flag 不
 	});
 	expect(args[0]).toBe("clang");
 	expect(args[args.indexOf("-arch") + 1]).toBe("arm64");
+	const x64Args = clangDylibArgs({
+		src: "/tmp/sqlite3.c",
+		out: "/out/libsqlite3.dylib",
+		arch: "x64",
+	});
+	expect(x64Args[x64Args.indexOf("-arch") + 1]).toBe("x86_64");
 	expect(args).toContain("-dynamiclib");
 	expect(args[args.indexOf("-o") + 1]).toBe("/out/libsqlite3-arm64.dylib");
 	// 特性面不得回退（FTS5 是词法检索的硬依赖）
