@@ -1,5 +1,6 @@
 ## 2026-12-21
 - fix(scheduler): 命令行或手动删除任务文件时同步清理历史执行会话
+- feat(scheduler): 定时任务的暂停/恢复、执行上下文继承与清空上下文
 
 ## 2026-12-18
 - feat(scheduler): 定时任务 CLI 同步上下文继承字段并新增 reset-context 命令

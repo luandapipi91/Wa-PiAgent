@@ -767,3 +767,217 @@ test.describe.serial("定时任务执行中状态与取消", () => {
 		}
 	});
 });
+
+// ===== 定时任务暂停/恢复 + 上下文继承/清空（serial 连贯流，共用同一任务）=====
+// 覆盖：
+// 11. 详情页暂停/恢复：按钮文案与 REST 回读 enabled 同步
+// 12. 继承开启：同一任务连续两次执行共用会话（sessionId 相同且为 sched-{id}-1）
+// 13. 清空上下文：确认弹窗 → contextEpoch 1→2 → 下一次执行 sessionId 变为 sched-{id}-2
+// 环境口径：E2E 用假 provider，真实执行必失败、会话消息为空——本块只断言 sessionId
+// 同异与代际行为，不断言消息数。
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** 轮询执行记录直到出现一条「非本次排除集合、已终态且已回填 sessionId」的记录 */
+async function waitTerminalRecord(
+	taskId: string,
+	excludeIds: string[] = [],
+	timeoutMs = 30_000,
+): Promise<any> {
+	const exclude = new Set(excludeIds);
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const data = await api<{ records: any[] }>(
+			"GET",
+			`/api/execution-records?taskId=${encodeURIComponent(taskId)}`,
+		);
+		const rec = (data.records ?? []).find(
+			(r) =>
+				!exclude.has(r.id) &&
+				r.status &&
+				r.status !== "running" &&
+				r.sessionId,
+		);
+		if (rec) return rec;
+		if (Date.now() > deadline) {
+			throw new Error(`执行记录未收敛为终态（taskId=${taskId}）`);
+		}
+		await sleep(300);
+	}
+}
+
+/** 触发立即执行（若上一轮刚终态、调度器尚未释放，遇 409 短暂重试）并等终态记录 */
+async function triggerRunAndWait(
+	taskId: string,
+	excludeIds: string[] = [],
+): Promise<any> {
+	let lastErr: unknown;
+	for (let i = 0; i < 10; i++) {
+		try {
+			await api(
+				"POST",
+				`/api/scheduled-tasks/${encodeURIComponent(taskId)}/run`,
+			);
+			lastErr = undefined;
+			break;
+		} catch (err) {
+			lastErr = err;
+			// 409：上一轮仍在收尾，稍后重试
+			if (String((err as Error).message).includes("409")) {
+				await sleep(300);
+				continue;
+			}
+			throw err;
+		}
+	}
+	if (lastErr) throw lastErr;
+	return waitTerminalRecord(taskId, excludeIds);
+}
+
+test.describe
+	.serial("定时任务暂停与上下文继承", () => {
+		let taskId = "";
+
+		test.beforeAll(async () => {
+			// 假 provider（幂等）：避免 App 首启 onboarding 弹窗遮挡点击
+			await saveProvider({
+				id: "e2e-automation-provider",
+				name: "E2E Automation",
+				slug: "e2e-automation",
+				baseUrl: "http://localhost:9999/v1",
+				apiKey: "sk-e2e",
+				api: "openai-completions",
+				models: [{ id: "model-a", contextWindow: 128000, maxTokens: 4096 }],
+			});
+		});
+
+		test.beforeEach(async ({ page }) => {
+			test.setTimeout(90_000);
+			await setUiPrefs(page, "zh");
+			await page.goto("/", { timeout: 60_000 });
+			await page.getByTestId("sidebar-tab-automation").click();
+			await expect(page.getByTestId("automation-sidebar")).toBeVisible({
+				timeout: 10_000,
+			});
+		});
+
+		test.afterAll(async () => {
+			await deleteTaskQuietEncoded(taskId);
+			rmSync(join(LOGS_DIR, `${taskId}.log`), { force: true });
+			rmSync(join(LOGS_DIR, `${taskId}.latest.json`), { force: true });
+		});
+
+		/** 进入任务详情页（列表刷新后点卡片） */
+		async function openDetail(page: any): Promise<void> {
+			const card = page.getByTestId(`automation-task-${taskId}`);
+			await expect(card).toBeVisible({ timeout: 10_000 });
+			await card.click();
+			await expect(page.getByTestId("task-detail-view")).toBeVisible();
+		}
+
+		test("11 详情页暂停/恢复：按钮文案切换 + REST enabled 同步", async ({
+			page,
+		}) => {
+			const name = `E2E暂停-${Math.random().toString(36).slice(2, 8)}`;
+			const { task } = await api<{ task: any }>("POST", "/api/scheduled-tasks", {
+				name,
+				schedule: { type: "daily", time: "22:00" },
+				agentId: "dev",
+				prompt: "E2E：暂停与恢复",
+			});
+			taskId = task.id;
+
+			await openDetail(page);
+
+			// 上下文状态条可见（默认继承开、第 1 代）
+			const status = page.getByTestId("task-context-status");
+			await expect(status).toBeVisible();
+			await expect(status).toContainText("第 1 代");
+
+			const toggle = page.getByTestId("task-toggle-enabled-btn");
+			await expect(toggle).toContainText("暂停任务");
+
+			// 暂停：按钮变「恢复任务」，REST 回读 enabled=false
+			await toggle.click();
+			await expect(toggle).toContainText("恢复任务", { timeout: 10_000 });
+			const afterPause = await findTaskByName(name);
+			expect(afterPause.enabled).toBe(false);
+
+			// 恢复：按钮变回「暂停任务」，REST 回读 enabled=true
+			await toggle.click();
+			await expect(toggle).toContainText("暂停任务", { timeout: 10_000 });
+			const afterResume = await findTaskByName(name);
+			expect(afterResume.enabled).toBe(true);
+		});
+
+		test("12 继承上下文：同一任务两次执行共用会话 id", async ({ page }) => {
+			await openDetail(page);
+
+			// 第一次执行（点 UI「立即执行」）→ 等终态记录与 sessionId 回填
+			await page.getByTestId("task-run-now-btn").click();
+			const first = await waitTerminalRecord(taskId, [], 30_000);
+			expect(first.sessionId).toBe(`sched-${taskId}-1`);
+
+			// 第二次执行（REST 触发，避开第一轮终态收尾）→ 终态记录
+			const second = await triggerRunAndWait(taskId, [first.id]);
+			expect(second.sessionId).toBeTruthy();
+			expect(second.sessionId).toBe(first.sessionId);
+			expect(second.sessionId).toBe(`sched-${taskId}-1`);
+
+			// REST 回读两次记录：两条 sessionId 相同
+			const { records } = await api<{ records: any[] }>(
+				"GET",
+				`/api/execution-records?taskId=${encodeURIComponent(taskId)}`,
+			);
+			const r1 = records.find((r) => r.id === first.id);
+			const r2 = records.find((r) => r.id === second.id);
+			expect(r1?.sessionId).toBe(r2?.sessionId);
+		});
+
+		test("13 清空上下文：确认弹窗 → contextEpoch+1 → 新执行换会话 id", async ({
+			page,
+		}) => {
+			await openDetail(page);
+
+			// 前置：当前为第 1 代
+			await expect(page.getByTestId("task-context-epoch")).toContainText(
+				"第 1 代",
+			);
+
+			// 点「清空上下文」→ 二次确认弹窗 → 确认
+			await page.getByTestId("task-context-reset-btn").click();
+			const dialog = page.getByTestId("confirm-dialog");
+			await expect(dialog).toBeVisible();
+			await expect(dialog).toContainText("清空本任务的上下文？");
+			await dialog.getByTestId("confirm-ok").click();
+			await expect(dialog).toBeHidden();
+
+			// REST 回读 contextEpoch 1→2，UI 同步显示第 2 代
+			let epoch = 0;
+			const deadline = Date.now() + 10_000;
+			for (;;) {
+				const data = await api<{ tasks: any[] }>(
+					"GET",
+					"/api/scheduled-tasks",
+				);
+				const hit = (data.tasks ?? []).find((t) => t.id === taskId);
+				epoch = hit?.contextEpoch;
+				if (epoch === 2 || Date.now() > deadline) break;
+				await sleep(200);
+			}
+			expect(epoch).toBe(2);
+			await expect(page.getByTestId("task-context-epoch")).toContainText(
+				"第 2 代",
+				{ timeout: 10_000 },
+			);
+
+			// 再触发一次执行 → 新记录 sessionId 为 sched-{id}-2（不再是 -1）
+			const { records: before } = await api<{ records: any[] }>(
+				"GET",
+				`/api/execution-records?taskId=${encodeURIComponent(taskId)}`,
+			);
+			const prevIds = (before ?? []).map((r) => r.id);
+			const next = await triggerRunAndWait(taskId, prevIds);
+			expect(next.sessionId).toBe(`sched-${taskId}-2`);
+			expect(next.sessionId).not.toBe(`sched-${taskId}-1`);
+		});
+	});
