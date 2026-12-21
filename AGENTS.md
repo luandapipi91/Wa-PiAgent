@@ -123,7 +123,8 @@
 - **发版前物料四处缺一不可**：`packages/desktop/package.json`（只升尾号 patch，不擅自升 minor）、`RELEASE_NOTES.md`（只写当次）、`version-history.json`（最新在前，未发布版本不进历史，内容同 RELEASE_NOTES）、`CHANGELOG.md`（当天条目）。
 - **发布说明先查全部提交**：`git log --oneline v<上一发布 tag>..HEAD` 逐条核对是否用户可感知，交叉核对 CHANGELOG 后同类合并成条；内部重构 / 测试修复 / 纯开发体验不写。
 - **签名证书绝不更换；签名与上传凭据只放 GitHub Secrets**，不写进仓库、文档或日志。
-- **发版后核对**：workflow 全绿；线上清单 / 版本历史为本次版本且哈希与线上文件一致；tag `v<version>` 与 GitHub Release 已建；补记 CHANGELOG。仅 Actions 不可用时才本地发版，且须备齐该版本双端产物。
+- **绝不允许本地发版**：没有任何例外；Actions 不可用时也不得改用本地打包 / 本地上传 / 本地打 tag，发版只走 GitHub Actions「Release」工作流。
+- **发版后核对**：workflow 全绿；线上清单 / 版本历史为本次版本且哈希与线上文件一致；tag `v<version>` 与 GitHub Release 已建；补记 CHANGELOG。
 
 ## 8. 禁止自问自答
 
