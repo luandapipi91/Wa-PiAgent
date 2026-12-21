@@ -600,6 +600,10 @@ function main(): void {
 				);
 				return;
 			}
+			// 清空属写操作：项目隔离——内核侧不校验任务归属，CLI 是 agent 场景下唯一的隔离屏障；
+			// 必须先于 curl 本地校验，否则跨项目任务会被内核照常清理
+			const t = loadTask(id);
+			assertOwnProject(t, id);
 			const res = Bun.spawnSync([
 				"curl",
 				"-s",

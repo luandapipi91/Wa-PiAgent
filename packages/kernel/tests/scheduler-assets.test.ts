@@ -799,4 +799,71 @@ describe("cron-task.ts CLI", () => {
 		expect(md).not.toContain("contextEpoch");
 		expect(md).toContain('name: "改名"');
 	});
+
+	// reset-context 在线路径：经桩 kernel 覆盖 200 / 404 / 500 / 项目隔离四个分支。
+	// 隔离分支必须在本地拒绝——内核侧不校验任务归属，CLI 是 agent 场景下唯一的隔离屏障。
+	test("reset-context 在线：200 成功 / 404 任务不存在 / 500 带状态码 / 他项目任务本地拒绝且不发请求", async () => {
+		await ensureScheduledTasksAssets(dir);
+		writeFileSync(
+			join(dir, "tasks", "在线a.md"),
+			'---\nname: "在线a"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "pa"\nenabled: true\n---\n\nx\n',
+		);
+		writeFileSync(
+			join(dir, "tasks", "在线b.md"),
+			'---\nname: "在线b"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "pb"\nenabled: true\n---\n\nx\n',
+		);
+		// 桩 kernel：状态码可切换，并记录到达的请求路径（隔离分支要断言「一个请求都没发」）
+		let status = 200;
+		const hits: string[] = [];
+		const server = Bun.serve({
+			port: 0,
+			fetch: (req) => {
+				hits.push(new URL(req.url).pathname);
+				return new Response(
+					JSON.stringify(status === 200 ? { ok: true } : { error: "x" }),
+					{ status, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		});
+		// kernel.json 是 CLI 的内核发现入口（WA_PI_DIR 由 runCliAsync 指向 dir；pid 用测试进程自身以通过探活）
+		writeFileSync(
+			join(dir, "kernel.json"),
+			JSON.stringify({ port: server.port, pid: process.pid }),
+		);
+		try {
+			const ok = await runCliAsync(["reset-context", "在线a"]);
+			expect(ok.exitCode).toBe(0);
+			expect(ok.stdout).toContain("已清空任务上下文");
+
+			// 内核返回 404（如任务文件已被别处删除）→ 明确报「任务不存在」，不谎报已清空
+			status = 404;
+			const notFound = await runCliAsync(["reset-context", "在线a"]);
+			expect(notFound.exitCode).toBe(1);
+			expect(notFound.stderr.toString() + notFound.stdout.toString()).toContain(
+				"任务不存在",
+			);
+
+			// 其他失败 → 带状态码报错，agent 能据此判断是否重试
+			status = 500;
+			const failed = await runCliAsync(["reset-context", "在线a"]);
+			expect(failed.exitCode).toBe(1);
+			expect(failed.stderr.toString() + failed.stdout.toString()).toContain(
+				"HTTP 500",
+			);
+
+			// 项目隔离：agent 场景（PROJECT_SCOPE=pa）清空他项目（pb）任务 → 本地拒绝，且请求根本没发出去
+			status = 200;
+			const hitsBefore = hits.length;
+			const other = await runCliAsync(["reset-context", "在线b"], {
+				extraEnv: { WA_PI_SCHEDULER_PROJECT_ID: "pa" },
+			});
+			expect(other.exitCode).toBe(1);
+			expect(other.stderr.toString() + other.stdout.toString()).toContain(
+				"不属于当前项目",
+			);
+			expect(hits.length).toBe(hitsBefore);
+		} finally {
+			server.stop(true);
+		}
+	});
 });
