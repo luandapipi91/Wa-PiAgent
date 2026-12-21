@@ -2,7 +2,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { killPort, findAvailablePort } from "./port";
 import { openBrowser } from "./open-browser";
-import { waitFrontendReady } from "./frontend-ready";
+import { waitFrontendReady, parseViteLocalPort } from "./frontend-ready";
 // @wa-pi/shared 改为动态 import:静态 import 在 node_modules 缺失时会直接崩,
 // 无法进入自修复流程。改为运行时检测 + 自动 bun install(见 ensureDeps)。
 
@@ -127,9 +127,9 @@ async function runDev(WS_PORT: number, FRONTEND_PORT: number) {
     proc.stdout!.on("data", (d: Buffer) => {
       const line = d.toString();
       process.stdout.write(`[web] ${line}`);
-      const m = line.match(/Local:\s+http:\/\/localhost:(\d+)/);
-      if (!m) return;
-      actualFrontendPort = Number(m[1]);
+      const port = parseViteLocalPort(line);
+      if (port == null) return;
+      actualFrontendPort = port;
       // 端口变化时重新打开浏览器（首次启动或按 R 重启后 Vite 换端口）
       if (lastOpenedFrontendPort !== actualFrontendPort) {
         if (lastOpenedFrontendPort != null) {

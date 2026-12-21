@@ -2,6 +2,22 @@
 // 背景:bun run --filter 的输出转发偶发丢输出(2026-09-01 现场取证:vite 正常监听服务
 // 但终端零 [web] 输出),依赖 stdout 正则判断就绪会漏开浏览器、漏反馈,表现为"卡死"。
 
+/** ANSI SGR 转义序列:Vite 在 TTY / FORCE_COLOR 下输出带色 */
+const ANSI_SGR = /\x1b\[[0-9;]*m/g;
+
+/**
+ * 从 Vite stdout 的一行里解析 dev server 端口(`Local:   http://<host>:<port>/`),非 Local 行返回 null。
+ * 先剥掉 ANSI 色码再匹配:Vite 打印的是 bold("Local") + ":" + 色块包着的 URL 与端口,
+ * 带色终端下 `Local:` 与端口数字都不连续,裸正则永远匹配不上(2026-12-21 实测)。
+ * host 兼容 localhost / 127.0.0.1(vite.config 显式 host 后的形态)。
+ */
+export function parseViteLocalPort(line: string): number | null {
+  const m = line
+    .replace(ANSI_SGR, "")
+    .match(/Local:\s+http:\/\/(?:localhost|127\.0\.0\.1):(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+
 const sleep = (ms: number): Promise<void> =>
   new Promise((r) => setTimeout(r, ms));
 

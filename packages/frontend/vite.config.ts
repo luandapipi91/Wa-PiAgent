@@ -87,6 +87,11 @@ export default defineConfig(({ mode }) => {
     server: {
       port: webPort,
       strictPort: true,
+      // 显式绑 IPv4 回环，与 kernel 一致（kernel 固定监听 127.0.0.1）。不设时 Vite 用 "localhost"
+      // 交给系统解析，本机若解析成 ::1 则只绑 IPv6 回环——Windows 上带 TUN 的代理（如 mihomo
+      // strict-route）会在 WFP 层无条件拦掉所有 IPv6 出站连接（含 ::1，无回环豁免），
+      // 结果 Vite 显示 ready 但任何客户端都连不上（2026-12-21 实测）。
+      host: "127.0.0.1",
       // 开发时 /file 由 kernel 服务，Vite 默认会回退到 index.html，导致 <audio>/<img> 拿不到真实文件
       proxy: {
         "/api": {
