@@ -36,6 +36,7 @@ export function AutomationSidebar() {
 		loadTasks,
 		loadLatestByTask,
 		deleteTask,
+		updateTask,
 		runTaskNow,
 		cancelTaskRun,
 	} = useSchedulerStore();
@@ -187,6 +188,31 @@ export function AutomationSidebar() {
 							{latestByTask[taskMenu.task.id]?.status === "running"
 								? "■ 取消执行"
 								: "▶ 立即执行"}
+						</button>
+						{/* 暂停/恢复定时调度：enabled === false 时显示恢复 */}
+						<button
+							onClick={() => {
+								const resume = taskMenu.task.enabled === false;
+								const id = taskMenu.task.id;
+								setTaskMenu(null);
+								void updateTask(id, { enabled: resume }).then(
+									() =>
+										useToastStore
+											.getState()
+											.add(
+												resume ? "已恢复定时调度" : "已暂停定时调度",
+												"success",
+											),
+									(e) =>
+										useToastStore.getState().add(formatApiError(e), "error"),
+								);
+							}}
+							className="w-full text-left px-3 py-1.5 text-primary transition-colors hover:bg-surface-hover text-xs"
+							data-testid="task-menu-toggle-enabled"
+						>
+							{taskMenu.task.enabled === false
+								? "▶ 恢复任务"
+								: "⏸ 暂停任务"}
 						</button>
 						<button
 							onClick={() => {

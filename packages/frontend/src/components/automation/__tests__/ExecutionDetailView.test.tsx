@@ -154,6 +154,29 @@ describe("ExecutionDetailView", () => {
 		expect(screen.getByText(/无可用的模型供应商/)).toBeTruthy();
 	});
 
+	test("有 sessionId 时显示共享会话提示条", async () => {
+		apiGetMock.mockResolvedValueOnce({ messages: [] });
+		render(<ExecutionDetailView />);
+		const notice = screen.getByTestId("shared-session-notice");
+		expect(notice.textContent).toContain(
+			"该执行属于本任务的共享会话，下方显示的是包含此前执行轮次的完整对话。",
+		);
+	});
+
+	test("无 sessionId 时不渲染共享会话提示条", () => {
+		schedulerState.records = [
+			{
+				id: "r1",
+				taskId: "t1",
+				taskName: "失败任务",
+				status: "failed",
+				startedAt: 1750000000000,
+			},
+		];
+		render(<ExecutionDetailView />);
+		expect(screen.queryByTestId("shared-session-notice")).toBeNull();
+	});
+
 	test("API 失败：显示错误与重试按钮，重试成功后恢复", async () => {
 		apiGetMock.mockRejectedValueOnce(new Error("network down"));
 		render(<ExecutionDetailView />);

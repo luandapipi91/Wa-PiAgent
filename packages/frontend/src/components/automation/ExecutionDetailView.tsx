@@ -104,6 +104,23 @@ export function ExecutionDetailView() {
 				</button>
 			</div>
 
+			{/* 共享会话提示：仅当该执行有 sessionId 时显示 */}
+			{record.sessionId && (
+				<div
+					data-testid="shared-session-notice"
+					className="px-3 py-1.5 text-[10px] flex items-center gap-1.5 flex-shrink-0 border-b border-hairline"
+					style={{
+						color: "var(--text-secondary)",
+						background: "var(--surface-hover)",
+					}}
+				>
+					<span aria-hidden="true">ⓘ</span>
+					<span>
+						该执行属于本任务的共享会话，下方显示的是包含此前执行轮次的完整对话。
+					</span>
+				</div>
+			)}
+
 			{/* 失败错误摘要 */}
 			{record.error && (
 				<div

@@ -6,6 +6,7 @@ import { useToastStore } from "../../store/toast";
 import { formatApiError } from "../../util/kernel-error";
 import { useUiPrefsStore } from "../../store/ui-prefs";
 import { AgentDropdown } from "../ui/AgentDropdown";
+import { SwitchButton } from "../SwitchButton";
 import { TaskPromptComposer } from "./TaskPromptComposer";
 import { pickDefaultAgent } from "../NewSessionPane";
 import {
@@ -53,6 +54,8 @@ export function TaskEditForm() {
 	// 工作目录默认选中「默认工作区」（__system__）；产品中工作区只有默认工作区与项目，无「默认」概念
 	const [projectId, setProjectId] = useState(SYSTEM_PROJECT_ID);
 	const [model, setModel] = useState("");
+	// 继承上次执行的上下文（默认开）
+	const [inheritContext, setInheritContext] = useState(true);
 
 	useEffect(() => {
 		if (!editingTask) return;
@@ -71,6 +74,8 @@ export function TaskEditForm() {
 		setPrompt(editingTask.prompt);
 		setProjectId(editingTask.projectId ?? SYSTEM_PROJECT_ID);
 		setModel(editingTask.model ?? "");
+		// 旧任务无该字段时按默认开处理
+		setInheritContext(editingTask.inheritContext !== false);
 	}, [editingTask]);
 
 	// 新建模式：agent 列表晚于挂载回包时回填默认智能体；已选中（编辑回填）则不干预
@@ -101,6 +106,8 @@ export function TaskEditForm() {
 			projectId: projectId || undefined,
 			// 模型必填（UI 已移除「跟随默认」空选项，model 恒非空）
 			model,
+			// 不传 contextEpoch：后端合并时沿用原值，避免覆盖上下文代际
+			inheritContext,
 		};
 		try {
 			if (editingTask) {
@@ -424,6 +431,29 @@ export function TaskEditForm() {
 						</option>
 					))}
 				</select>
+			</div>
+
+			{/* 继承上次执行的上下文 */}
+			<div className="mb-3.5">
+				<div className="flex items-center justify-between">
+					<label
+						className="text-[11px]"
+						style={{ color: "var(--text-secondary)" }}
+					>
+						继承上次执行的上下文
+					</label>
+					<SwitchButton
+						on={inheritContext}
+						onClick={() => setInheritContext((v) => !v)}
+						testId="task-inherit-context-switch"
+					/>
+				</div>
+				<p
+					className="mt-1.5 text-[10px] leading-relaxed"
+					style={{ color: "var(--text-tertiary)" }}
+				>
+					开启后，本任务每次执行都能看到之前执行的过程与结论，接着往下做，不重复已完成的工作。可随时在详情页清空重来。
+				</p>
 			</div>
 
 			{/* 操作按钮 */}
