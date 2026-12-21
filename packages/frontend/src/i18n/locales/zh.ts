@@ -972,6 +972,7 @@ const zh = {
 		emptyAll: "清空归档区",
 		reasonManual: "手动删除",
 		reasonAuto: "自动归档",
+		untitled: "未命名会话",
 		viewerNotice: "此会话在归档区中，为只读模式。",
 		viewerRestoreLink: "恢复会话",
 		viewerRestoreHint: "恢复后可继续对话",

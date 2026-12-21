@@ -77,7 +77,7 @@ export const TrashSessionRow = memo(function TrashSessionRow({
 						/>{" "}
 					</>
 				)}
-				{session.title}
+				{session.title?.trim() || t("trash.untitled")}
 			</span>
 			<span
 				className={`flex items-center gap-1.5 shrink-0 ${selected ? "text-white/80" : "text-secondary"}`}

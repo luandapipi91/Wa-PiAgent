@@ -280,20 +280,20 @@ export class ProjectStore {
 	}
 
 	/**
-	 * 孤儿会话回滚专用：仅当会话仍是预热占位（placeholder=true）时才软删。
-	 * 防止误伤「用户创建后还没来得及发消息」的正常会话——此类会话一旦被
+	 * 孤儿会话回滚专用：仅当会话仍是预热占位（placeholder=true）时**物理移除**记录。
+	 * 占位记录没有任何内容，软删进归档区只会显示空白行（曾被自动归档扫进回收站），
+	 * 故直接移除。防止误伤「用户创建后还没来得及发消息」的正常会话——此类会话一旦被
 	 * 恢复/接管/转正，placeholder 已清，不再属于可清理的占位垃圾。
 	 * @returns true 表示执行了删除；false 表示会话不存在或非占位记录，不动
 	 */
 	async deleteSessionIfPlaceholder(id: string): Promise<boolean> {
 		return this.serialized(async () => {
 			const data = await this.loadStrict();
-			const session = data.sessions.find((s) => s.id === id);
-			if (!session || !session.placeholder) return false;
-			session.deletedAt = Date.now();
-			session.deletedReason = "manual";
-			await this.save(data);
-			return true;
+			const before = data.sessions.length;
+			data.sessions = data.sessions.filter((s) => !(s.id === id && s.placeholder));
+			const removed = before - data.sessions.length > 0;
+			if (removed) await this.save(data);
+			return removed;
 		});
 	}
 
@@ -379,7 +379,8 @@ export class ProjectStore {
 		limit?: number;
 	}): Promise<{ sessions: SessionEntity[]; total: number }> {
 		const data = await this.load();
-		let deleted = data.sessions.filter((s) => s.deletedAt);
+		// 过滤预热占位记录：它们没有任何内容，修复前曾被自动归档扫进回收站显示为空白行（存量兜底）
+		let deleted = data.sessions.filter((s) => s.deletedAt && !s.placeholder);
 		if (opts?.projectId) {
 			deleted = deleted.filter((s) => s.projectId === opts.projectId);
 		}
@@ -394,6 +395,8 @@ export class ProjectStore {
 
 	/**
 	 * 自动归档：将超过阈值未活动且未删除的会话标记为软删除（deletedReason="auto"）。
+	 * 预热占位记录（placeholder）不归档：它们没有内容，归档进回收站只会显示空白行；
+	 * 其清理由 dispose 回滚 / purgeArchivedPlaceholderSessions 负责。
 	 * @param thresholdMs 不活动阈值（毫秒），如 7 天
 	 * @returns 本次被归档的会话列表
 	 */
@@ -403,7 +406,7 @@ export class ProjectStore {
 			const cutoff = Date.now() - thresholdMs;
 			const archived: SessionEntity[] = [];
 			for (const session of data.sessions) {
-				if (!session.deletedAt && session.lastActivity < cutoff) {
+				if (!session.deletedAt && !session.placeholder && session.lastActivity < cutoff) {
 					session.deletedAt = Date.now();
 					session.deletedReason = "auto";
 					archived.push(session);
@@ -426,6 +429,23 @@ export class ProjectStore {
 			data.sessions = data.sessions.filter(
 				(s) => !s.deletedAt || s.deletedAt >= purgeBefore,
 			);
+			const removed = before - data.sessions.length;
+			if (removed > 0) await this.save(data);
+			return removed;
+		});
+	}
+
+	/**
+	 * 物理移除**已归档**的预热占位记录（存量清理）：修复前占位记录会被自动归档
+	 * 扫进回收站（deletedAt 已打、placeholder 仍在），这些记录没有任何内容。
+	 * 只清已归档的——活跃占位的进程可能正待用户发消息，由 dispose 回滚负责，不能在此动。
+	 * @returns 实际移除的会话数量
+	 */
+	async purgeArchivedPlaceholderSessions(): Promise<number> {
+		return this.serialized(async () => {
+			const data = await this.loadStrict();
+			const before = data.sessions.length;
+			data.sessions = data.sessions.filter((s) => !(s.placeholder && s.deletedAt));
 			const removed = before - data.sessions.length;
 			if (removed > 0) await this.save(data);
 			return removed;

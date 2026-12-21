@@ -1001,6 +1001,7 @@ const en = {
 		emptyAll: "Empty Archive",
 		reasonManual: "Manual",
 		reasonAuto: "Auto-archived",
+		untitled: "Untitled session",
 		viewerNotice: "This session is in the archive (read-only).",
 		viewerRestoreLink: "Restore session",
 		viewerRestoreHint: "to continue chatting",

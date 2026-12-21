@@ -1064,6 +1064,13 @@ export async function startKernel(opts?: {
 	const ARCHIVE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 小时
 	async function runAutoArchive() {
 		try {
+			// 存量清理：修复前预热占位记录曾被自动归档扫进回收站（归档区空白行），启动时物理移除。
+			// 放在自动归档开关之前：关了自动归档的用户同样需要清掉这批历史垃圾。
+			const purgedPlaceholders = await projectStore.purgeArchivedPlaceholderSessions();
+			if (purgedPlaceholders > 0) {
+				console.log(`[kernel] 清理了 ${purgedPlaceholders} 条已归档的预热占位记录`);
+				await server.broadcastProjectsList();
+			}
 			const settings = await loadTrashSettings();
 			if (!settings.autoArchiveEnabled) return;
 

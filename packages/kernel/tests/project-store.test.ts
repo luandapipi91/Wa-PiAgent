@@ -532,8 +532,9 @@ test("deleteSessionIfPlaceholder 仅清理预热占位记录，非占位不动",
 		placeholder: true,
 	});
 	expect(await store.deleteSessionIfPlaceholder(ph.id)).toBe(true);
+	// 占位记录没有任何内容：物理移除而非软删进归档区（曾致归档区出现空白行）
 	const phAfter = (await store.load()).sessions.find((x) => x.id === ph.id);
-	expect(phAfter?.deletedAt).toBeTruthy();
+	expect(phAfter).toBeUndefined();
 
 	// 非占位会话（已转正/用户创建）：孤儿回滚不得触碰
 	const normal = await store.createSession({

@@ -59,3 +59,14 @@ test("IM 会话同样显示标题 + 保留 IM 标识", () => {
 	expect(screen.getByText("IM · f3a9b1c2")).toBeTruthy();
 	expect(screen.getByTestId("trash-row-im-tag")).toBeTruthy();
 });
+
+test("归档区行：空标题显示兜底文案，不留空白行", () => {
+	// 兜底任何来源的空标题（历史上预热占位记录曾被归档进回收站，整行标题空白）
+	renderRow({ title: "" });
+	expect(screen.getByText("未命名会话")).toBeTruthy();
+});
+
+test("归档区行：纯空白标题同样走兜底文案", () => {
+	renderRow({ title: "   " });
+	expect(screen.getByText("未命名会话")).toBeTruthy();
+});

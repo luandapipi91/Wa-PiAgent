@@ -3702,6 +3702,15 @@ export class AgentManager {
 	): Promise<void> {
 		// 标记已被 dispose：若创建仍在进行中，_createSession 完成时会据此清理并放弃
 		this.disposed.add(sessionId);
+		// 预热占位回滚（与 _onProcessExit 崩溃路径同口径）：空闲回收 / 应用退出等主动关闭
+		// 走本方法，而 _onProcessExit 对 disposed 的 handle 首行即 return，崩溃路径的回滚
+		// 在这里永远不会触发 → 占位记录残留，被自动归档扫进回收站显示为空白行。
+		// 故主动关闭时若仍是占位且从未写入消息文件，同样物理删除记录。
+		// 必须在 abort/_teardownSession 之前取 handle：拆除后 handle 已从 Map 移除。
+		const handle = this.sessions.get(sessionId);
+		if (handle?.piSessionFile && !existsSync(handle.piSessionFile)) {
+			await this.opts.projectStore.deleteSessionIfPlaceholder(sessionId);
+		}
 		// 删除前先温和停止。直接强杀有两个洞：
 		// ① busy 会话被 SIGTERM 硬叔，pi 侧 agent loop 无机会收尾，
 		//    且不合成 agent_end → 其他端/视图永远卡在思考态；

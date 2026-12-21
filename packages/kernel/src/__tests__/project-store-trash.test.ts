@@ -252,4 +252,88 @@ describe("ProjectStore soft delete", () => {
         const purged = await s.purgeOldTrashSessions(Date.now() - 30 * 24 * 60 * 60 * 1000);
         expect(purged).toBe(0);
     });
+
+    // ---------- 占位会话（getCommands 预热兜底创建，title 为空、placeholder=true）不得进归档区 ----------
+
+    /** 造一条预热占位记录（与 agent-manager getCommands 兜底创建的字段一致） */
+    async function seedPlaceholder(s: ProjectStore, projectId = "__system__") {
+        return s.createSession({ projectId, primaryAgent: "coder", title: "", placeholder: true });
+    }
+
+    test("archiveStaleSessions does not archive placeholder sessions", async () => {
+        const s = makeStore();
+        await s.createSystemProject({ id: "__system__", name: "默认工作区", cwd: "/tmp" });
+        const ph = await seedPlaceholder(s);
+        // 占位记录 lastActivity 永不更新，置为 30 天前远超阈值
+        const data = await s.load();
+        data.sessions.find(x => x.id === ph.id)!.lastActivity = Date.now() - 30 * 24 * 60 * 60 * 1000;
+        await (s as any).save(data);
+        const archived = await s.archiveStaleSessions(7 * 24 * 60 * 60 * 1000);
+        expect(archived.length).toBe(0);
+        const after = (await s.load()).sessions.find(x => x.id === ph.id)!;
+        expect(after.deletedAt).toBeUndefined();
+        expect(after.deletedReason).toBeUndefined();
+    });
+
+    test("loadTrash excludes archived placeholder sessions", async () => {
+        const s = makeStore();
+        await s.createSystemProject({ id: "__system__", name: "默认工作区", cwd: "/tmp" });
+        const ph = await seedPlaceholder(s);
+        // 模拟历史存量：占位记录在修复前已被自动归档打上 deletedAt
+        const data = await s.load();
+        const row = data.sessions.find(x => x.id === ph.id)!;
+        row.deletedAt = Date.now();
+        row.deletedReason = "auto";
+        await (s as any).save(data);
+        const trash = await s.loadTrash();
+        expect(trash.total).toBe(0);
+        expect(trash.sessions.length).toBe(0);
+    });
+
+    test("deleteSessionIfPlaceholder physically removes the placeholder record", async () => {
+        const s = makeStore();
+        await s.createSystemProject({ id: "__system__", name: "默认工作区", cwd: "/tmp" });
+        const ph = await seedPlaceholder(s);
+        expect(await s.deleteSessionIfPlaceholder(ph.id)).toBe(true);
+        // 不是软删进归档区（没有任何内容的占位记录进归档区只会显示空白行），而是物理移除
+        const data = await s.load();
+        expect(data.sessions.find(x => x.id === ph.id)).toBeUndefined();
+        expect((await s.loadTrash()).total).toBe(0);
+    });
+
+    test("deleteSessionIfPlaceholder leaves non-placeholder record untouched", async () => {
+        const s = makeStore();
+        const { s1 } = await seed(s);
+        // 「用户创建后还没来得及发消息」的正常会话（无 placeholder 标记）不得被误删
+        expect(await s.deleteSessionIfPlaceholder(s1.id)).toBe(false);
+        expect((await s.load()).sessions.find(x => x.id === s1.id)).toBeDefined();
+    });
+
+    test("purgeArchivedPlaceholderSessions removes only archived placeholders", async () => {
+        const s = makeStore();
+        await s.createSystemProject({ id: "__system__", name: "默认工作区", cwd: "/tmp" });
+        const { s1 } = await seed(s);
+        const archivedPh = await seedPlaceholder(s);
+        const activePh = await seedPlaceholder(s);
+        await s.deleteSession(s1.id);
+        const data = await s.load();
+        const row = data.sessions.find(x => x.id === archivedPh.id)!;
+        row.deletedAt = Date.now();
+        row.deletedReason = "auto";
+        await (s as any).save(data);
+        const purged = await s.purgeArchivedPlaceholderSessions();
+        expect(purged).toBe(1);
+        const after = await s.load();
+        expect(after.sessions.find(x => x.id === archivedPh.id)).toBeUndefined();
+        // 活跃占位不动（其进程可能正待用户发消息，由 dispose 回滚负责）
+        expect(after.sessions.find(x => x.id === activePh.id)).toBeDefined();
+        // 已归档的真实会话不动
+        expect(after.sessions.find(x => x.id === s1.id)).toBeDefined();
+    });
+
+    test("purgeArchivedPlaceholderSessions returns 0 when nothing to purge", async () => {
+        const s = makeStore();
+        await seed(s);
+        expect(await s.purgeArchivedPlaceholderSessions()).toBe(0);
+    });
 });
