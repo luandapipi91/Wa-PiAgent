@@ -158,6 +158,8 @@ export function alignPinList(
 
 export class ExtensionManager {
   private pkgService: NpmPackageService;
+  /** 后台「刷新最新版本 + 回调重播」的在飞任务（防重入：列表页连点/多端同时拉只刷一轮） */
+  private refreshReportTask: Promise<void> | null = null;
   private injected: boolean;
 
   constructor(
@@ -269,13 +271,22 @@ export class ExtensionManager {
 
   // ---- 公共 API ----
 
-  async list(): Promise<{ packages: PackageInfo[] }> {
+  /**
+   * 列出扩展包。latestVersion（registry 查询）不阻塞回包：先读缓存（peek），缓存缺失/过期的
+   * 包交给后台并行刷新，刷完用新列表回调 onRefreshed（ws-server 据此重播 extension:changed）。
+   * 根因：此前串行 await getLatestVersion（spawn npm view，Windows 实测 7-9s、超时 5s 被 kill）
+   * ——插件页 GET /api/extensions 稳定 10s，且 latestVersion 永远为空。
+   */
+  async list(
+    onRefreshed?: (packages: PackageInfo[]) => void,
+  ): Promise<{ packages: PackageInfo[] }> {
     let settings = await this.readSettings();
     settings = await this.ensureNpmCommand(settings);
 
     const pkgs = settings.packages ?? [];
     const disabledPkgs = settings.waPiDisabledPackages ?? [];
     const result: PackageInfo[] = [];
+    const staleNames: string[] = []; // 缓存缺失/过期的启用包 → 回包后后台刷新
 
     const parseEntry = async (
       p: string,
@@ -290,13 +301,8 @@ export class ExtensionManager {
         const installedVersion = this.pkgService.getInstalledVersion(name);
 
         if (enabled) {
-          let latestVersion: string | undefined;
-          try {
-            latestVersion = await this.pkgService.getLatestVersion(name);
-          } catch {
-            // 最新版本为可选字段：失败（离线/超时）不影响列表展示；
-            // getLatestVersion 内部已自捕获返回 undefined，此处仅双保险。
-          }
+          if (this.pkgService.isLatestVersionStale(name)) staleNames.push(name);
+          const latestVersion = this.pkgService.peekLatestVersion(name);
           return {
             name,
             source: "npm",
@@ -336,7 +342,31 @@ export class ExtensionManager {
       result.push(await parseEntry(p, false));
     }
 
+    if (onRefreshed && staleNames.length > 0) {
+      void this.refreshLatestVersionsAndReport(staleNames, onRefreshed);
+    }
     return { packages: result };
+  }
+
+  /** 后台刷新 latestVersion 后用新列表回调；同一时刻只跑一轮（在飞时后来者直接搭车） */
+  private refreshLatestVersionsAndReport(
+    names: string[],
+    onRefreshed: (packages: PackageInfo[]) => void,
+  ): Promise<void> {
+    if (this.refreshReportTask) return this.refreshReportTask;
+    this.refreshReportTask = (async () => {
+      try {
+        await this.pkgService.refreshLatestVersions(names);
+        // 不传回调：缓存已新鲜，再触发没有意义；回调异常由调用方（广播）自行兜底
+        const { packages } = await this.list();
+        onRefreshed(packages);
+      } catch (err) {
+        console.warn("[extension] 后台刷新最新版本失败:", err);
+      } finally {
+        this.refreshReportTask = null;
+      }
+    })();
+    return this.refreshReportTask;
   }
 
   async install(

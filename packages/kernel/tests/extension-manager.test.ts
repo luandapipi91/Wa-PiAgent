@@ -8,6 +8,7 @@ import {
   parseExtensionInput,
 } from "../src/extension-manager";
 import type { NpmPackageService } from "../src/npm-package-service";
+import type { PackageInfo } from "@wa-pi/shared";
 import { WA_PI_DIR } from "@wa-pi/shared";
 import { errorCodeOf } from "./helpers/kernel-error-code";
 
@@ -119,6 +120,10 @@ const mockPkgService = {
   repair: async (_onProgress?: (line: string) => void) => {},
   getInstalledVersion: (_name: string) => "9.9.9" as string | undefined,
   getLatestVersion: async (_name: string) => "9.9.10" as string | undefined,
+  // list() 不等 registry：默认 mock 视为缓存新鲜（peek 有值、不 stale、不触发后台刷新）；刷新语义见文末 fakeCachedService
+  peekLatestVersion: (_name: string) => "9.9.10" as string | undefined,
+  isLatestVersionStale: (_name: string) => false,
+  refreshLatestVersions: async (_names: string[]) => {},
   getDescription: (_name: string) => "Mock description" as string | undefined,
   // pi 1.5.0 升级链路新增：默认不产 changelog（具体断言见新增的 changelog 编排用例）
   getPackageChangelog: (_name: string, _from: string, _to: string) =>
@@ -790,6 +795,15 @@ test("listEnabledPackageNames 不触碰 pkgService（无版本/registry 查询�
     getLatestVersion: async () => {
       throw new Error("不应调用 getLatestVersion");
     },
+    peekLatestVersion: () => {
+      throw new Error("不应调用 peekLatestVersion");
+    },
+    isLatestVersionStale: () => {
+      throw new Error("不应调用 isLatestVersionStale");
+    },
+    refreshLatestVersions: async () => {
+      throw new Error("不应调用 refreshLatestVersions");
+    },
     getDescription: () => {
       throw new Error("不应调用 getDescription");
     },
@@ -1054,3 +1068,86 @@ test("upgrade：旧版本无法确定（pin 无版本 + 磁盘读不到）→ �
 	expect(called).toBe(false);
 	expect(info.changelog).toBeUndefined();
 });
+
+// ---- list() 不等 registry（根因回归守卫）----
+// 此前 list() 串行 await getLatestVersion（spawn npm view，Windows 实测 7-9s、超时 5s 被 kill）：
+// 插件页 GET /api/extensions 稳定 10s，且 latestVersion 永远为空。契约改为「先回缓存、后台刷新、刷完回调重播」。
+
+/** 协作式 fake：按 NpmPackageService 的「缓存 + 后台刷新」契约模拟，registry 结果由测试手动放行 */
+function fakeCachedService(initial: Map<string, string> = new Map()) {
+  const cache = new Map(initial);
+  const pending: Array<() => void> = [];
+  const svc = {
+    ...mockPkgService,
+    getLatestVersion: (_name: string) =>
+      new Promise<string | undefined>((resolve) => {
+        pending.push(() => {
+          cache.set("test-pkg", "9.9.10");
+          resolve("9.9.10");
+        });
+      }),
+    peekLatestVersion: (name: string) => cache.get(name),
+    isLatestVersionStale: (name: string) => !cache.has(name),
+    refreshLatestVersions: async (names: string[]) => {
+      for (const n of names) await svc.getLatestVersion(n);
+    },
+  } satisfies Omit<NpmPackageService, "runtimeDir" | "spawn">;
+  return { svc, cache, pending };
+}
+
+function settingsWithTestPkg() {
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({ npmCommand: ["bun"], packages: ["npm:test-pkg@1.0.0"] }),
+    "utf8",
+  );
+}
+
+test("list 不等 registry：getLatestVersion 悬而未决时立即回包；后台刷新完用带 latestVersion 的新列表回调", async () => {
+  settingsWithTestPkg();
+  const { svc, pending } = fakeCachedService();
+  const mgr = new ExtensionManager(dir, svc as unknown as NpmPackageService);
+
+  let report!: (p: PackageInfo[]) => void;
+  let reports = 0;
+  const firstReport = new Promise<PackageInfo[]>((r) => {
+    report = (p) => {
+      reports++;
+      r(p);
+    };
+  });
+  const { packages } = await mgr.list(report);
+
+  // 回包不等 registry：此刻 registry 仍悬而未决，列表里的 latestVersion 取缓存（空）
+  expect(pending.length).toBe(1);
+  expect(packages.map((p) => p.name)).toEqual(["test-pkg"]);
+  expect(packages[0].latestVersion).toBeUndefined();
+  expect(reports).toBe(0);
+
+  // registry 返回 → 缓存写入 → 回调重播，新列表带 latestVersion
+  pending[0]();
+  const fresh = await firstReport;
+  expect(fresh[0].latestVersion).toBe("9.9.10");
+  expect(reports).toBe(1);
+});
+
+test("list 缓存新鲜时不触发 registry 刷新也不回调", async () => {
+  settingsWithTestPkg();
+  const { svc, pending } = fakeCachedService(new Map([["test-pkg", "9.9.10"]]));
+  const mgr = new ExtensionManager(dir, svc as unknown as NpmPackageService);
+  let reports = 0;
+  const { packages } = await mgr.list(() => reports++);
+  expect(pending.length).toBe(0);
+  expect(packages[0].latestVersion).toBe("9.9.10");
+  expect(reports).toBe(0);
+});
+
+test("list 连续触发只刷一轮 registry（防重入：列表页连点/多端同时拉）", async () => {
+  settingsWithTestPkg();
+  const { svc, pending } = fakeCachedService();
+  const mgr = new ExtensionManager(dir, svc as unknown as NpmPackageService);
+  const cb = () => {};
+  await Promise.all([mgr.list(cb), mgr.list(cb), mgr.list(cb)]);
+  expect(pending.length).toBe(1);
+});
+

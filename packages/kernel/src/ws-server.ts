@@ -3067,7 +3067,10 @@ export class WSServer {
 			}
 			case "extension:list": {
 				try {
-					const { packages } = await this.opts.extensionManager.list();
+					// latestVersion 不等 registry：先回缓存，后台刷新完重播 extension:changed（见 ExtensionManager.list）
+					const { packages } = await this.opts.extensionManager.list(
+						(fresh) => this.broadcast({ type: "extension:changed", packages: fresh }),
+					);
 					reply({ type: "extension:list", packages });
 				} catch (err) {
 					replyError(reply, err);

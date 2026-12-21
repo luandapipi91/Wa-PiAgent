@@ -1,6 +1,6 @@
 // packages/kernel/tests/session-history.test.ts
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import {
 	readSessionHistory,
@@ -925,3 +925,45 @@ test("readSessionHistory：文件末尾是 usage 条目（会成为叶子）仍�
 	const history = (await readSessionHistory(file)) as any[];
 	expect(history.map((m) => m.role)).toEqual(["user", "assistant"]);
 });
+
+// ── computeSessionUsage 缓存：session:stats 每回合结束都被前端重拉，18MB jsonl 全量扫描 ~1s 且是主线程同步解析 ──
+
+test("computeSessionUsage：(mtime,size) 未变命中缓存不重读；变化后重新计算", async () => {
+  const file = join(dir, "cached.jsonl");
+  // input 500 → 900 等长覆盖：只改内容不改 size，靠 mtime 区分
+  const mk = (input: number) =>
+    [
+      JSON.stringify({ type: "session", version: 3, id: "uuid-c" }),
+      msgUsageFull("m1", null, "user", "问题", 1, { input: 0, output: 0 }),
+      msgUsageFull("m2", "m1", "assistant", "回答", 2, { input, output: 10 }),
+    ].join("\n");
+  const t0 = new Date(1_000_000);
+  const t1 = new Date(2_000_000);
+  writeFileSync(file, mk(500));
+  utimesSync(file, t0, t0);
+  expect((await computeSessionUsage(file)).main.input).toBe(500);
+
+  // 同 mtime/size 的不同内容 → 仍返回缓存值（证明没重读）
+  writeFileSync(file, mk(900));
+  utimesSync(file, t0, t0);
+  expect((await computeSessionUsage(file)).main.input).toBe(500);
+
+  // mtime 推进 → 重读
+  utimesSync(file, t1, t1);
+  expect((await computeSessionUsage(file)).main.input).toBe(900);
+});
+
+test("computeSessionUsage：返回的是拷贝，改返回值不污染缓存", async () => {
+  const file = join(dir, "copy.jsonl");
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: "session", version: 3, id: "uuid-cp" }),
+      msgUsageFull("m1", null, "assistant", "回答", 1, { input: 100, output: 5 }),
+    ].join("\n"),
+  );
+  const a = await computeSessionUsage(file);
+  a.main.input = 99999;
+  expect((await computeSessionUsage(file)).main.input).toBe(100);
+});
+

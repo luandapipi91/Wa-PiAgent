@@ -11,7 +11,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { drainLines, NpmPackageService } from "../src/npm-package-service";
+import {
+  drainLines,
+  NpmPackageService,
+  __resetLatestVersionCache,
+} from "../src/npm-package-service";
 import { errorCodeOf } from "./helpers/kernel-error-code";
 
 let dir: string;
@@ -523,3 +527,24 @@ test("getPackageChangelog：pi.changelogPath 指定包内自定义路径 → 按
 	const out = svc.getPackageChangelog("demo-ext", "1.0.0", "1.1.0");
 	expect(out).toContain("自定义路径的更新");
 });
+
+// ---- 最新版本缓存（模块级、跨实例）：list() 不等 registry 的底座 ----
+
+test("getLatestVersion 失败也写缓存：TTL 内 isLatestVersionStale 为 false，且新实例共享缓存", async () => {
+  __resetLatestVersionCache();
+  // 不存在的命令 → spawn(pm ls) 抛错 → getLatestVersion 走 catch → 缓存 undefined
+  //（不缓存的话 TTL 形同虚设：每次 list 都撞一次超时）
+  const noCmd = { npmCommand: ["__no_such_npm_cmd__"] };
+  const svc = new NpmPackageService(dir, noCmd);
+  expect(svc.isLatestVersionStale("nope-pkg")).toBe(true);
+  expect(svc.peekLatestVersion("nope-pkg")).toBeUndefined();
+  expect(await svc.getLatestVersion("nope-pkg")).toBeUndefined();
+  expect(svc.isLatestVersionStale("nope-pkg")).toBe(false);
+  expect(svc.peekLatestVersion("nope-pkg")).toBeUndefined();
+  // ExtensionManager.ensureNpmCommand 会重建实例：缓存必须跨实例
+  const svc2 = new NpmPackageService(dir, noCmd);
+  expect(svc2.isLatestVersionStale("nope-pkg")).toBe(false);
+  // 已新鲜的包不触发 registry
+  await svc.refreshLatestVersions(["nope-pkg"]);
+});
+

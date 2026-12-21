@@ -21,6 +21,25 @@ export interface NpmPackageServiceOpts {
  *  2 分钟无结果判定失败（getLatestVersion 的 5s kill 同款防护思路） */
 const NPM_OP_TIMEOUT_MS = 120_000;
 
+/** 最新版本查询超时：spawn npm view 在 Windows 上实测 7-9s（npm 启动 + registry），5s 会被 kill 成永远查不到；
+ *  现已不阻塞列表（见 peekLatestVersion / refreshLatestVersions），放宽到 20s 让它有机会成功 */
+const VERSION_TIMEOUT_MS = 20_000;
+
+/** 最新版本缓存 TTL：registry 查询慢，插件列表不能每次都等 */
+export const LATEST_VERSION_TTL_MS = 60 * 60 * 1000;
+
+/** 包名 → { version（undefined = 查询失败/离线，同样缓存：否则 TTL 内每次 list 都撞一次超时）, at }。
+ *  模块级跨实例共享：ExtensionManager.ensureNpmCommand 每次操作都会重建 NpmPackageService 实例。 */
+const latestVersionCache = new Map<string, { version: string | undefined; at: number }>();
+/** 同一时刻只跑一轮后台刷新（列表页连点/多端同时拉只 spawn 一次） */
+let refreshInflight: Promise<void> | null = null;
+
+/** 测试夹具用：清空版本缓存与在飞状态 */
+export function __resetLatestVersionCache(): void {
+  latestVersionCache.clear();
+  refreshInflight = null;
+}
+
 /** 模块级操作队列：所有 NpmPackageService 实例共享同一把互斥。
  *  必须跨实例：ExtensionManager.ensureNpmCommand 每次操作都会重建实例，
  *  若队列挂在实例上，并发 upgrade 各持独立队列、互斥失效——并发 bun add
@@ -257,37 +276,73 @@ export class NpmPackageService {
     }
   }
 
-  /** 查询 npm registry 最新版本 */
+  /**
+   * 查询 npm registry 最新版本（慢：spawn npm view）。结果无论成败都写缓存；
+   * 列表展示请走 peekLatestVersion（同步读缓存），由 refreshLatestVersions 在后台调用本方法。
+   */
   async getLatestVersion(name: string): Promise<string | undefined> {
+    let version: string | undefined;
     try {
       const { exitCode } = await this.spawn(["pm", "ls", name]);
-      if (exitCode !== 0) return undefined;
-      // 用 npm view 查最新版本（bun pm ls 不提供此信息）
-      // 此命令只读，使用 npm 而非 bun 因为 bun 无等效命令
-      const npmCmd = Bun.which("npm") ?? "npm";
-      const view = Bun.spawn([npmCmd, "view", name, "version"], {
-        cwd: this.runtimeDir,
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      // 加超时：离线/慢网络时 5s 后 kill，避免 list() 阻塞 Settings 面板
-      const VERSION_TIMEOUT_MS = 5000;
-      const timer = setTimeout(() => {
-        // kill 失败仅表示进程已自行退出（超时竞态），无需处理——静默是意图
+      if (exitCode === 0) {
+        // 用 npm view 查最新版本（bun pm ls 不提供此信息）
+        // 此命令只读，使用 npm 而非 bun 因为 bun 无等效命令
+        const npmCmd = Bun.which("npm") ?? "npm";
+        const view = Bun.spawn([npmCmd, "view", name, "version"], {
+          cwd: this.runtimeDir,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        const timer = setTimeout(() => {
+          // kill 失败仅表示进程已自行退出（超时竞态），无需处理——静默是意图
+          try {
+            view.kill();
+          } catch {
+            /* 进程已退出，kill 竞争失败可忽略 */
+          }
+        }, VERSION_TIMEOUT_MS);
         try {
-          view.kill();
-        } catch {
-          /* 进程已退出，kill 竞争失败可忽略 */
+          if ((await view.exited) === 0) {
+            version = (await new Response(view.stdout).text()).trim() || undefined;
+          }
+        } finally {
+          clearTimeout(timer);
         }
-      }, VERSION_TIMEOUT_MS);
-      try {
-        const viewExit = await view.exited;
-        if (viewExit !== 0) return undefined;
-        return (await new Response(view.stdout).text()).trim() || undefined;
-      } finally {
-        clearTimeout(timer);
       }
     } catch {
-      return undefined;
+      version = undefined;
+    }
+    // 成功/失败/离线一并缓存：失败不缓存会让 TTL 形同虚设——每次 list 都撞一次超时
+    latestVersionCache.set(name, { version, at: Date.now() });
+    return version;
+  }
+
+  /** 同步读缓存里的最新版本（TTL 内有效；未缓存/过期 → undefined）。供 list() 不等 registry 直接回包 */
+  peekLatestVersion(name: string): string | undefined {
+    const hit = latestVersionCache.get(name);
+    return hit && Date.now() - hit.at < LATEST_VERSION_TTL_MS ? hit.version : undefined;
+  }
+
+  /** 缓存缺失或已过期 → 需要后台刷新 */
+  isLatestVersionStale(name: string): boolean {
+    const hit = latestVersionCache.get(name);
+    return !hit || Date.now() - hit.at >= LATEST_VERSION_TTL_MS;
+  }
+
+  /**
+   * 并行刷新一组包的最新版本并写缓存（每包走 getLatestVersion，失败也缓存）。
+   * 已有一轮在跑则直接搭车等它，不重复 spawn；全部新鲜则无事可做。
+   */
+  async refreshLatestVersions(names: string[]): Promise<void> {
+    const pending = names.filter((n) => this.isLatestVersionStale(n));
+    if (pending.length === 0) return;
+    if (refreshInflight) return refreshInflight;
+    refreshInflight = Promise.allSettled(
+      pending.map((n) => this.getLatestVersion(n)),
+    ).then(() => undefined);
+    try {
+      await refreshInflight;
+    } finally {
+      refreshInflight = null;
     }
   }
 

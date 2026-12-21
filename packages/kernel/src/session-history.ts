@@ -11,7 +11,7 @@
 //
 // 只读解析，容错：坏行跳过；文件不存在/无任何有效行时抛错，由调用方回退进程路径。
 
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { reconcileDanglingAsks } from "./ask-tool";
 import { isTransientErrorMessage } from "./sdk-errors";
 import {
@@ -345,8 +345,25 @@ export interface SessionUsageSplit {
 	subagent: SessionUsageSummary;
 }
 
+/** usage 缓存上限：条目只有几个数字，按会话数远超（几百）即丢弃最旧 */
+const USAGE_CACHE_MAX = 500;
+/** 文件路径 → { mtimeMs, size, usage }：按 (mtime,size) 判新——会话 jsonl 只追加写入，两者必然变化 */
+const usageCache = new Map<string, { mtimeMs: number; size: number; usage: SessionUsageSplit }>();
+
+/** 测试夹具用：清空 usage 缓存 */
+export function __resetSessionUsageCache(): void {
+	usageCache.clear();
+}
+
+function cloneUsage(u: SessionUsageSplit): SessionUsageSplit {
+	return { main: { ...u.main }, subagent: { ...u.subagent } };
+}
+
 /**
  * 计算整个会话累计消耗的 token 数，按主/子代理拆分（供 UI「累计 xxx k」胶囊使用）。
+ * 结果按文件 (mtime,size) 缓存：session:stats 每回合结束都被前端重拉，18MB jsonl 全量扫描
+ * ~1s 且逐行 JSON.parse 是主线程同步计算——不缓存就是每回合卡一下。
+ * stat 与 readFile 之间文件被追加：缓存记录的是 stat 时刻的 (mtime,size)，下次 stat 发现变化即重读，安全。
  *
  * 与 readSessionHistory 的关键区别：readSessionHistory 为历史列表显示做压缩感知过滤
  * （被压缩的旧消息省略），token 累计若基于它会丢失压缩前的消耗、看起来像
@@ -365,7 +382,10 @@ export interface SessionUsageSplit {
 export async function computeSessionUsage(
 	file: string,
 ): Promise<SessionUsageSplit> {
-	const raw = await readFile(file, "utf8"); // ENOENT 等直接抛 → 调用方降级
+	const st = await stat(file); // ENOENT 等直接抛 → 调用方降级（与 readFile 同口径）
+	const hit = usageCache.get(file);
+	if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return cloneUsage(hit.usage);
+	const raw = await readFile(file, "utf8");
 	const main = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 	const subagent = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 	let sawAny = false;
@@ -420,5 +440,10 @@ export async function computeSessionUsage(
 		...a,
 		total: a.input + a.output + a.cacheRead + a.cacheWrite,
 	});
-	return { main: withTotal(main), subagent: withTotal(subagent) };
+	const result: SessionUsageSplit = { main: withTotal(main), subagent: withTotal(subagent) };
+	if (usageCache.size >= USAGE_CACHE_MAX) {
+		usageCache.delete(usageCache.keys().next().value as string);
+	}
+	usageCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, usage: result });
+	return cloneUsage(result);
 }
