@@ -145,5 +145,16 @@
 - 不要模拟用户的疑问然后自行解答。
 - 回复应当直接、务实，只包含必要的信息和行动。
 
+## 10. 发版
+
+**发版只走 GitHub Actions「Release」工作流（`.github/workflows/release.yml`）：Actions → Release → Run workflow（版本号读 `packages/desktop/package.json`，构建 main 当前提交）。全量测试门禁 → 签名构建 mac（x64 + arm64）+ win → 校验签名与哈希 → 上传 OSS → 打 tag `v<version>` → 创建 GitHub Release，一键全自动。**
+
+- **测试不通过不许发包**：全量 `typecheck` + 四包测试必须全部通过；workflow 任一步失败即终止（不上传 OSS、不打 tag、不建 Release）。禁止跳过测试门禁。
+- **发版前物料四处缺一不可**：`packages/desktop/package.json`（只升尾号 patch，不擅自升 minor）、`packages/desktop/RELEASE_NOTES.md`（只写当次版本）、`packages/frontend/src/data/version-history.json`（最新在前，未发布版本不进历史，内容同 RELEASE_NOTES）、`CHANGELOG.md`（当天条目下追加行）。
+- **发布说明先查全部提交**：`git log --oneline v<上一发布 tag>..HEAD` 逐条判断是否用户可感知，交叉核对 `CHANGELOG.md` 后同类合并成条；禁止只看 CHANGELOG 顶部几条或只看工作区改动下笔；内部重构 / 测试修复 / 纯开发体验不写。
+- **签名证书绝不更换**：mac 换证书会断老用户自动更新，win 换证书会变 UAC 发布者名。签名证书与上传凭据只放 GitHub 仓库 Secrets，不写进仓库、文档或日志。
+- **发布后必须核对**：workflow 全绿；线上 `latest.yml` / `latest-mac.yml` / `version-history.json` 为本次版本且哈希与线上文件一致；tag 与 GitHub Release 已建；在 CHANGELOG 补记结果与产物大小。
+- **回退**：仅 Actions 不可用时才走本地发版，且 release 目录必须备齐该版本双端产物。
+
 ---
 **这些指南生效的标志是：** diff 中不必要的改动变少、因过度复杂而导致的重写变少、澄清性问题在实现之前提出而非在犯错之后。
