@@ -1,4 +1,5 @@
 ## 2026-12-21
+- docs(agents): 第 10 节发版规则缩略为摘要（只留硬规则）
 - docs(agents): 新增第 10 节发版规则（只写规则，不含凭据、本机路径等敏感信息）
 - chore(release): 0.13.12 正式版发布完成（全自动 Release workflow run 50818843415 全绿：全量测试门禁 → mac 双架构 + win 签名构建 → 校验签名与清单哈希 → 上传 OSS → tag v0.13.12 → GitHub Release 491357793）——产物（CI 签名构建）：win exe 232418440（含时间戳，electron-builder 26.18 较本地 26.15 大 ~13MB；内核 exe 217724464）、mac x64 zip 255693656 / dmg 255275267、arm64 zip 245782068 / dmg 245687508；线上 latest.yml / latest-mac.yml 均为 0.13.12、五产物 HEAD Content-Length 与清单逐项一致、version-history 首条 0.13.12；tag v0.13.12（annotated）= main = 17f5b99d；此前半截发布（本地 win + 单独 mac 发布）已由本次全自动重做覆盖
 - fix(desktop): Windows 产物校验在 CI 找不到 osslsigncode（electron-builder 26.18 新缓存布局）——fresh install（无 lockfile）解析到 electron-builder 26.18，winCodeSign 解压目录改为 <cache>/winCodeSign-2.6.0/winCodeSign-2.6.0-<suffix>/darwin/10.12/osslsigncode；win-sign.resolveOsslsigncode 同时兼容旧布局（<cache>/winCodeSign/winCodeSign-<ver>/…）与新布局，win-sign.test 新增新布局 1 例（签名本身已成功，仅校验步骤找不到工具，gate 生效未上传未打 tag）
