@@ -81,17 +81,49 @@ function resolveOsslsigncode({
 	const explicit = String(env.WA_PI_OSSLSIGNCODE || "").trim();
 	if (explicit) return withLibEnv(explicit, exists);
 
-	const cacheRoot = env.ELECTRON_BUILDER_CACHE
-		? path.join(env.ELECTRON_BUILDER_CACHE, "winCodeSign")
-		: path.join(home, "Library", "Caches", "electron-builder", "winCodeSign");
-	if (exists(cacheRoot)) {
-		const versions = readdir(cacheRoot)
+	const cacheBase = env.ELECTRON_BUILDER_CACHE
+		? env.ELECTRON_BUILDER_CACHE
+		: path.join(home, "Library", "Caches", "electron-builder");
+	const rels = ["darwin/10.12/osslsigncode", "darwin/osslsigncode"];
+	const pick = (dir) => {
+		for (const rel of rels) {
+			const bin = path.join(dir, rel);
+			if (exists(bin)) return withLibEnv(bin, exists);
+		}
+		return null;
+	};
+	// 旧布局（electron-builder <= 26.15 的 getBinFromUrl）：
+	//   <cache>/winCodeSign/winCodeSign-2.6.0/darwin/10.12/osslsigncode
+	const legacyRoot = path.join(cacheBase, "winCodeSign");
+	if (exists(legacyRoot)) {
+		const versions = readdir(legacyRoot)
 			.filter((n) => n.startsWith("winCodeSign-"))
 			.sort(compareWinCodeSignDir);
 		for (const version of versions) {
-			for (const rel of ["darwin/10.12/osslsigncode", "darwin/osslsigncode"]) {
-				const bin = path.join(cacheRoot, version, rel);
-				if (exists(bin)) return withLibEnv(bin, exists);
+			const hit = pick(path.join(legacyRoot, version));
+			if (hit) return hit;
+		}
+	}
+	// 新布局（electron-builder 26.18+ downloadBuilderToolset）：
+	//   <cache>/winCodeSign-2.6.0/winCodeSign-2.6.0-<suffix>/darwin/10.12/osslsigncode
+	if (exists(cacheBase)) {
+		const toolsetDirs = readdir(cacheBase)
+			.filter((n) => n.startsWith("winCodeSign-"))
+			.sort(compareWinCodeSignDir);
+		for (const d of toolsetDirs) {
+			const top = path.join(cacheBase, d);
+			let children = [];
+			try {
+				children = readdir(top);
+			} catch {
+				continue;
+			}
+			const extracted = children
+				.filter((n) => n.startsWith("winCodeSign-"))
+				.sort(compareWinCodeSignDir);
+			for (const child of extracted) {
+				const hit = pick(path.join(top, child));
+				if (hit) return hit;
 			}
 		}
 	}

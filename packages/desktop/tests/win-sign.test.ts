@@ -117,6 +117,35 @@ describe("resolveOsslsigncode（工具来源优先级）", () => {
 		expect(r.env.DYLD_LIBRARY_PATH).toContain(hostPath("darwin/10.12/lib"));
 	});
 
+	test("electron-builder 26.18+ 新缓存布局（winCodeSign-<ver>/winCodeSign-<ver>-<suffix>/darwin/10.12/osslsigncode）也能找到", () => {
+		const cacheBase = hostPath("/Users/x/Library/Caches/electron-builder");
+		const top = hostPath(
+			"/Users/x/Library/Caches/electron-builder/winCodeSign-2.6.0",
+		);
+		const extracted = hostPath(
+			"/Users/x/Library/Caches/electron-builder/winCodeSign-2.6.0/winCodeSign-2.6.0-1onb7",
+		);
+		const bin = hostPath(
+			"/Users/x/Library/Caches/electron-builder/winCodeSign-2.6.0/winCodeSign-2.6.0-1onb7/darwin/10.12/osslsigncode",
+		);
+		const lib = hostPath(
+			"/Users/x/Library/Caches/electron-builder/winCodeSign-2.6.0/winCodeSign-2.6.0-1onb7/darwin/10.12/lib",
+		);
+		const r = winSign.resolveOsslsigncode({
+			env: {},
+			home: "/Users/x",
+			exists: (p: string) => [cacheBase, top, extracted, bin, lib].includes(p),
+			readdir: (p: string) => {
+				if (p === cacheBase) return ["winCodeSign-2.6.0"];
+				if (p === top) return ["winCodeSign-2.6.0-1onb7"];
+				return [];
+			},
+		});
+		expect(r).not.toBeNull();
+		expect(r!.path).toBe(bin);
+		expect(r!.env.DYLD_LIBRARY_PATH).toBe(lib);
+	});
+
 	test("全都没有 → null（由调用方给出修复指引）", () => {
 		const r = winSign.resolveOsslsigncode({
 			env: {},
