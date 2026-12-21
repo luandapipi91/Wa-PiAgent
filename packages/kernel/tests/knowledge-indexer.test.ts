@@ -11,6 +11,7 @@ import {
   runIndex,
   wrapEmbedWithYield,
   EMBED_YIELD_SUB_BATCH,
+  INDEX_BATCH,
   type KbContext,
   type EmbedFn,
 } from "../src/knowledge/indexer";
@@ -158,7 +159,8 @@ test("增量：mtime/size 未变文件跳过，变化文件仅重嵌变化块", 
 });
 
 test("进度持久化：embedding 阶段每批写 job", async () => {
-  // 70 个标题节 → 70 块 → 2 批（64+6）；fakeEmbed 探针记录「调用时刻」的已持久化 chunksDone
+  // 70 个标题节 → 70 块 → 外部 2 批（64+6），每外部批按 EMBED_YIELD_SUB_BATCH 切子批让出；
+  // fakeEmbed 探针记录「调用时刻」的已持久化 chunksDone
   for (const f of ["a.md", "b.txt"]) rmSync(join(srcDir, f));
   const sections: string[] = [];
   for (let i = 1; i <= 70; i++) sections.push(`# 节${i}\n\n第${i}节内容段落。`);
@@ -169,10 +171,11 @@ test("进度持久化：embedding 阶段每批写 job", async () => {
     return fakeEmbed(texts);
   });
   await runIndex(ctx, kbId, probe);
-  // 外部批仍按 64 记账（2 批），但推理按子批 4 切碎让出 → 共 18 次调用（16 + 2）
-  expect(snapshots.length).toBe(18);
-  expect(snapshots[16]).toBe(64); // 外部第 2 批开跑时第 1 批进度已落库
-  expect(snapshots.slice(0, 16).every((v) => v === null)).toBe(true); // 第 1 批未收尾前不写 chunksDone
+  // 外部批仍按 64 记账（2 批），但推理按子批切碎让出：总调用 = ceil(70/子批)，第 1 外部批占 64/子批 次
+  const callsInFirstBatch = INDEX_BATCH / EMBED_YIELD_SUB_BATCH;
+  expect(snapshots.length).toBe(Math.ceil(70 / EMBED_YIELD_SUB_BATCH));
+  expect(snapshots[callsInFirstBatch]).toBe(INDEX_BATCH); // 外部第 2 批开跑时第 1 批进度已落库
+  expect(snapshots.slice(0, callsInFirstBatch).every((v) => v === null)).toBe(true); // 第 1 批未收尾前不写 chunksDone
   expect(store.getJob(kbId)).toBeNull(); // 收尾 job 清除
 });
 
@@ -243,7 +246,8 @@ test("嵌入按子批让出：外部批被切碎，顺序与数量不变（主�
   const wrapped = wrapEmbedWithYield(probe);
   const texts = Array.from({ length: 20 }, (_, i) => `t${i}`);
   const out = await wrapped(texts);
-  expect(calls).toEqual([4, 4, 4, 4, 4]);
+  const sub = EMBED_YIELD_SUB_BATCH;
+  expect(calls).toEqual(Array.from({ length: Math.ceil(texts.length / sub) }, (_, i) => Math.min(sub, texts.length - i * sub)));
   expect(out.map((v) => v[0])).toEqual(texts.map((_, i) => i));
 });
 
@@ -272,7 +276,7 @@ test("子批让出后响应取消：signal 已中止则下一次让出即抛错"
 });
 
 test("索引默认走子批让出（外部包 64 条时实际推理调用不超过子批上限）", async () => {
-  // 70 块 → 外部 2 批（64+6）→ 子批切分成 [4×16, 4+2]
+  // 70 块 → 外部 2 批（64+6）→ 按 EMBED_YIELD_SUB_BATCH 切子批，总子批数 = ceil(70 / 子批)
   for (const f of ["a.md", "b.txt"]) rmSync(join(srcDir, f));
   const sections: string[] = [];
   for (let i = 1; i <= 70; i++) sections.push(`# 节${i}\n\n第${i}节内容段落。`);
@@ -283,7 +287,7 @@ test("索引默认走子批让出（外部包 64 条时实际推理调用不超�
     return fakeEmbed(texts);
   };
   await runIndex(ctx, kbId, probe);
-  expect(sizes.length).toBe(18);
+  expect(sizes.length).toBe(Math.ceil(70 / EMBED_YIELD_SUB_BATCH));
   expect(Math.max(...sizes)).toBeLessThanOrEqual(EMBED_YIELD_SUB_BATCH);
   expect(sizes.reduce((a, b) => a + b, 0)).toBe(70);
 });

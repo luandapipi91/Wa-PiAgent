@@ -72,6 +72,13 @@ export function clearKbFailures(kbId: string): void {
 /** 嵌入与进度批大小（规格硬性：批 64，批间让出事件循环） */
 export const INDEX_BATCH = 64;
 
+/**
+ * 抽取阶段让出预算（毫秒）：逐文件「读副本 → 切块 → sha256 → 写进度 → 广播」全是同步调用，
+ * 循环本身没有 await，整段同步跑完才让出；文件更多/盘更慢时这段冻结足以让心跳与请求排队。
+ * 累计同步时间超过预算就让出一次（与 session-search 回填的 budgetMs 同款）。
+ */
+export const EXTRACT_YIELD_BUDGET_MS = 50;
+
 /** 嵌入函数形状：缺省用真实 embedDocuments，测试注入 fake 绕开模型 */
 export type EmbedFn = (texts: string[]) => Promise<Uint8Array[]>;
 
@@ -81,10 +88,20 @@ export type EmbedFn = (texts: string[]) => Promise<Uint8Array[]>;
  * 为什么必须切：onnxruntime 推理在 kernel 主线程上连续占用（实测 533 字块的 64 条一批
  * 阻塞 28-33s，128 块整轮事件循环最大停顿 33s），SSE 心跳 5s 一次被饿死，超过前端
  * 10s 看门狗阈值 → 重建/新建到一半界面「连接已断开，正在重连」，进度也断在半路。
- * 子批 4 实测单次占用 1.3-2.2s（负载高时 ~6s）：心跳留足余量，吞吐与大批持平
- * （135 块 0.35s/块 vs 批 8 的 0.34s/块，固定开销占比小）。
+ *
+ * 为什么是 1 而不是 4：推理是主线程 WASM 同步计算，子批切多细单次冻结就多长——本机实测
+ * bge-base-zh q8 推 4 条 520 字块 3000ms、1 条 773ms；子批 4 意味着每 3s 才让出一次，重建
+ * 索引期间 HTTP 请求排队数秒（归档页「加载很久」、点什么都转圈）正是这么来的。1 条/子批把
+ * 单次冻结压到 ~0.8s，吞吐只慢 ~3%（4 条 750ms/条 vs 1 条 773ms/条）。
  */
-export const EMBED_YIELD_SUB_BATCH = 4;
+export const EMBED_YIELD_SUB_BATCH = 1;
+
+/**
+ * 子批之间让出事件循环的时长（毫秒）。setTimeout(0) 只保证一个 tick，而一次 HTTP 请求从
+ * socket 可读到响应写回要跨多个 tick，排队请求走不完就又被下一段推理冻住；留约一帧的窗口
+ * 让排队的请求与 SSE 心跳真正完成。子批数 × 15ms 相对分钟级的索引耗时可忽略。
+ */
+export const EMBED_YIELD_MS = 15;
 
 /**
  * 把 embedFn 包成「子批推理 + 批间让出事件循环」：返回顺序与输入一一对应。
@@ -100,8 +117,8 @@ export function wrapEmbedWithYield(
     const out: Uint8Array[] = [];
     for (let i = 0; i < texts.length; i += subBatch) {
       out.push(...(await embedFn(texts.slice(i, i + subBatch))));
-      // 让出事件循环：心跳/HTTP/取消检查都在这个窗口里跑
-      await new Promise((r) => setTimeout(r, 0));
+      // 让出事件循环：心跳/HTTP/取消检查都在这个窗口里跑（时长见 EMBED_YIELD_MS）
+      await new Promise((r) => setTimeout(r, EMBED_YIELD_MS));
       throwIfAborted(signal);
     }
     return out;
@@ -287,8 +304,14 @@ export async function runIndex(
     let degradedCount = 0; // 本轮降级（无副本，走旧抽取）的文件数 → mirror_meta
     let mirrorImageCount = 0; // 本轮外联落盘图片总数 → mirror_meta
     const plans: FilePlan[] = [];
+    let sliceStart = Date.now(); // 当前同步时间片起点：超过 EXTRACT_YIELD_BUDGET_MS 让出一次
     for (const file of preview.indexable) {
       throwIfAborted(signal);
+      if (Date.now() - sliceStart >= EXTRACT_YIELD_BUDGET_MS) {
+        await new Promise((r) => setTimeout(r, 0));
+        throwIfAborted(signal); // 让出窗口内用户可能点了取消
+        sliceStart = Date.now();
+      }
       const old = existing.byPath.get(file.relPath);
       const quickHit =
         old !== undefined && !fingerprintMismatch && old.mtime === file.mtime && old.size === file.size;
