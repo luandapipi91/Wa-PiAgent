@@ -23,7 +23,10 @@ import { useProjectsStore } from "../store/projects";
 import { useProjectUiStore } from "../store/project-ui";
 import { useComposerPrefsStore } from "../store/composer-prefs";
 import { openInFileManagerLabel } from "../util/platform";
-import { orderSessions } from "../util/projectOrder";
+import {
+	orderSessions,
+	orderSessionsKeepingActive,
+} from "../util/projectOrder";
 import { useTranslation } from "../i18n/useTranslation";
 import { useSessionStore } from "../store/session";
 
@@ -128,6 +131,13 @@ export const ProjectItem = memo(function ProjectItem(props: Props) {
 	// 重排信号（state）：点击项目名 +1 触发重渲染，mySessions 检测到变化时重排一次
 	const [reorderSignal, setReorderSignal] = useState(0);
 	const reorderConsumedRef = useRef(0);
+	// 切换会话检测：currentSessionId 变化时，新激活会话保持原位、其余会话按 lastActivity 重排
+	const prevCurrentSessionIdRef = useRef(currentSessionId);
+	const switchedToId =
+		currentSessionId !== prevCurrentSessionIdRef.current
+			? currentSessionId
+			: null;
+	prevCurrentSessionIdRef.current = currentSessionId;
 
 	const mySessions = (() => {
 		// IM 渠道会话（im- 前缀）归属 IM 页签；定时任务执行会话（sched- 前缀）独立于侧栏，
@@ -139,7 +149,11 @@ export const ProjectItem = memo(function ProjectItem(props: Props) {
 				!s.id.startsWith("sched-"),
 		);
 		const shouldReorder = reorderSignal !== reorderConsumedRef.current;
-		const ordered = orderSessions(list, lastOrderRef.current, shouldReorder);
+		const ordered = shouldReorder
+			? orderSessions(list, lastOrderRef.current, true)
+			: switchedToId
+				? orderSessionsKeepingActive(list, lastOrderRef.current, switchedToId)
+				: orderSessions(list, lastOrderRef.current, false);
 		reorderConsumedRef.current = reorderSignal;
 		lastOrderRef.current = ordered.map((s) => s.id);
 		return ordered;

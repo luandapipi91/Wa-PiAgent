@@ -133,3 +133,84 @@ test("点击项目名 → 按最新 lastActivity 重排", () => {
 	fireEvent.click(screen.getByTestId("project-name-p1"));
 	expect(rows()).toEqual(["旧会话", "新会话", "中会话"]);
 });
+
+test("切换会话：新激活会话位置不变，其他会话按 lastActivity 重排", () => {
+	const { rerender } = render(
+		<ProjectItem
+			project={project}
+			sessions={sessions}
+			currentSessionId={null}
+			selected={false}
+			onSelectSession={() => {}}
+			onNewSessionInProject={() => {}}
+			onSelectProject={() => {}}
+		/>,
+	);
+	expect(rows()).toEqual(["新会话", "中会话", "旧会话"]);
+
+	// 后台活跃时间变化（未触发重排）：稳定顺序仍为新/中/旧，
+	// 但旧会话(5000) 已比中会话(4000) 更新
+	const updated = sessions.map((s) =>
+		s.id === "old"
+			? { ...s, lastActivity: 5000 }
+			: s.id === "mid"
+				? { ...s, lastActivity: 4000 }
+				: s,
+	);
+	rerender(
+		<ProjectItem
+			project={project}
+			sessions={updated}
+			currentSessionId={null}
+			selected={false}
+			onSelectSession={() => {}}
+			onNewSessionInProject={() => {}}
+			onSelectProject={() => {}}
+		/>,
+	);
+	expect(rows()).toEqual(["新会话", "中会话", "旧会话"]);
+
+	// 切换到中会话（原索引 1）：中会话保持索引 1，
+	// 其他会话按 lastActivity 重排：旧会话(5000) → 新会话(3000)
+	rerender(
+		<ProjectItem
+			project={project}
+			sessions={updated}
+			currentSessionId="mid"
+			selected={false}
+			onSelectSession={() => {}}
+			onNewSessionInProject={() => {}}
+			onSelectProject={() => {}}
+		/>,
+	);
+	expect(rows()).toEqual(["旧会话", "中会话", "新会话"]);
+});
+
+test("切换到的会话不属于本项目：本项目列表保持稳定顺序", () => {
+	const { rerender } = render(
+		<ProjectItem
+			project={project}
+			sessions={sessions}
+			currentSessionId={null}
+			selected={false}
+			onSelectSession={() => {}}
+			onNewSessionInProject={() => {}}
+			onSelectProject={() => {}}
+		/>,
+	);
+	const updated = sessions.map((s) =>
+		s.id === "old" ? { ...s, lastActivity: 5000 } : s,
+	);
+	rerender(
+		<ProjectItem
+			project={project}
+			sessions={updated}
+			currentSessionId="other-project-session"
+			selected={false}
+			onSelectSession={() => {}}
+			onNewSessionInProject={() => {}}
+			onSelectProject={() => {}}
+		/>,
+	);
+	expect(rows()).toEqual(["新会话", "中会话", "旧会话"]);
+});

@@ -34,3 +34,28 @@ export function orderSessions(
 	}
 	return ordered;
 }
+
+/**
+ * 切换会话时的重排：新激活的会话（activeId）保持其在当前列表中的位置不变，
+ * 其余会话按 lastActivity 倒序重排后填满其余位置。
+ *
+ * 当前列表以 `orderSessions(list, lastOrder, false)` 的稳定顺序为基准；
+ * 若 activeId 不在列表中（如切换到了其它项目的会话，或 null），保持稳定顺序不重排。
+ */
+export function orderSessionsKeepingActive(
+	list: SessionEntity[],
+	lastOrder: string[] | null,
+	activeId: string | null,
+): SessionEntity[] {
+	const baseline = orderSessions(list, lastOrder, false);
+	if (!activeId) return baseline;
+	const activeIdx = baseline.findIndex((s) => s.id === activeId);
+	if (activeIdx === -1) return baseline;
+
+	const active = baseline[activeIdx];
+	const others = baseline
+		.filter((s) => s.id !== activeId)
+		.sort((a, b) => b.lastActivity - a.lastActivity);
+	others.splice(Math.min(activeIdx, others.length), 0, active);
+	return others;
+}
