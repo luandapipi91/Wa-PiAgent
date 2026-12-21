@@ -17,6 +17,7 @@ import {
 import { recordShowsDuration, recordVisual } from "./record-visual";
 import { RecordDetailLink } from "./RecordDetailLink";
 import { Icon } from "../ui/Icon";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 /**
  * 任务详情视图：四宫格信息（计划/角色/联系人/目录）+ 任务指令高亮 + 最近执行记录。
@@ -33,6 +34,8 @@ export function TaskDetailView() {
 		startEdit,
 		runTaskNow,
 		cancelTaskRun,
+		updateTask,
+		resetContext,
 		openRecordDetail,
 	} = useSchedulerStore();
 	const { contacts } = useContactsStore();
@@ -40,9 +43,15 @@ export function TaskDetailView() {
 	const task = tasks.find((t) => t.id === selectedTaskId);
 	// 点击到响应之间（running 记录未回来）的本地抑制：防抖双击触发第二次执行（服务端会 409）
 	const [runPending, setRunPending] = useState(false);
+	// 暂停/恢复的防抖提交态（防止双击重复 PUT）
+	const [togglePending, setTogglePending] = useState(false);
+	// 清空上下文二次确认弹窗开关
+	const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
 	useEffect(() => {
 		if (selectedTaskId) loadRecentRecords(selectedTaskId);
+		// 切任务时关闭清空确认框，避免确认操作落到另一个任务上
+		setResetConfirmOpen(false);
 	}, [selectedTaskId, loadRecentRecords]);
 
 	if (!task) {
@@ -79,6 +88,11 @@ export function TaskDetailView() {
 
 	// 当前是否有在飞执行（服务端状态点数据源 ?latest=1）：执行中禁止再点「立即执行」
 	const running = latestByTask[task.id]?.status === "running";
+	// 调度是否启用（缺省视为启用）：false 时按钮变「恢复任务」
+	const enabled = task.enabled !== false;
+	// 上下文继承开关（缺省视为开）与代际（缺省第 1 代）
+	const inheritContext = task.inheritContext !== false;
+	const contextEpoch = task.contextEpoch ?? 1;
 
 	// 立即执行：kernel 先落盘 running 记录再返 200 → store 刷完「最近执行」即时可见；
 	// 已在执行中时 kernel 返 409（scheduler.taskAlreadyRunning），按字典文案提示
@@ -116,6 +130,39 @@ export function TaskDetailView() {
 							: "任务未在执行中",
 					"success",
 				);
+		} catch (e) {
+			useToastStore.getState().add(formatApiError(e), "error");
+		}
+	};
+
+	// 暂停/恢复：只切换调度启用状态（PUT 合并语义，不会冲掉其他字段）；
+	// 暂停不中止正在执行的那一轮（要立刻停下用「取消执行」）
+	const toggleEnabled = async () => {
+		setTogglePending(true);
+		try {
+			await updateTask(task.id, { enabled: !enabled });
+			useToastStore
+				.getState()
+				.add(
+					enabled
+						? "已暂停定时调度，当前执行不受影响"
+						: "已恢复定时调度",
+					"success",
+				);
+		} catch (e) {
+			useToastStore.getState().add(formatApiError(e), "error");
+		} finally {
+			setTogglePending(false);
+		}
+	};
+
+	// 清空上下文（确认后）：删除本任务全部历史会话并进入下一代，下次执行从空会话开始
+	const doResetContext = async () => {
+		try {
+			await resetContext(task.id);
+			useToastStore
+				.getState()
+				.add("上下文已清空，下次执行从空会话开始", "success");
 		} catch (e) {
 			useToastStore.getState().add(formatApiError(e), "error");
 		}
@@ -159,6 +206,21 @@ export function TaskDetailView() {
 						取消执行
 					</button>
 				)}
+				{/* 暂停/恢复：只切换调度，不中止在飞执行（执行中不隐藏不置灰） */}
+				<button
+					onClick={() => void toggleEnabled()}
+					disabled={togglePending}
+					data-testid="task-toggle-enabled-btn"
+					title={
+						enabled
+							? "暂停后不再按时触发，正在执行的一轮不受影响；要立刻停下请用「取消执行」"
+							: "恢复按时触发（暂停期间「立即执行」仍可用）"
+					}
+					className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[calc(11px*var(--font-scale))] text-secondary transition-colors ${togglePending ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:bg-surface-hover hover:text-primary"}`}
+				>
+					<Icon name={enabled ? "pause" : "play"} size={11} />
+					{enabled ? "暂停任务" : "恢复任务"}
+				</button>
 				<button
 					onClick={() => startEdit(task)}
 					className="inline-flex h-7 items-center gap-1 rounded-md px-2 cursor-pointer text-[calc(11px*var(--font-scale))] text-secondary transition-colors hover:bg-surface-hover hover:text-primary"
@@ -170,7 +232,10 @@ export function TaskDetailView() {
 
 			{/* 四宫格信息 */}
 			<div className="grid grid-cols-2 gap-3 mb-4">
-				<InfoCard label="计划时间" value={`🕐 ${formatSchedule(task.schedule)}`} />
+				<InfoCard
+					label="计划时间"
+					value={`🕐 ${formatSchedule(task.schedule)}${enabled ? "" : " · 已暂停"}`}
+				/>
 				<InfoCard label="执行角色" value={`🤖 ${task.agentId}`} />
 				<InfoCard
 					label="推送联系人"
@@ -181,6 +246,55 @@ export function TaskDetailView() {
 					}
 				/>
 				<InfoCard label="工作目录" value={`📂 ${projectLabel}`} />
+			</div>
+
+			{/* 上下文状态条（独立一行，不挤压四宫格）：继承开显示代际 + 清空入口 */}
+			<div
+				data-testid="task-context-status"
+				className="flex items-center gap-2 px-3 py-2 rounded-md mb-4 border border-hairline"
+			>
+				{inheritContext ? (
+					<>
+						<span
+							className="text-[11px]"
+							style={{ color: "var(--text-secondary)" }}
+						>
+							上下文
+						</span>
+						<span
+							className="text-[11px] font-medium"
+							style={{ color: "var(--text-primary)" }}
+						>
+							继承上次执行
+						</span>
+						<span
+							data-testid="task-context-epoch"
+							className="text-[10px] px-1.5 py-0.5 rounded"
+							style={{
+								background: "var(--accent-soft)",
+								color: "var(--accent)",
+							}}
+						>
+							第 {contextEpoch} 代
+						</span>
+						<span className="flex-1" />
+						<button
+							onClick={() => setResetConfirmOpen(true)}
+							data-testid="task-context-reset-btn"
+							className="inline-flex h-6 items-center rounded-md px-2 cursor-pointer text-[calc(11px*var(--font-scale))] transition-colors hover:bg-surface-hover"
+							style={{ color: "var(--accent)" }}
+						>
+							清空上下文
+						</button>
+					</>
+				) : (
+					<span
+						className="text-[11px]"
+						style={{ color: "var(--text-secondary)" }}
+					>
+						上下文 · 每次独立
+					</span>
+				)}
 			</div>
 
 			{/* 任务指令 */}
@@ -215,6 +329,21 @@ export function TaskDetailView() {
 						<RecordRow key={r.id} record={r} onOpenDetail={openRecordDetail} />
 					))}
 				</div>
+			)}
+
+			{/* 清空上下文二次确认（复用全站 ConfirmDialog） */}
+			{resetConfirmOpen && (
+				<ConfirmDialog
+					title="清空本任务的上下文？"
+					message="会删除本任务的全部历史会话与对话记录，下次执行从空会话开始。正在执行的那一轮会被中止。此操作不可恢复。"
+					confirmText="清空"
+					danger
+					onCancel={() => setResetConfirmOpen(false)}
+					onConfirm={() => {
+						setResetConfirmOpen(false);
+						void doResetContext();
+					}}
+				/>
 			)}
 		</div>
 	);

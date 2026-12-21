@@ -187,6 +187,41 @@ describe("runTaskNow / cancelTaskRun / refreshFromEvents", () => {
 		).toBe(true);
 	});
 
+	test("resetContext：POST reset-context 并重拉任务列表", async () => {
+		const { api } = await import("../src/api-client");
+		const calls: string[] = [];
+		api.post = async (path: string) => {
+			calls.push(`POST ${path}`);
+			return { task: { id: "t1" } };
+		};
+		api.get = async (path: string) => {
+			calls.push(`GET ${path}`);
+			return {
+				tasks: [{ id: "t1", name: "任务一", contextEpoch: 2 }],
+				errors: [],
+			};
+		};
+		await useSchedulerStore.getState().resetContext("t1");
+		expect(calls).toContain("POST /api/scheduled-tasks/t1/reset-context");
+		expect(calls).toContain("GET /api/scheduled-tasks");
+		expect(useSchedulerStore.getState().tasks[0]?.contextEpoch).toBe(2);
+	});
+
+	test("resetContext：taskId 编码后进 path（中文/保留字符任务 id）", async () => {
+		const { api } = await import("../src/api-client");
+		const paths: string[] = [];
+		api.post = async (path: string) => {
+			paths.push(path);
+			return {};
+		};
+		api.get = async () => ({ tasks: [], errors: [] });
+		const id = "云效站会报告&x";
+		await useSchedulerStore.getState().resetContext(id);
+		expect(paths).toContain(
+			`/api/scheduled-tasks/${encodeURIComponent(id)}/reset-context`,
+		);
+	});
+
 	test("refreshFromEvents：未选中任务时不刷「最近执行」（不覆盖已选任务数据）", async () => {
 		const { api } = await import("../src/api-client");
 		const paths: string[] = [];
