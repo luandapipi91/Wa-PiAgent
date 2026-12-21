@@ -24,7 +24,8 @@ const HOURLY_INTERVAL_PRESETS = [1, 2, 3, 4, 6, 8, 12, 24];
  *
  * editingTask === null 时为「新建」，否则回填已有任务字段。
  * 必填项（名称 / 智能体 / 指令）齐全后保存按钮才可用；
- * 保存调用 store 的 createTask 或 updateTask（两者内部都会切回 detail 视图）。
+ * 保存调用 store 的 createTask 或 updateTask；createTask 内部会切回 detail 视图，
+ * updateTask 不再自己切视图，编辑保存成功后由本表单自行 setView("detail")。
  *
  * 说明：AgentConfig 以 displayName 为唯一标识（无 id 字段），故 agentId 取
  * agent.displayName；与后端 ScheduledTask.agentId 约定一致。
@@ -112,6 +113,8 @@ export function TaskEditForm() {
 		try {
 			if (editingTask) {
 				await updateTask(editingTask.id, data);
+				// updateTask 不强制切视图（侧栏暂停/恢复可能在其他视图下调用），保存后这里自行回详情
+				setView("detail");
 			} else {
 				await createTask(data);
 			}

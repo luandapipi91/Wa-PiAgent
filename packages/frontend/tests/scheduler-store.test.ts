@@ -43,6 +43,14 @@ test("点不同任务切换选中", () => {
 	expect(useSchedulerStore.getState().selectedTaskId).toBe("t2");
 });
 
+test("updateTask 不强制切视图：records 视图下调用后仍为 records", async () => {
+	const { api } = await import("../src/api-client");
+	api.put = async () => ({});
+	useSchedulerStore.setState({ view: "records" });
+	await useSchedulerStore.getState().updateTask("t1", { enabled: false });
+	expect(useSchedulerStore.getState().view).toBe("records");
+});
+
 test("createTask 成功后选中新任务（selectedTaskId = 新任务 id）", async () => {
 	const { api } = await import("../src/api-client");
 	api.post = async () => ({ task: { id: "new-1" } });

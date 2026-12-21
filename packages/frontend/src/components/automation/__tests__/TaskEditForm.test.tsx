@@ -401,6 +401,27 @@ describe("TaskEditForm", () => {
 		);
 	});
 
+	test("编辑模式：保存成功后自行切回 detail 视图", async () => {
+		schedulerState.editingTask = {
+			id: "t1",
+			name: "旧任务",
+			schedule: { type: "daily", time: "08:00" },
+			agentId: "研究员",
+			prompt: "旧指令",
+			enabled: true,
+			createdAt: 0,
+			updatedAt: 0,
+		};
+		render(<TaskEditForm />);
+		fireEvent.click(screen.getByTestId("task-save-btn"));
+		await new Promise((r) => setTimeout(r, 0));
+		expect(updateTaskMock).toHaveBeenCalledWith(
+			"t1",
+			expect.objectContaining({ name: "旧任务" }),
+		);
+		expect(setViewMock).toHaveBeenCalledWith("detail");
+	});
+
 	test("新建模式：工作目录下拉只有「默认工作区」和项目，无「默认」空值项", () => {
 		render(<TaskEditForm />);
 		const select = screen.getByTestId("task-workdir-select") as HTMLSelectElement;

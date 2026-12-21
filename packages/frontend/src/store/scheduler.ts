@@ -159,7 +159,8 @@ export const useSchedulerStore = create<SchedulerState>((set, get) => ({
 		// taskId 来自文件名（可能含中文或保留字符），URL path 段编码后再拼接
 		await api.put(`/api/scheduled-tasks/${encodeTaskId(id)}`, data);
 		await get().loadTasks();
-		set({ view: "detail" });
+		// 不强制切视图：侧栏右键暂停/恢复可能在 records / record-detail 视图下发生，
+		// 切视图会打断当前浏览；编辑表单保存后自行 setView("detail")
 	},
 
 	resetContext: async (id) => {
