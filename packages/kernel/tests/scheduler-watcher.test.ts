@@ -197,7 +197,7 @@ describe("TaskFolderWatcher", () => {
 			"pa",
 		);
 		// 等防抖 300ms 后的首次 reload 完成：记录 lastTaskIds 并因全自写短路
-		await new Promise((r) => setTimeout(r, 700));
+		await new Promise((r) => setTimeout(r, 1000));
 		expect(applied).toEqual([]);
 		// 外部删除自写任务文件（模拟 CLI delete / 手动 rm）
 		rmSync(join(tasksDirOf(), "自写甲.md"));
@@ -208,5 +208,80 @@ describe("TaskFolderWatcher", () => {
 		expect(hit).toBeDefined();
 		expect(hit!.tasks.some((t) => t.id === "自写甲")).toBe(false);
 		expect(hit!.tasks.some((t) => t.id === "自写乙")).toBe(true);
+	}, 15000);
+
+	test("有效任务文件被改成无效内容 → 不当作删除，removedIds 不含该 id", async () => {
+		const store = createFolderTaskStore({
+			projectsProvider: () => Promise.resolve([{ id: "pa", cwd: projA }]),
+		});
+		const applied: {
+			tasks: ScheduledTask[];
+			errors: TaskFileError[];
+			removedIds: string[];
+		}[] = [];
+		watcher = new TaskFolderWatcher({
+			store,
+			applyTasks: (tasks, errors, removedIds) => {
+				applied.push({ tasks, errors, removedIds });
+			},
+		});
+		await watcher.start();
+		await store.create(
+			{
+				name: "自写甲",
+				schedule: { type: "daily", time: "09:30" },
+				agentId: "main",
+				enabled: true,
+				projectId: "pa",
+				prompt: "任务甲",
+			},
+			"pa",
+		);
+		// 等首轮 reload 完成（记录 lastTaskIds 并全自写短路）
+		await new Promise((r) => setTimeout(r, 1000));
+		expect(applied).toEqual([]);
+		// 外部改成无效 frontmatter（文件仍在，只是解析失败）
+		writeFileSync(join(tasksDirOf(), "自写甲.md"), "没有 frontmatter");
+		await waitFor(() =>
+			applied.some((a) => a.errors.some((e) => e.taskId === "自写甲")),
+		);
+		// 历次 apply 都不应把该 id 当作已删除
+		for (const a of applied) {
+			expect(a.removedIds).not.toContain("自写甲");
+		}
+	}, 15000);
+
+	test("tasks 目录不可读 → 不当作全部删除，removedIds 为空", async () => {
+		const store = createFolderTaskStore({
+			projectsProvider: () => Promise.resolve([{ id: "pa", cwd: projA }]),
+		});
+		const applied: { tasks: ScheduledTask[]; removedIds: string[] }[] = [];
+		watcher = new TaskFolderWatcher({
+			store,
+			applyTasks: (tasks, _errors, removedIds) => {
+				applied.push({ tasks, removedIds });
+			},
+		});
+		await watcher.start();
+		for (const name of ["自写甲", "自写乙"]) {
+			await store.create(
+				{
+					name,
+					schedule: { type: "daily", time: "09:30" },
+					agentId: "main",
+					enabled: true,
+					projectId: "pa",
+					prompt: "任务",
+				},
+				"pa",
+			);
+		}
+		await new Promise((r) => setTimeout(r, 1000));
+		rmSync(tasksDirOf(), { recursive: true, force: true });
+		// 等可能的重扫（防抖 300ms + 轮询间隙）：目录不可读不得报任何删除
+		await new Promise((r) => setTimeout(r, 1400));
+		for (const a of applied) {
+			expect(a.removedIds).toEqual([]);
+		}
 	}, 15000);
 });

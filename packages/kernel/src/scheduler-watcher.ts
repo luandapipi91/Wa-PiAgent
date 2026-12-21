@@ -9,7 +9,7 @@
  * 哈希一致说明是自己写的（REST 已同步调度），跳过重载。
  */
 import { watch, type FSWatcher } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { ScheduledTask, TaskFileError } from "@wa-pi/shared";
 import {
@@ -34,6 +34,8 @@ export class TaskFolderWatcher {
 	private watcher: FSWatcher | null = null;
 	/** 上次扫描到的任务 id 集合（用于识别外部删除；null 表示尚未完成首次扫描） */
 	private lastTaskIds: Set<string> | null = null;
+	/** reload 互斥：防抖 timer 与 5s 轮询重叠时避免旧快照回滚 lastTaskIds */
+	private reloading = false;
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	/** 轮询兜底：fs.watch 在部分平台/高负载下会彻底丢事件（实测 bun 1.4.2 偶发 30s 零事件），
 	 *  定时重扫自愈；内容未变时 reload 被 allWritesAreSelf 短路，无副作用 */
@@ -71,14 +73,27 @@ export class TaskFolderWatcher {
 
 	private async reload(): Promise<void> {
 		if (this.stopped) return;
+		if (this.reloading) return;
+		this.reloading = true;
 		try {
 			const { tasks, errors } = await this.deps.store.listAll();
+			// 目录不可访问（瞬时不可读/被删）时放弃本轮：listAll 读目录失败会静默返回空集，
+			// 若不拦截会被误判为「全部任务消失」而批量清空会话历史。
+			// 不更新 lastTaskIds、不调 applyTasks，下轮再对账。
+			try {
+				await access(tasksDirOf());
+			} catch {
+				return;
+			}
 			const nowIds = new Set(tasks.map((t) => t.id));
 			// 与上次扫描相比消失的 id（外部删除任务文件，如 CLI delete / 手动删）。
 			// 首次扫描（lastTaskIds 为 null）只记录、不报消失。
-			const removedIds = this.lastTaskIds
+			const candidates = this.lastTaskIds
 				? [...this.lastTaskIds].filter((id) => !nowIds.has(id))
 				: [];
+			// 只认「任务文件确实不存在（ENOENT）」为删除：解析/校验失败（文件还在）
+			// 或 stat 报其它错误（EACCES/EBUSY 等）都不能当成删除，否则会不可逆地清掉会话历史
+			const removedIds = await this.confirmRemoved(candidates);
 			this.lastTaskIds = nowIds;
 			// 防自写：若所有变更文件的当前内容哈希都等于 store 自写哈希，则跳过。
 			// 简化判定：逐任务文件比对太细，这里用「任务集合指纹」——
@@ -94,7 +109,24 @@ export class TaskFolderWatcher {
 			// 兜底：listAll 抛错不能成为 unhandled rejection，
 			// 本次变更丢失，下一次文件事件会再次触发重扫
 			console.warn("[scheduler] 热加载重扫失败:", err);
+		} finally {
+			this.reloading = false;
 		}
+	}
+
+	/** 对候选消失 id 逐个确认任务文件确实不存在（ENOENT）；文件仍在或其它错误一律不算删除 */
+	private async confirmRemoved(candidates: string[]): Promise<string[]> {
+		const removed: string[] = [];
+		for (const id of candidates) {
+			try {
+				await stat(join(tasksDirOf(), `${id}.md`));
+				// stat 成功：文件还在，只是解析/校验失败
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException)?.code === "ENOENT") removed.push(id);
+				// 其它错误（EACCES/EBUSY 等）保守不报
+			}
+		}
+		return removed;
 	}
 
 	/** 当前任务文件内容是否全部来自 store 自写（无外部改动） */
