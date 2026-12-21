@@ -50,7 +50,6 @@ import {
 	writeFile,
 	copyFile,
 	stat,
-	unlink,
 } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -123,10 +122,7 @@ import { registerContactRoutes } from "./routes/contacts";
 import { ChannelConflictError } from "./channel-manager";
 import { registerFileRoutes } from "./routes/files";
 import { createSchedulerRoutes } from "./routes/scheduler";
-import {
-	buildResetContextInput,
-	purgeTaskContext,
-} from "./scheduler-context";
+import { buildPurgeDeps, buildResetContextInput, purgeTaskContext } from "./scheduler-context";
 import { createGitRoutes } from "./routes/git";
 import { registerBackgroundTaskRoutes } from "./routes/background-tasks";
 import type { FolderTaskStore } from "./scheduler-task-store";
@@ -971,18 +967,11 @@ export class WSServer {
 		// 删除任务 / 清空上下文时连带清理历史执行会话（进程 → 转录文件 → 会话记录）
 		const purgeTaskSessions = (taskId: string) =>
 			purgeTaskContext(
-				{
-					loadSessions: async () =>
-						(await this.opts.projectStore.load()).sessions,
-					isRunning: (id) => this.scheduler?.isRunning(id) ?? false,
-					cancelRun: (id) => this.scheduler!.cancelRun(id),
-					isSessionAlive: (id) => this.opts.agentManager.isSessionAlive(id),
-					disposeSession: (id, opts) =>
-						this.opts.agentManager.disposeSession(id, opts),
-					removeFile: (p) => unlink(p),
-					deleteRecords: (ids) =>
-						this.opts.projectStore.permanentlyDeleteSessions(ids),
-				},
+				buildPurgeDeps({
+					projectStore: this.opts.projectStore,
+					agentManager: this.opts.agentManager,
+					getScheduler: () => this.scheduler ?? undefined,
+				}),
 				taskId,
 			);
 		// 定时任务路由：直接读写文件夹存储，不走 callApi 适配器

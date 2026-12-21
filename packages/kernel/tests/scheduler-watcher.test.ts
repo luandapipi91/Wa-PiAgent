@@ -161,4 +161,52 @@ describe("TaskFolderWatcher", () => {
 		// 进程无恙：watcher 仍可正常 stop（afterEach 还会再 stop 一次，幂等）
 		expect(() => watcher?.stop()).not.toThrow();
 	}, 15000);
+
+	test("全部剩余文件为自写时，外部删除任务文件 → 不短路，applyTasks 收到消失的 id", async () => {
+		const store = createFolderTaskStore({
+			projectsProvider: () => Promise.resolve([{ id: "pa", cwd: projA }]),
+		});
+		const applied: { tasks: ScheduledTask[]; removedIds: string[] }[] = [];
+		watcher = new TaskFolderWatcher({
+			store,
+			applyTasks: (tasks, _errors, removedIds) => {
+				applied.push({ tasks, removedIds });
+			},
+		});
+		await watcher.start();
+		await store.create(
+			{
+				name: "自写甲",
+				schedule: { type: "daily", time: "09:30" },
+				agentId: "main",
+				enabled: true,
+				projectId: "pa",
+				prompt: "任务甲",
+			},
+			"pa",
+		);
+		await store.create(
+			{
+				name: "自写乙",
+				schedule: { type: "daily", time: "10:00" },
+				agentId: "main",
+				enabled: true,
+				projectId: "pa",
+				prompt: "任务乙",
+			},
+			"pa",
+		);
+		// 等防抖 300ms 后的首次 reload 完成：记录 lastTaskIds 并因全自写短路
+		await new Promise((r) => setTimeout(r, 700));
+		expect(applied).toEqual([]);
+		// 外部删除自写任务文件（模拟 CLI delete / 手动 rm）
+		rmSync(join(tasksDirOf(), "自写甲.md"));
+		await waitFor(() =>
+			applied.some((a) => a.removedIds?.includes("自写甲") ?? false),
+		);
+		const hit = applied.find((a) => a.removedIds?.includes("自写甲"));
+		expect(hit).toBeDefined();
+		expect(hit!.tasks.some((t) => t.id === "自写甲")).toBe(false);
+		expect(hit!.tasks.some((t) => t.id === "自写乙")).toBe(true);
+	}, 15000);
 });

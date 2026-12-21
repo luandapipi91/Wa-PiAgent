@@ -60,6 +60,7 @@ import {
 } from "./scheduler";
 import { createFolderTaskStore } from "./scheduler-task-store";
 import { TaskFolderWatcher } from "./scheduler-watcher";
+import { buildPurgeDeps, purgeTaskContext } from "./scheduler-context";
 import {
 	assembleSchedulerPrompt,
 	prepareSchedulerSession,
@@ -1002,10 +1003,28 @@ export async function startKernel(opts?: {
 		},
 	});
 
+	// 清理依赖（定时任务历史会话）：watcher 检测到外部删除任务文件时复用
+	const purgeDeps = buildPurgeDeps({
+		projectStore,
+		agentManager,
+		getScheduler: () => scheduler,
+	});
+
 	// watcher：外部（CLI/agent 手改）文件变化 → 热生效 + 广播（全局单目录）
 	const watcher = new TaskFolderWatcher({
 		store: taskStore,
-		applyTasks: (tasks, errors) => {
+		applyTasks: (tasks, errors, removedIds) => {
+			// 外部删除（CLI delete / 手动删任务文件）：与界面删除同语义——先摘调度，
+			// 再清理该任务的历史执行会话（否则删后同名重建会接上旧历史）。清理失败只告警。
+			for (const removedId of removedIds) {
+				scheduler.cancelTask(removedId);
+				void purgeTaskContext(purgeDeps, removedId).catch((err) => {
+					console.warn(
+						`[scheduler] 外部删除任务 ${removedId} 时清理历史会话失败:`,
+						err,
+					);
+				});
+			}
 			// 全量对账：新/改 → scheduleTask；消失 → cancelTask（TaskScheduler 内部幂等）
 			const ids = new Set(tasks.map((t) => t.id));
 			for (const t of tasks) {

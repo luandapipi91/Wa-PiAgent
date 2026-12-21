@@ -1,6 +1,7 @@
 /**
  * 定时任务热加载：fs.watch 全局 tasks 目录（~/.pi/agent/scheduled-tasks/tasks），
- * 外部改动（CLI/agent 直接改文件）防抖 300ms 后重新扫描并回调 applyTasks。
+ * 外部改动（CLI/agent 直接改文件）防抖 300ms 后重新扫描并回调 applyTasks，
+ * 同时把与上次扫描相比消失的任务 id（removedIds）一并传出。
  *
  * 全局化后只 watch 一个目录（不再每项目一个），任务归属由 frontmatter 的 projectId 决定。
  *
@@ -24,9 +25,15 @@ const POLL_MS = 5000;
 export class TaskFolderWatcher {
 	private deps: {
 		store: FolderTaskStore;
-		applyTasks: (tasks: ScheduledTask[], errors: TaskFileError[]) => void;
+		applyTasks: (
+			tasks: ScheduledTask[],
+			errors: TaskFileError[],
+			removedIds: string[],
+		) => void;
 	};
 	private watcher: FSWatcher | null = null;
+	/** 上次扫描到的任务 id 集合（用于识别外部删除；null 表示尚未完成首次扫描） */
+	private lastTaskIds: Set<string> | null = null;
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	/** 轮询兜底：fs.watch 在部分平台/高负载下会彻底丢事件（实测 bun 1.4.2 偶发 30s 零事件），
 	 *  定时重扫自愈；内容未变时 reload 被 allWritesAreSelf 短路，无副作用 */
@@ -66,13 +73,23 @@ export class TaskFolderWatcher {
 		if (this.stopped) return;
 		try {
 			const { tasks, errors } = await this.deps.store.listAll();
+			const nowIds = new Set(tasks.map((t) => t.id));
+			// 与上次扫描相比消失的 id（外部删除任务文件，如 CLI delete / 手动删）。
+			// 首次扫描（lastTaskIds 为 null）只记录、不报消失。
+			const removedIds = this.lastTaskIds
+				? [...this.lastTaskIds].filter((id) => !nowIds.has(id))
+				: [];
+			this.lastTaskIds = nowIds;
 			// 防自写：若所有变更文件的当前内容哈希都等于 store 自写哈希，则跳过。
 			// 简化判定：逐任务文件比对太细，这里用「任务集合指纹」——
 			// 重新扫描结果与自写内容一致时，applyTasks 本身幂等（调度器重复注册同 cron 无害），
 			// 因此只对「全部文件均为自写」的常见场景短路：
-			const allSelf = await this.allWritesAreSelf(tasks, errors);
+			// 有任务消失时不得短路：全自写短路只防「自写触发重复 apply」，删文件不会产生自写写入
+			const allSelf =
+				removedIds.length === 0 &&
+				(await this.allWritesAreSelf(tasks, errors));
 			if (allSelf) return;
-			this.deps.applyTasks(tasks, errors);
+			this.deps.applyTasks(tasks, errors, removedIds);
 		} catch (err) {
 			// 兜底：listAll 抛错不能成为 unhandled rejection，
 			// 本次变更丢失，下一次文件事件会再次触发重扫

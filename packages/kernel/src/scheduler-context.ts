@@ -6,6 +6,7 @@
  * 顺序写死：若先删文件后拆进程，仍在跑的孤儿进程会继续写同名文件，
  * 留下删不干净的残骸。
  */
+import { unlink } from "node:fs/promises";
 import { matchTaskSessionIds } from "@wa-pi/shared";
 import type { ScheduledTask, TaskFileData } from "@wa-pi/shared";
 
@@ -28,6 +29,43 @@ export interface PurgeDeps {
 	removeFile(path: string): Promise<void>;
 	/** 物理删除会话记录 */
 	deleteRecords(ids: string[]): Promise<void>;
+}
+
+/** 从运行时对象组装 PurgeDeps（ws-server 与 index.ts 共用，避免两处各写一份接法） */
+export interface PurgeSources {
+	projectStore: {
+		load(): Promise<{ sessions: { id: string; piSessionFile?: string }[] }>;
+		permanentlyDeleteSessions(ids: string[]): Promise<void>;
+	};
+	agentManager: {
+		isSessionAlive(sessionId: string): boolean;
+		disposeSession(
+			sessionId: string,
+			opts?: { dropPending?: boolean },
+		): Promise<void>;
+	};
+	getScheduler():
+		| {
+				isRunning(taskId: string): boolean;
+				cancelRun(taskId: string): Promise<unknown>;
+		  }
+		| undefined;
+}
+
+export function buildPurgeDeps(src: PurgeSources): PurgeDeps {
+	return {
+		loadSessions: async () => (await src.projectStore.load()).sessions,
+		isRunning: (id) => src.getScheduler()?.isRunning(id) ?? false,
+		cancelRun: (id) => {
+			const s = src.getScheduler();
+			if (!s) throw new Error("调度器尚未就绪");
+			return s.cancelRun(id);
+		},
+		isSessionAlive: (id) => src.agentManager.isSessionAlive(id),
+		disposeSession: (id, opts) => src.agentManager.disposeSession(id, opts),
+		removeFile: (p) => unlink(p),
+		deleteRecords: (ids) => src.projectStore.permanentlyDeleteSessions(ids),
+	};
 }
 
 /**
