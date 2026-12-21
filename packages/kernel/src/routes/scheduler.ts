@@ -140,6 +140,14 @@ export function createSchedulerRoutes(
 			};
 			const error = validateTaskData(merged);
 			if (error) return jsonError(error, 400);
+			const mergedEpoch =
+				typeof merged.contextEpoch === "number" ? merged.contextEpoch : 1;
+			// 继承开关 关→开：关闭期间旧代际会话仍残留且关闭态 UI 藏了清空按钮，
+			// 直接沿用旧代际会把关闭前的旧上下文续接回来；抬升一代让它从空会话开始。
+			const contextEpoch =
+				found.task.inheritContext === false && merged.inheritContext !== false
+					? mergedEpoch + 1
+					: mergedEpoch;
 			const task = await store.update(params.id, {
 				name: merged.name,
 				schedule: merged.schedule,
@@ -149,8 +157,7 @@ export function createSchedulerRoutes(
 				enabled: merged.enabled ?? true,
 				// 继承字段回写合并结果：body 未传时沿用原任务（已在上面合并进 merged），不清成默认值
 				inheritContext: merged.inheritContext ?? true,
-				contextEpoch:
-					typeof merged.contextEpoch === "number" ? merged.contextEpoch : 1,
+				contextEpoch,
 				projectId: merged.projectId,
 				prompt: merged.prompt,
 			});

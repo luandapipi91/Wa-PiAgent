@@ -895,16 +895,23 @@ test.describe
 
 			const toggle = page.getByTestId("task-toggle-enabled-btn");
 			await expect(toggle).toContainText("暂停任务");
+			// 侧栏卡片启用状态点：实心 ● = 启用，空心 ○ = 暂停
+			const card = page.getByTestId(`automation-task-${taskId}`);
+			await expect(card).toContainText("●");
 
-			// 暂停：按钮变「恢复任务」，REST 回读 enabled=false
+			// 暂停：按钮变「恢复任务」，侧栏状态点变空心，REST 回读 enabled=false
 			await toggle.click();
 			await expect(toggle).toContainText("恢复任务", { timeout: 10_000 });
+			await expect(card).toContainText("○", { timeout: 10_000 });
+			await expect(page.getByTestId("task-paused-hint")).toBeVisible();
 			const afterPause = await findTaskByName(name);
 			expect(afterPause.enabled).toBe(false);
 
-			// 恢复：按钮变回「暂停任务」，REST 回读 enabled=true
+			// 恢复：按钮变回「暂停任务」，侧栏状态点变回实心，REST 回读 enabled=true
 			await toggle.click();
 			await expect(toggle).toContainText("暂停任务", { timeout: 10_000 });
+			await expect(card).toContainText("●", { timeout: 10_000 });
+			await expect(page.getByTestId("task-paused-hint")).toBeHidden();
 			const afterResume = await findTaskByName(name);
 			expect(afterResume.enabled).toBe(true);
 		});

@@ -297,6 +297,17 @@ export function TaskDetailView() {
 				)}
 			</div>
 
+			{/* 暂停态静态提示（规格 §6.5）：暂停不中止已开始的那一轮 */}
+			{!enabled && (
+				<div
+					data-testid="task-paused-hint"
+					className="text-[10px] -mt-2 mb-4 px-1"
+					style={{ color: "var(--text-tertiary)" }}
+				>
+					已暂停：当前这一轮会继续跑完，要立刻停用「取消执行」
+				</div>
+			)}
+
 			{/* 任务指令 */}
 			<div
 				className="rounded-md p-3 mb-4"

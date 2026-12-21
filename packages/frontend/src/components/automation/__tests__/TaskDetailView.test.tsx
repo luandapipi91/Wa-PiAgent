@@ -785,6 +785,18 @@ describe("TaskDetailView", () => {
 		expect(updateTaskMock).toHaveBeenCalledWith("t1", { enabled: true });
 	});
 
+	test("暂停态：显示「暂停后当前这一轮会继续跑完」的静态提示；启用态不显示", () => {
+		schedulerState.tasks = [{ ...baseTask, enabled: false }];
+		schedulerState.selectedTaskId = "t1";
+		const { rerender } = render(<TaskDetailView />);
+		const hint = screen.getByTestId("task-paused-hint");
+		expect(hint.textContent).toContain("当前这一轮会继续跑完");
+		expect(hint.textContent).toContain("取消执行");
+		schedulerState.tasks = [{ ...baseTask, enabled: true }];
+		rerender(<TaskDetailView />);
+		expect(screen.queryByTestId("task-paused-hint")).toBeNull();
+	});
+
 	test("执行中：「暂停任务」仍在且可点，不触发 cancelTaskRun", async () => {
 		schedulerState.tasks = [{ ...baseTask, enabled: true }];
 		schedulerState.selectedTaskId = "t1";

@@ -85,7 +85,12 @@ export class TaskFolderWatcher {
 			} catch {
 				return;
 			}
-			const nowIds = new Set(tasks.map((t) => t.id));
+			// 解析失败的 id 仍算「存在」：否则文件改坏那次扫描就会从 lastTaskIds 消失，
+			// 之后删除坏文件时不再报 removedIds → 清理永不执行 → 同名重建继承旧上下文。
+			const nowIds = new Set([
+				...tasks.map((t) => t.id),
+				...errors.map((e) => e.taskId),
+			]);
 			// 与上次扫描相比消失的 id（外部删除任务文件，如 CLI delete / 手动删）。
 			// 首次扫描（lastTaskIds 为 null）只记录、不报消失。
 			const candidates = this.lastTaskIds

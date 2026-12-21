@@ -843,6 +843,41 @@ describe("继承上下文字段透传（inheritContext / contextEpoch）", () =>
 		});
 	});
 
+	test("PUT 继承开关 关→开：抬升 contextEpoch 一代防止复活旧上下文；已是开则不动", async () => {
+		await withServer(async (base) => {
+			const { body: created } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({
+					...baseTask,
+					name: "关转开",
+					inheritContext: false,
+				}),
+			});
+			const id = created.task.id;
+			expect(created.task.contextEpoch).toBe(1);
+
+			// 关 → 开：epoch 1→2（旧 sched-{id}-1 会话即使残留也不会被续接）
+			const { status, body: turnedOn } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent(id)}`,
+				{ method: "PUT", body: JSON.stringify({ inheritContext: true }) },
+			);
+			expect(status).toBe(200);
+			expect(turnedOn.task.inheritContext).toBe(true);
+			expect(turnedOn.task.contextEpoch).toBe(2);
+			const back = await readTask(base, id);
+			expect(back?.contextEpoch).toBe(2);
+
+			// 已是开 → 再 PUT inheritContext:true 保持 epoch=2 不变
+			const { body: again } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent(id)}`,
+				{ method: "PUT", body: JSON.stringify({ inheritContext: true }) },
+			);
+			expect(again.task.contextEpoch).toBe(2);
+		});
+	});
+
 	test("PUT 修复坏文件时保留继承字段（inheritContext/contextEpoch 原样落盘）", async () => {
 		mkdirSync(tasksDirOf(), { recursive: true });
 		writeFileSync(join(tasksDirOf(), "坏任务.md"), "没有 frontmatter");

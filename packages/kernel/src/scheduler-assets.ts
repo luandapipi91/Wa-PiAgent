@@ -38,7 +38,8 @@ const STAMP_README = `<!-- wa-pi-scheduled-tasks-assets v${SCHEDULER_ASSET_VERSI
 async function stampOf(file: string): Promise<string | null> {
 	try {
 		const content = await readFile(file, "utf8");
-		return content.split("\n")[0] ?? null;
+		// 容错 CRLF：Windows 编辑器可能把首行改成 \r\n，首行比对不能把 \r 算进版本戳
+		return content.split(/\r?\n/)[0] ?? null;
 	} catch {
 		return null;
 	}

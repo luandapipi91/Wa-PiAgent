@@ -22,7 +22,7 @@ fail() {
   exit 1
 }
 
-# 找一个空闲端口（避免与宿主 9776/9778 及其它测试撞上）；lsof 不可用时回退给基值
+# 找一个空闲端口（避免与宿主 9776/9778 及其它测试撞上）；有 lsof 用 lsof，否则用 /dev/tcp 端口探测
 pick_port() {
   local base=9900
   local p=$base
@@ -370,6 +370,83 @@ NOINHERIT_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-noinherit.json" | head -1 | 
 [ "$(task_field "$NOINHERIT_ID" contextEpoch)" = "1" ] || fail "新建任务 contextEpoch 默认应为 1"
 curl -s -X DELETE "$BASE/api/scheduled-tasks/$(urlencode "$NOINHERIT_ID")" >/dev/null
 echo "✅ 场景13 新建任务 inheritContext:false 回读一致"
+
+# ===== 场景 14：真实清理链路（reset-context / DELETE 真的删 jsonl 与会话记录）=====
+# 造一个连接必败的 provider（空闲端口无监听）让执行快速收敛为终态失败；
+# 只要 record.sessionId 回填、会话 jsonl 落盘即可验证清理链路（不依赖真实模型）。
+DEAD_PORT="$(pick_port)" || fail "找不到快速失败 provider 可用端口"
+curl -s -X POST "$BASE/api/providers" -H "Content-Type: application/json" \
+  -d '{"provider":{"id":"it-dead","name":"IT Dead","slug":"it-dead","baseUrl":"http://127.0.0.1:'"$DEAD_PORT"'/v1","apiKey":"sk-it","api":"openai-completions","models":[{"id":"dead-model","contextWindow":128000,"maxTokens":4096}]}}' \
+  >"$RESP/provider-dead.json"
+
+# 触发一次 run 并等该次记录进入带 sessionId 的终态，输出 sessionId
+run_and_wait_session() {
+  local enc="$1"
+  local code rec_id sid i
+  code=$(curl -s -o "$RESP/clean-run.json" -w "%{http_code}" -X POST "$BASE/api/scheduled-tasks/$enc/run")
+  [ "$code" = "200" ] || fail "清理验证 run 应返回 200，实际 $code"
+  rec_id=$(grep -o '"record":{"id":"[^"]*"' "$RESP/clean-run.json" | sed 's/.*"id":"//;s/"//')
+  [ -n "$rec_id" ] || fail "清理验证 run 响应应带 running 记录"
+  sid=""
+  for i in $(seq 1 60); do
+    curl -s "$BASE/api/execution-records?taskId=$enc&limit=50" >"$RESP/clean-poll.json"
+    sid=$(REC_ID="$rec_id" bun -e '
+      const j = JSON.parse(await Bun.stdin.text());
+      const r = (j.records ?? []).find((x) => x.id === process.env.REC_ID);
+      process.stdout.write(r && r.status && r.status !== "running" && r.sessionId ? String(r.sessionId) : "");
+    ' <"$RESP/clean-poll.json")
+    [ -n "$sid" ] && break
+    sleep 1
+  done
+  [ -n "$sid" ] || fail "等待终态记录与 sessionId 超时（record=$rec_id，实际 $(cat "$RESP/clean-poll.json")）"
+  printf '%s' "$sid"
+}
+
+printf '%s' '{"name":"清理验证","schedule":{"type":"daily","time":"07:00"},"agentId":"前端开发者","model":"it-dead/dead-model","prompt":"占位。"}' | \
+  curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
+  --data-binary @- >"$RESP/create-clean.json"
+CLEAN_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-clean.json" | head -1 | sed 's/"id":"//;s/"//')
+[ -n "$CLEAN_ID" ] || fail "创建清理验证任务失败"
+CLEAN_ENC=$(urlencode "$CLEAN_ID")
+
+# 首次执行 → sched-{id}-1，jsonl 落盘、会话记录入 projects.json
+SID1=$(run_and_wait_session "$CLEAN_ENC")
+[ "$SID1" = "sched-$CLEAN_ID-1" ] || fail "首次执行 sessionId 应为 sched-$CLEAN_ID-1，实际 $SID1"
+[ -f "$WORK_DIR/sessions/$SID1.jsonl" ] || fail "首次执行应生成会话 jsonl: $WORK_DIR/sessions/$SID1.jsonl"
+grep -q "$SID1" "$WORK_DIR/projects.json" || fail "首次执行会话记录应写入 projects.json"
+
+# reset-context → 200，epoch=2，旧会话 jsonl 与记录被物理删除
+code=$(curl -s -o "$RESP/clean-reset.json" -w "%{http_code}" -X POST "$BASE/api/scheduled-tasks/$CLEAN_ENC/reset-context")
+[ "$code" = "200" ] || fail "reset-context 应返回 200，实际 $code"
+[ "$(task_field "$CLEAN_ID" contextEpoch)" = "2" ] || fail "reset-context 后 contextEpoch 应为 2"
+[ ! -f "$WORK_DIR/sessions/$SID1.jsonl" ] || fail "reset-context 后旧会话 jsonl 应不存在"
+! grep -q "$SID1" "$WORK_DIR/projects.json" || fail "reset-context 后 projects.json 不应再含旧会话 $SID1"
+
+# 再执行 → 新代际 sched-{id}-2
+SID2=$(run_and_wait_session "$CLEAN_ENC")
+[ "$SID2" = "sched-$CLEAN_ID-2" ] || fail "重置后执行 sessionId 应为 sched-$CLEAN_ID-2，实际 $SID2"
+[ "$SID2" != "$SID1" ] || fail "重置后 sessionId 应变化"
+[ -f "$WORK_DIR/sessions/$SID2.jsonl" ] || fail "重置后新会话 jsonl 应存在"
+
+# DELETE → 该代际会话 jsonl 与记录一并被物理删除
+code=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE/api/scheduled-tasks/$CLEAN_ENC")
+[ "$code" = "200" ] || fail "DELETE 应返回 200，实际 $code"
+[ ! -f "$WORK_DIR/sessions/$SID2.jsonl" ] || fail "DELETE 后会话 jsonl 应不存在"
+! grep -q "$SID2" "$WORK_DIR/projects.json" || fail "DELETE 后 projects.json 不应再含会话 $SID2"
+
+# 同名重建 → 同 id；首次执行从 epoch=1 重新开始（不继承旧上下文）
+printf '%s' '{"name":"清理验证","schedule":{"type":"daily","time":"07:00"},"agentId":"前端开发者","model":"it-dead/dead-model","prompt":"占位。"}' | \
+  curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
+  --data-binary @- >"$RESP/recreate-clean.json"
+REBUILT_ID=$(grep -o '"id":"[^"]*"' "$RESP/recreate-clean.json" | head -1 | sed 's/"id":"//;s/"//')
+[ "$REBUILT_ID" = "$CLEAN_ID" ] || fail "同名重建应得到同 id（期望 $CLEAN_ID，实际 $REBUILT_ID）"
+[ "$(task_field "$CLEAN_ID" contextEpoch)" = "1" ] || fail "同名重建后 contextEpoch 应从 1 起"
+SID3=$(run_and_wait_session "$CLEAN_ENC")
+[ "$SID3" = "sched-$CLEAN_ID-1" ] || fail "重建后首次执行 sessionId 应为 sched-$CLEAN_ID-1，实际 $SID3"
+[ -f "$WORK_DIR/sessions/$SID3.jsonl" ] || fail "重建后首次执行应生成新会话 jsonl"
+curl -s -X DELETE "$BASE/api/scheduled-tasks/$CLEAN_ENC" >/dev/null
+[ ! -f "$WORK_DIR/sessions/$SID3.jsonl" ] || fail "最终 DELETE 后会话 jsonl 应不存在"
+echo "✅ 场景14 真实清理链路：reset-context/DELETE 物理删除 jsonl 与会话记录，同名重建从第 1 代重来"
 
 echo ""
 echo "✅ 定时任务文件夹化 API 集成验收全部通过"

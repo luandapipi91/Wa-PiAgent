@@ -251,6 +251,48 @@ describe("TaskFolderWatcher", () => {
 		}
 	}, 15000);
 
+	test("解析失败期间退出 lastTaskIds 的问题：坏文件删除后仍报告 removedIds", async () => {
+		const store = createFolderTaskStore({
+			projectsProvider: () => Promise.resolve([{ id: "pa", cwd: projA }]),
+		});
+		const applied: {
+			tasks: ScheduledTask[];
+			errors: TaskFileError[];
+			removedIds: string[];
+		}[] = [];
+		watcher = new TaskFolderWatcher({
+			store,
+			applyTasks: (tasks, errors, removedIds) => {
+				applied.push({ tasks, errors, removedIds });
+			},
+		});
+		await watcher.start();
+		await store.create(
+			{
+				name: "自写甲",
+				schedule: { type: "daily", time: "09:30" },
+				agentId: "main",
+				enabled: true,
+				projectId: "pa",
+				prompt: "任务甲",
+			},
+			"pa",
+		);
+		// 等首轮 reload 完成（记录 lastTaskIds）
+		await new Promise((r) => setTimeout(r, 1000));
+		// 把文件改坏：解析失败期间该 id 仍算「存在」，不得从 lastTaskIds 消失
+		const file = join(tasksDirOf(), "自写甲.md");
+		writeFileSync(file, "没有 frontmatter");
+		await waitFor(() =>
+			applied.some((a) => a.errors.some((e) => e.taskId === "自写甲")),
+		);
+		// 再删掉坏文件：应被识别为任务消失，触发清理（否则同名重建会继承旧上下文）
+		rmSync(file, { force: true });
+		await waitFor(() =>
+			applied.some((a) => a.removedIds.includes("自写甲")),
+		);
+	}, 15000);
+
 	test("tasks 目录不可读 → 不当作全部删除，removedIds 为空", async () => {
 		const store = createFolderTaskStore({
 			projectsProvider: () => Promise.resolve([{ id: "pa", cwd: projA }]),

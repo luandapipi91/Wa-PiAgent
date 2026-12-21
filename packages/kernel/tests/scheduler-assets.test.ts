@@ -35,6 +35,15 @@ describe("ensureScheduledTasksAssets", () => {
 		expect(readFileSync(note, "utf8")).toBe("我的笔记");
 	});
 
+	test("CRLF 换行的当前版本戳 → 仍识别为最新，不覆盖", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cliPath = join(dir, "cron-task.ts");
+		// Windows 编辑器可能把首行改成 CRLF；版本戳比对需容错 \r
+		writeFileSync(cliPath, "// wa-pi-cron-task-asset v5\r\n自定义内容");
+		await ensureScheduledTasksAssets(dir);
+		expect(readFileSync(cliPath, "utf8")).toContain("自定义内容");
+	});
+
 	test("旧版本戳 → 覆盖升级 CLI 与 README", async () => {
 		await ensureScheduledTasksAssets(dir);
 		const cliPath = join(dir, "cron-task.ts");

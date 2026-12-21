@@ -94,8 +94,10 @@ test("上下文前缀：仅继承且有历史时非空", () => {
 	expect(buildContextInheritPrefix({ inheritContext: true }, false)).toBe("");
 	expect(buildContextInheritPrefix({ inheritContext: false }, true)).toBe("");
 	const p = buildContextInheritPrefix({ inheritContext: true }, true);
-	expect(p).toContain("又一次执行");
-	expect(p).toContain("以本次指令为准");
+	// 前缀置前于本次指令：语义须是「先回顾已有结论再继续、不要重复已完成工作」
+	expect(p).toBe(
+		"【上下文说明】这是本定时任务的又一次执行，当前会话中保留了此前执行的完整记录。请先回顾已有进展与结论，在此基础上继续，不要重复已经完成的工作；若本次任务指令与此前冲突，以本次指令为准。",
+	);
 });
 
 test("清理匹配：不与互为前缀的任务 id 串味", () => {

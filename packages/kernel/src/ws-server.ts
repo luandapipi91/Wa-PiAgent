@@ -1009,7 +1009,17 @@ export class WSServer {
 				const found = await store.findById(taskId);
 				if (!found)
 					throw new KernelError("scheduler.taskNotFound", { taskId });
-				await purgeTaskSessions(taskId);
+				// 先摘调度：防止清空窗口内旧 cron 用旧代际起跑
+				this.scheduler?.cancelTask(taskId);
+				try {
+					await purgeTaskSessions(taskId);
+				} catch (err) {
+					// 与 DELETE 路径同口径：清理尽力而为，不能阻止 epoch 递增（否则会再次续接旧会话）
+					console.warn(
+						`[scheduler] 清空任务 ${taskId} 的上下文时清理历史会话失败:`,
+						err,
+					);
+				}
 				// 全字段写回（字段清单锁死在 buildResetContextInput，漏一项就清空用户配置），
 				// projectId 兜底到文件归属项目
 				const task = await store.update(
