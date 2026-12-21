@@ -20,6 +20,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
@@ -38,13 +39,15 @@ import { estimateContextTokens } from "../src/context-estimate";
 import { shouldCompactBeforeSend } from "../src/auto-compact";
 
 // ---- 上游 pi-mcp naming.js（kernel 未直接依赖；pi-mcp 的 package.json 未走 exports，只能走物理路径导入）----
-// 顺着已安装 pi-coding-agent 在 bun store 里的真实目录找它的兄弟链接 pi-mcp：拿到的一定是
-// pi-coding-agent 实际依赖的那个版本，升级后自动跟随。不再扫 store 目录取「第一个 pi-mcp@」：
-// store 会残留旧版本目录（1.4.0 / 1.5.0 没有 naming.js），枚举到谁全看目录顺序（2026-11-28 踩过）。
+// pi-coding-agent 的安装位置走 Node 解析规则（兼容 bun 隔离布局与 hoisted 布局）；
+// 再从它所在的 package 解析它实际依赖的 pi-mcp（版本自动跟随）。
 const agentPkgReal = realpathSync(
-  join(import.meta.dir, "..", "node_modules", "@earendil-works", "pi-coding-agent", "package.json"),
+  createRequire(import.meta.url).resolve("@earendil-works/pi-coding-agent/package.json"),
 );
-const piMcpDir = realpathSync(join(dirname(agentPkgReal), "..", "pi-mcp"));
+const piMcpPkgReal = realpathSync(
+  createRequire(agentPkgReal).resolve("@earendil-works/pi-mcp/package.json"),
+);
+const piMcpDir = dirname(piMcpPkgReal);
 const piNaming = await import(join(piMcpDir, "dist", "naming.js"));
 
 // ---- 第 1 组共用夹具：五台真实 server（探针同款）----

@@ -1,0 +1,250 @@
+# 一键发版流水线（全自动）：全量测试门禁 → 构建并签名 macOS（x64 + arm64）+ Windows 安装包
+# → 校验签名与清单哈希 → 上传 OSS（Cloudflare R2）→ 打 tag → 创建 GitHub Release。
+#
+# 触发方式：Actions → Release → Run workflow（默认分支 main 的当前提交，版本号读
+# packages/desktop/package.json）。测试或构建任一环节红 → 整个 job 终止，不会上传 OSS、
+# 不会打 tag、不会建 Release。
+#
+# 为什么用 macOS runner 同时出 mac 与 win：
+#   - macOS 打包链的多步只有 macOS 能做（codesign / security / ditto / sips / clang）；
+#   - Windows 包在 macOS 上交叉编译是既有发布路径（electron-builder + winCodeSign 的
+#     osslsigncode），无需单独的 Windows 机器。
+#
+# 需要的仓库 Secrets（换电脑/换机器无需本地证书，只要仓库有这些 secret 就能发布）：
+#   MAC_CSC_LINK          macOS 签名证书 p12 的 base64（单行：base64 -i cert.p12 | tr -d '\n'）
+#   MAC_CSC_KEY_PASSWORD  该 p12 的导出密码
+#   WIN_CSC_LINK          Windows 签名证书 p12 的 base64（单行）
+#   WIN_CSC_KEY_PASSWORD  该 p12 的密码
+#   R2_ACCESS_KEY_ID      Cloudflare R2 上传凭据
+#   R2_SECRET_ACCESS_KEY  Cloudflare R2 上传凭据
+# 可选仓库 Variables：
+#   MAC_CERT_NAME         macOS 证书 Common Name，缺省 "WA PI Agent Self-Signed"
+#
+# ⚠ 必须复用既有自签名证书：已装用户的 Squirrel.Mac 更新校验绑定该证书（certificate root），
+#   换新证书/未签名/ad-hoc 都会让老用户自动更新失败（0.9.1 断更新事故）。
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # 托管 macOS runner（随 GitHub 最新稳定镜像，当前为 Apple Silicon；x64 包由 build.ts 交叉编译）
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      # GitHub 托管 runner 在海外，直连官方源比 build.ts 默认的 npmmirror 更快
+      # （build.ts 用 ??= 设置，已存在的环境变量优先）
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+      ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Bun 1.5.0
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: 安装依赖
+        # stage-native-assets 按 Node 解析规则从 packages/kernel 找传递依赖 onnxruntime-node / sharp /
+        # @img/colour 等；Bun 隔离布局下这些包只在 .bun 存储里不暴露，必须用 hoisted 布局
+        run: bun install --linker=hoisted
+
+      - name: 读取版本号
+        id: meta
+        run: echo "version=$(bun -e 'console.log(require("./packages/desktop/package.json").version)')" >> "$GITHUB_OUTPUT"
+
+      - name: 准备测试环境（SQLite dylib / 模型占位 / rg + fd）
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          if [ "$ARCH" = "arm64" ]; then
+            DYLIB_ARCH=arm64; DYLIB_NAME=libsqlite3-arm64.dylib
+          else
+            DYLIB_ARCH=x64; DYLIB_NAME=libsqlite3.dylib
+          fi
+          # 语义检索测试需要自编译 vanilla SQLite dylib（gitignore 不入库）：build.ts 的测试钩子
+          # 跑在它编译 dylib 之前，所以门禁前先编好，并用 WA_PI_SQLITE_DYLIB 指给测试进程。
+          bun run packages/kernel/scripts/build-sqlite-dylib.ts "--arch=${DYLIB_ARCH}"
+          echo "WA_PI_SQLITE_DYLIB=$GITHUB_WORKSPACE/packages/kernel/assets/sqlite/${DYLIB_NAME}" >> "$GITHUB_ENV"
+          # 测试隔离 WA_PI_DIR 需要共享根里已有模型目录占位才会建 models 符号链接
+          # （依赖真实模型的用例由模型门按「无模型来源」自动 skip，不联网下载）。
+          mkdir -p "$HOME/.pi/agent/models/Xenova/bge-base-zh-v1.5"
+          # 托管 macOS runner 不带 rg / fd：pi 工具契约测试在无这些二进制的环境会并发触发
+          # ensureTool 下载（共享归档路径竞态导致部分工具调用失败），预装到 PATH 规避。
+          TOOLS_DIR="$RUNNER_TEMP/tools"
+          mkdir -p "$TOOLS_DIR"
+          case "$ARCH" in
+            arm64) TARGET=aarch64-apple-darwin ;;
+            *) TARGET=x86_64-apple-darwin ;;
+          esac
+          curl -fsSL "https://github.com/sharkdp/fd/releases/download/v10.3.0/fd-v10.3.0-${TARGET}.tar.gz" | tar xz -C "$TOOLS_DIR" --strip-components=1
+          curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-${TARGET}.tar.gz" | tar xz -C "$TOOLS_DIR" --strip-components=1
+          chmod +x "$TOOLS_DIR/rg" "$TOOLS_DIR/fd"
+          echo "$TOOLS_DIR" >> "$GITHUB_PATH"
+          "$TOOLS_DIR/rg" --version | head -1
+          "$TOOLS_DIR/fd" --version
+
+      - name: 全量测试门禁（typecheck + 四包测试）
+        # 发布硬门槛：全量通过才继续构建与发布（任一步失败 job 即终止，不会上传/打 tag/建 Release）
+        run: |
+          set -euo pipefail
+          bun run typecheck
+          bun run test
+
+      - name: 导入 macOS 签名证书
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          MAC_CERT_NAME: ${{ vars.MAC_CERT_NAME || 'WA PI Agent Self-Signed' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MAC_CSC_LINK:-}" ] || [ -z "${MAC_CSC_KEY_PASSWORD:-}" ]; then
+            echo "::error::缺少签名证书 secrets（MAC_CSC_LINK / MAC_CSC_KEY_PASSWORD）。从发版钥匙串导出既有自签名证书的 p12 并 base64 后存入仓库 Secrets。"
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          printf '%s' "$MAC_CSC_LINK" | openssl base64 -d -A -out "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          # -A：允许 codesign 无弹窗访问私钥；set-key-partition-list 解除钥匙串授权弹框（CI 无人值守）
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MAC_CSC_KEY_PASSWORD" -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+          security default-keychain -d user -s "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          if ! security find-certificate -c "$MAC_CERT_NAME" -a -p | grep -q "BEGIN CERTIFICATE"; then
+            echo "::error::导入的 p12 里找不到证书 \"$MAC_CERT_NAME\"。若证书名不同请设置仓库变量 MAC_CERT_NAME。"
+            exit 1
+          fi
+          echo "✅ macOS 签名证书已导入：$MAC_CERT_NAME"
+
+      - name: 导入 Windows 签名证书
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WIN_CSC_LINK:-}" ]; then
+            echo "::error::缺少 Windows 签名证书 secret（WIN_CSC_LINK）。从发版机器的 ~/.wa-pi-ac/win-signing.p12 base64 后存入仓库 Secrets。"
+            exit 1
+          fi
+          (umask 077 && printf '%s' "$WIN_CSC_LINK" | openssl base64 -d -A -out "$RUNNER_TEMP/win-signing.p12")
+          echo "✅ Windows 签名证书已解出：$RUNNER_TEMP/win-signing.p12"
+
+      - name: 构建 macOS 安装包（x64 + arm64）
+        env:
+          WA_PI_SELF_SIGNED_CERT: ${{ vars.MAC_CERT_NAME || 'WA PI Agent Self-Signed' }}
+        run: |
+          set -euo pipefail
+          cd packages/desktop
+          bun run scripts/build.ts --target=mac --arch=both --no-test
+
+      - name: 安装 Rosetta（arm64 runner 的 Windows 签名/打包工具是 x86_64）
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" = "arm64" ] && ! arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: 构建 Windows 安装包
+        env:
+          WA_PI_WIN_SIGN_P12: ${{ runner.temp }}/win-signing.p12
+          WA_PI_WIN_SIGN_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd packages/desktop
+          bun run scripts/build.ts --target=win --no-test
+
+      - name: 校验签名与清单哈希
+        run: |
+          set -euo pipefail
+          cd packages/desktop/release
+          # 1) macOS 两个架构的 .app：签名必须由既有自签证书签发（DR 含证书指纹），架构正确
+          for pair in "mac:x86_64" "mac-arm64:arm64"; do
+            dir="${pair%%:*}"
+            want_arch="${pair##*:}"
+            app="${dir}/WA PI Agent.app"
+            test -d "$app"
+            codesign --verify --deep "$app"
+            dr="$(codesign -d -r- "$app" 2>&1 | tr 'A-Z' 'a-z')"
+            echo "$dr" | grep -q 'b912fa562a8c1c1fc355fd32220d7351d3a696d1'
+            exe="$(defaults read "$PWD/$app/Contents/Info" CFBundleExecutable)"
+            archs="$(lipo -archs "$app/Contents/MacOS/$exe")"
+            echo "$dir: MacOS/$exe archs=$archs"
+            echo "$archs" | grep -qw "$want_arch"
+          done
+          # 2) Windows 安装包签名（含时间戳）与 latest.yml 一致性由 build.ts 收尾门禁已验，
+          #    这里再独立复核两份清单声明的 sha512 / size 与磁盘文件逐字一致。
+          bun -e '
+            const fs = require("fs"), crypto = require("crypto");
+            function check(yml) {
+              const text = fs.readFileSync(yml, "utf8");
+              const re = /- url: (\S+)\n\s+sha512: (\S+)\n\s+size: (\d+)/g;
+              let m, n = 0;
+              while ((m = re.exec(text))) {
+                const [, url, sha, size] = m;
+                const buf = fs.readFileSync(url);
+                const actual = crypto.createHash("sha512").update(buf).digest("base64");
+                if (actual !== sha) throw new Error(`${url} sha512 与清单不一致`);
+                if (buf.length !== Number(size)) throw new Error(`${url} size 与清单不一致`);
+                n++;
+              }
+              if (!n) throw new Error(`${yml} 未解析到任何 files 条目`);
+              console.log(`✓ ${yml}: ${n} 个产物 sha512/size 一致`);
+            }
+            check("latest.yml");
+            check("latest-mac.yml");
+          '
+
+      - name: 上传到 OSS 发版
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::error::缺少 R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY secrets"
+            exit 1
+          fi
+          bun run scripts/publish-oss.ts "${{ steps.meta.outputs.version }}"
+
+      - name: 打 tag 并创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "tag ${TAG} 已存在，跳过创建"
+          else
+            git tag -a "${TAG}" -m "WA PI Agent ${VERSION}"
+            git push origin "refs/tags/${TAG}"
+          fi
+          BODY="$RUNNER_TEMP/release-notes.md"
+          {
+            cat packages/desktop/RELEASE_NOTES.md
+            printf '\n下载:\n'
+            printf -- '- Windows: https://oss.wapiagent.top/releases/WaPi-Setup-%s.exe\n' "$VERSION"
+            printf -- '- macOS (Apple 芯片): https://oss.wapiagent.top/releases/WaPi-Setup-%s-arm64.dmg\n' "$VERSION"
+            printf -- '- macOS (Intel): https://oss.wapiagent.top/releases/WaPi-Setup-%s-x64.dmg\n' "$VERSION"
+            printf -- '- 官网（自动按芯片选包）: https://www.wapiagent.top\n'
+          } > "$BODY"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "WA PI Agent ${VERSION}" --notes-file "$BODY" --latest
+          else
+            gh release create "${TAG}" --title "WA PI Agent ${VERSION}" --notes-file "$BODY" --latest
+          fi
+          echo "✅ 已发布 https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"

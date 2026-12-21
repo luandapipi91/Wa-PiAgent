@@ -13,22 +13,18 @@
 //   升级三包时必须同步改三处版本号，本测试会拦住只升一半或版本错位。
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 
 const KERNEL_PKG = join(import.meta.dirname, "..", "package.json");
 const kernelPkg = JSON.parse(readFileSync(KERNEL_PKG, "utf8")) as {
 	dependencies: Record<string, string>;
 };
+const req = createRequire(import.meta.url);
 
-/** 从 node_modules 里读某个包实际装出的版本（不经 package exports） */
+/** 从 node_modules 里读某个包实际装出的版本（经 Node 解析规则：兼容 bun 隔离布局与 hoisted 布局） */
 function installedVersion(pkg: string): string {
-	const p = join(
-		import.meta.dirname,
-		"..",
-		"node_modules",
-		...pkg.split("/"),
-		"package.json",
-	);
+	const p = req.resolve(`${pkg}/package.json`);
 	return (JSON.parse(readFileSync(p, "utf8")) as { version: string }).version;
 }
 
@@ -51,17 +47,7 @@ test("实际装出的 pi-tui / pi-ai 精确等于 pi-coding-agent 依赖的版�
 	const installedTui = installedVersion("@earendil-works/pi-tui");
 	const installedAi = installedVersion("@earendil-works/pi-ai");
 	const agentPkg = JSON.parse(
-		readFileSync(
-			join(
-				import.meta.dirname,
-				"..",
-				"node_modules",
-				"@earendil-works",
-				"pi-coding-agent",
-				"package.json",
-			),
-			"utf8",
-		),
+		readFileSync(req.resolve("@earendil-works/pi-coding-agent/package.json"), "utf8"),
 	) as { dependencies: Record<string, string> };
 	// pi-coding-agent 精确依赖同版本 pi-tui；我们钉的版本与它一致才不会有第二份
 	expect(installedTui).toBe(agentPkg.dependencies["@earendil-works/pi-tui"]);
