@@ -22,21 +22,26 @@ fail() {
   exit 1
 }
 
-# 找一个空闲端口（避免与宿主 9776/9778 及其它测试撞上）；lsof 不可用时回退给基值
+# 找一个空闲端口（避免与宿主 9776/9778 及其它测试撞上）；有 lsof 用 lsof，否则用 /dev/tcp 端口探测
 pick_port() {
   local base=9900
   local p=$base
-  if command -v lsof >/dev/null 2>&1; then
-    while [ $p -lt $((base + 60)) ]; do
+  while [ $p -lt $((base + 60)) ]; do
+    if command -v lsof >/dev/null 2>&1; then
       if ! lsof -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then
         printf '%s' "$p"
         return 0
       fi
-      p=$((p + 1))
-    done
-    return 1
-  fi
-  printf '%s' "$base"
+    else
+      # 无 lsof（如 Windows Git Bash）：用 /dev/tcp 连接探测，连接失败视为空闲
+      if ! (echo >/dev/tcp/127.0.0.1/"$p") 2>/dev/null; then
+        printf '%s' "$p"
+        return 0
+      fi
+    fi
+    p=$((p + 1))
+  done
+  return 1
 }
 
 PORT="$(pick_port)" || fail "找不到可用端口（9900-9959 全被占用）"
@@ -121,9 +126,11 @@ urlencode() {
 list() { curl -s "$BASE/api/scheduled-tasks"; }
 
 # ===== 场景 1：POST 建任务（省略 projectId → 落到默认工作区 __system__）=====
-curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
-  -d '{"name":"每日巡检","schedule":{"type":"daily","time":"09:30"},"agentId":"前端开发者","prompt":"请检查项目状态并输出摘要。"}' \
-  >"$RESP/create.json"
+# 注意：Windows 下 curl.exe 命令行参数里的非 ASCII 会经 ANSI 代码页转换导致乱码，
+# 含中文的 JSON 统一经 stdin（--data-binary @-）传 UTF-8 原始字节
+printf '%s' '{"name":"每日巡检","schedule":{"type":"daily","time":"09:30"},"agentId":"前端开发者","prompt":"请检查项目状态并输出摘要。"}' | \
+  curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
+  --data-binary @- >"$RESP/create.json"
 TASK_A_ID=$(grep -o '"id":"[^"]*"' "$RESP/create.json" | head -1 | sed 's/"id":"//;s/"//')
 [ -n "$TASK_A_ID" ] || fail "创建任务应返回非空 task.id"
 [ -f "$TASKDIR/${TASK_A_ID}.md" ] || fail "任务文件应落盘: $TASKDIR/${TASK_A_ID}.md"
@@ -166,9 +173,9 @@ echo "✅ 场景4 坏文件进入 errors"
 # ===== 场景 5：PUT 修复坏文件 → 200，errors 清空（upsert 覆盖写）=====
 # 注意：文件 id 仍是 坏任务（文件名），改的是 name 字段 → 修复后任务 id 不变
 BAD_ID=$(urlencode "坏任务")
-code=$(curl -s -o "$RESP/put.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-tasks/$BAD_ID" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"修复坏任务","schedule":{"type":"daily","time":"10:00"},"agentId":"前端开发者","prompt":"修复后的提示词"}')
+code=$(printf '%s' '{"name":"修复坏任务","schedule":{"type":"daily","time":"10:00"},"agentId":"前端开发者","prompt":"修复后的提示词"}' | \
+  curl -s -o "$RESP/put.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-tasks/$BAD_ID" \
+  -H "Content-Type: application/json" --data-binary @-)
 [ "$code" = "200" ] || fail "PUT 修复坏文件应返回 200，实际 $code"
 list >"$RESP/list5.json"
 grep -q '"errors":\[\]' "$RESP/list5.json" || fail "PUT 修复后 errors 应清空"
@@ -199,9 +206,9 @@ kill -0 "$HANGPID" 2>/dev/null || fail "挂起 provider 未启动"
 curl -s -X POST "$BASE/api/providers" -H "Content-Type: application/json" \
   -d '{"provider":{"id":"it-hang","name":"IT Hang","slug":"it-hang","baseUrl":"http://127.0.0.1:'"$HANG_PORT"'/v1","apiKey":"sk-it","api":"openai-completions","models":[{"id":"hang-model","contextWindow":128000,"maxTokens":4096}]}}' \
   >"$RESP/provider.json"
-curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
-  -d '{"name":"取消验证","schedule":{"type":"daily","time":"04:00"},"agentId":"dev","model":"it-hang/hang-model","prompt":"占位。"}' \
-  >"$RESP/create-cancel.json"
+printf '%s' '{"name":"取消验证","schedule":{"type":"daily","time":"04:00"},"agentId":"dev","model":"it-hang/hang-model","prompt":"占位。"}' | \
+  curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
+  --data-binary @- >"$RESP/create-cancel.json"
 CANCEL_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-cancel.json" | head -1 | sed 's/"id":"//;s/"//')
 [ -n "$CANCEL_ID" ] || fail "创建取消验证任务失败"
 CANCEL_ENC=$(urlencode "$CANCEL_ID")
@@ -246,9 +253,9 @@ echo "✅ 场景7 执行记录存在且带 status"
 # 用独立任务造数据，避免与场景 6 的真在飞执行互相干扰：
 # 直接向该任务日志追加一条 running 记录（模拟进程被杀、终态行来不及落盘），
 # 再调 POST /cancel：无在飞执行 → 退化为对账，把残留状态收尾为「已中断」
-curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
-  -d '{"name":"悬空对账","schedule":{"type":"daily","time":"03:00"},"agentId":"前端开发者","prompt":"占位。"}' \
-  >"$RESP/create-stale.json"
+printf '%s' '{"name":"悬空对账","schedule":{"type":"daily","time":"03:00"},"agentId":"前端开发者","prompt":"占位。"}' | \
+  curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
+  --data-binary @- >"$RESP/create-stale.json"
 STALE_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-stale.json" | head -1 | sed 's/"id":"//;s/"//')
 [ -n "$STALE_ID" ] || fail "创建悬空对账任务失败"
 STALE_REC='{"id":"stale-rec-1","taskId":"'"$STALE_ID"'","taskName":"'"$STALE_ID"'","status":"running","startedAt":1700000000000}'
@@ -285,6 +292,161 @@ code=$(curl -s -o "$RESP/e2.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-
   -d '{"name":"x","schedule":{"type":"daily","time":"09:00"},"agentId":"a","prompt":"p"}')
 [ "$code" = "404" ] || fail "PUT 不存在 id 应返回 404，实际 $code"
 echo "✅ 场景9 错误路径 400/404 正确"
+
+# ===== 场景 10：暂停/恢复（PUT {enabled} 部分更新 + GET 列表回读）=====
+TASK_ENC=$(urlencode "$TASK_A_ID")
+# 读回指定任务字段的辅助：从 GET /api/scheduled-tasks 结果中按 id 精确取出某字段
+task_field() {
+  local id="$1" field="$2"
+  curl -s "$BASE/api/scheduled-tasks" | TASK_ID="$id" TASK_FIELD="$field" bun -e '
+    const j = JSON.parse(await Bun.stdin.text());
+    const t = (j.tasks ?? []).find((x) => x.id === process.env.TASK_ID);
+    const v = t ? t[process.env.TASK_FIELD] : undefined;
+    process.stdout.write(v === undefined ? "" : String(v));
+  '
+}
+# 新建任务默认值：inheritContext=true、contextEpoch=1
+[ "$(task_field "$TASK_A_ID" inheritContext)" = "true" ] || fail "任务默认 inheritContext 应为 true"
+[ "$(task_field "$TASK_A_ID" contextEpoch)" = "1" ] || fail "任务默认 contextEpoch 应为 1"
+code=$(curl -s -o "$RESP/disable.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-tasks/$TASK_ENC" \
+  -H "Content-Type: application/json" -d '{"enabled":false}')
+[ "$code" = "200" ] || fail "PUT enabled:false 应返回 200，实际 $code"
+[ "$(task_field "$TASK_A_ID" enabled)" = "false" ] || fail "GET 回读 enabled 应为 false"
+code=$(curl -s -o "$RESP/enable.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-tasks/$TASK_ENC" \
+  -H "Content-Type: application/json" -d '{"enabled":true}')
+[ "$code" = "200" ] || fail "PUT enabled:true 应返回 200，实际 $code"
+[ "$(task_field "$TASK_A_ID" enabled)" = "true" ] || fail "GET 回读 enabled 应为 true"
+echo "✅ 场景10 暂停/恢复（enabled 开关）PUT 与回读一致"
+
+# ===== 场景 11：inheritContext 与 contextEpoch 的合并语义 =====
+code=$(curl -s -o "$RESP/inherit.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-tasks/$TASK_ENC" \
+  -H "Content-Type: application/json" -d '{"inheritContext":false}')
+[ "$code" = "200" ] || fail "PUT inheritContext:false 应返回 200，实际 $code"
+[ "$(task_field "$TASK_A_ID" inheritContext)" = "false" ] || fail "GET 回读 inheritContext 应为 false"
+[ "$(task_field "$TASK_A_ID" contextEpoch)" = "1" ] || fail "改 inheritContext 不应重置 contextEpoch"
+# 手工推进代际到 2，再只传 enabled:false，验证未传字段沿用原值
+code=$(curl -s -o "$RESP/epoch2.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-tasks/$TASK_ENC" \
+  -H "Content-Type: application/json" -d '{"contextEpoch":2}')
+[ "$code" = "200" ] || fail "PUT contextEpoch:2 应返回 200，实际 $code"
+[ "$(task_field "$TASK_A_ID" contextEpoch)" = "2" ] || fail "GET 回读 contextEpoch 应为 2"
+[ "$(task_field "$TASK_A_ID" inheritContext)" = "false" ] || fail "只改 contextEpoch 不应丢失 inheritContext=false"
+code=$(curl -s -o "$RESP/merge.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-tasks/$TASK_ENC" \
+  -H "Content-Type: application/json" -d '{"enabled":false}')
+[ "$code" = "200" ] || fail "PUT enabled:false 应返回 200，实际 $code"
+[ "$(task_field "$TASK_A_ID" enabled)" = "false" ] || fail "GET 回读 enabled 应为 false"
+[ "$(task_field "$TASK_A_ID" inheritContext)" = "false" ] || fail "只传 enabled 不应丢失 inheritContext=false"
+[ "$(task_field "$TASK_A_ID" contextEpoch)" = "2" ] || fail "只传 enabled 不应丢失 contextEpoch=2"
+curl -s -X PUT "$BASE/api/scheduled-tasks/$TASK_ENC" -H "Content-Type: application/json" -d '{"enabled":true}' >/dev/null
+echo "✅ 场景11 inheritContext/contextEpoch 部分更新合并语义正确"
+
+# ===== 场景 12：POST reset-context 递增 contextEpoch，不存在任务 404 =====
+printf '%s' '{"name":"上下文代际验证","schedule":{"type":"daily","time":"05:00"},"agentId":"前端开发者","prompt":"占位。"}' | \
+  curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
+  --data-binary @- >"$RESP/create-reset.json"
+RESET_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-reset.json" | head -1 | sed 's/"id":"//;s/"//')
+[ -n "$RESET_ID" ] || fail "创建上下文代际验证任务失败"
+RESET_ENC=$(urlencode "$RESET_ID")
+[ "$(task_field "$RESET_ID" contextEpoch)" = "1" ] || fail "新任务 contextEpoch 应为 1"
+code=$(curl -s -o "$RESP/reset1.json" -w "%{http_code}" -X POST "$BASE/api/scheduled-tasks/$RESET_ENC/reset-context")
+[ "$code" = "200" ] || fail "reset-context 应返回 200，实际 $code"
+grep -q '"contextEpoch":2' "$RESP/reset1.json" || fail "reset-context 响应 task.contextEpoch 应为 2（实际 $(cat "$RESP/reset1.json")）"
+[ "$(task_field "$RESET_ID" contextEpoch)" = "2" ] || fail "GET 回读 contextEpoch 应为 2"
+code=$(curl -s -o "$RESP/reset2.json" -w "%{http_code}" -X POST "$BASE/api/scheduled-tasks/$RESET_ENC/reset-context")
+[ "$code" = "200" ] || fail "二次 reset-context 应返回 200，实际 $code"
+grep -q '"contextEpoch":3' "$RESP/reset2.json" || fail "二次 reset-context 响应 contextEpoch 应为 3（实际 $(cat "$RESP/reset2.json")）"
+[ "$(task_field "$RESET_ID" contextEpoch)" = "3" ] || fail "GET 回读 contextEpoch 应为 3"
+code=$(curl -s -o "$RESP/reset404.json" -w "%{http_code}" -X POST "$BASE/api/scheduled-tasks/%E4%B8%8D%E5%AD%98%E5%9C%A8%E4%BB%BB%E5%8A%A1/reset-context")
+[ "$code" = "404" ] || fail "reset-context 不存在任务应返回 404，实际 $code"
+curl -s -X DELETE "$BASE/api/scheduled-tasks/$RESET_ENC" >/dev/null
+echo "✅ 场景12 reset-context 递增代际（1→2→3），不存在任务 404"
+
+# ===== 场景 13：新建任务指定 inheritContext:false 回读 =====
+printf '%s' '{"name":"不继承上下文验证","schedule":{"type":"daily","time":"06:00"},"agentId":"前端开发者","prompt":"占位。","inheritContext":false}' | \
+  curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
+  --data-binary @- >"$RESP/create-noinherit.json"
+NOINHERIT_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-noinherit.json" | head -1 | sed 's/"id":"//;s/"//')
+[ -n "$NOINHERIT_ID" ] || fail "创建不继承上下文验证任务失败"
+[ "$(task_field "$NOINHERIT_ID" inheritContext)" = "false" ] || fail "新建 inheritContext:false 应回读为 false"
+[ "$(task_field "$NOINHERIT_ID" contextEpoch)" = "1" ] || fail "新建任务 contextEpoch 默认应为 1"
+curl -s -X DELETE "$BASE/api/scheduled-tasks/$(urlencode "$NOINHERIT_ID")" >/dev/null
+echo "✅ 场景13 新建任务 inheritContext:false 回读一致"
+
+# ===== 场景 14：真实清理链路（reset-context / DELETE 真的删 jsonl 与会话记录）=====
+# 造一个连接必败的 provider（空闲端口无监听）让执行快速收敛为终态失败；
+# 只要 record.sessionId 回填、会话 jsonl 落盘即可验证清理链路（不依赖真实模型）。
+DEAD_PORT="$(pick_port)" || fail "找不到快速失败 provider 可用端口"
+curl -s -X POST "$BASE/api/providers" -H "Content-Type: application/json" \
+  -d '{"provider":{"id":"it-dead","name":"IT Dead","slug":"it-dead","baseUrl":"http://127.0.0.1:'"$DEAD_PORT"'/v1","apiKey":"sk-it","api":"openai-completions","models":[{"id":"dead-model","contextWindow":128000,"maxTokens":4096}]}}' \
+  >"$RESP/provider-dead.json"
+
+# 触发一次 run 并等该次记录进入带 sessionId 的终态，输出 sessionId
+run_and_wait_session() {
+  local enc="$1"
+  local code rec_id sid i
+  code=$(curl -s -o "$RESP/clean-run.json" -w "%{http_code}" -X POST "$BASE/api/scheduled-tasks/$enc/run")
+  [ "$code" = "200" ] || fail "清理验证 run 应返回 200，实际 $code"
+  rec_id=$(grep -o '"record":{"id":"[^"]*"' "$RESP/clean-run.json" | sed 's/.*"id":"//;s/"//')
+  [ -n "$rec_id" ] || fail "清理验证 run 响应应带 running 记录"
+  sid=""
+  for i in $(seq 1 60); do
+    curl -s "$BASE/api/execution-records?taskId=$enc&limit=50" >"$RESP/clean-poll.json"
+    sid=$(REC_ID="$rec_id" bun -e '
+      const j = JSON.parse(await Bun.stdin.text());
+      const r = (j.records ?? []).find((x) => x.id === process.env.REC_ID);
+      process.stdout.write(r && r.status && r.status !== "running" && r.sessionId ? String(r.sessionId) : "");
+    ' <"$RESP/clean-poll.json")
+    [ -n "$sid" ] && break
+    sleep 1
+  done
+  [ -n "$sid" ] || fail "等待终态记录与 sessionId 超时（record=$rec_id，实际 $(cat "$RESP/clean-poll.json")）"
+  printf '%s' "$sid"
+}
+
+printf '%s' '{"name":"清理验证","schedule":{"type":"daily","time":"07:00"},"agentId":"前端开发者","model":"it-dead/dead-model","prompt":"占位。"}' | \
+  curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
+  --data-binary @- >"$RESP/create-clean.json"
+CLEAN_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-clean.json" | head -1 | sed 's/"id":"//;s/"//')
+[ -n "$CLEAN_ID" ] || fail "创建清理验证任务失败"
+CLEAN_ENC=$(urlencode "$CLEAN_ID")
+
+# 首次执行 → sched-{id}-1，jsonl 落盘、会话记录入 projects.json
+SID1=$(run_and_wait_session "$CLEAN_ENC")
+[ "$SID1" = "sched-$CLEAN_ID-1" ] || fail "首次执行 sessionId 应为 sched-$CLEAN_ID-1，实际 $SID1"
+[ -f "$WORK_DIR/sessions/$SID1.jsonl" ] || fail "首次执行应生成会话 jsonl: $WORK_DIR/sessions/$SID1.jsonl"
+grep -q "$SID1" "$WORK_DIR/projects.json" || fail "首次执行会话记录应写入 projects.json"
+
+# reset-context → 200，epoch=2，旧会话 jsonl 与记录被物理删除
+code=$(curl -s -o "$RESP/clean-reset.json" -w "%{http_code}" -X POST "$BASE/api/scheduled-tasks/$CLEAN_ENC/reset-context")
+[ "$code" = "200" ] || fail "reset-context 应返回 200，实际 $code"
+[ "$(task_field "$CLEAN_ID" contextEpoch)" = "2" ] || fail "reset-context 后 contextEpoch 应为 2"
+[ ! -f "$WORK_DIR/sessions/$SID1.jsonl" ] || fail "reset-context 后旧会话 jsonl 应不存在"
+! grep -q "$SID1" "$WORK_DIR/projects.json" || fail "reset-context 后 projects.json 不应再含旧会话 $SID1"
+
+# 再执行 → 新代际 sched-{id}-2
+SID2=$(run_and_wait_session "$CLEAN_ENC")
+[ "$SID2" = "sched-$CLEAN_ID-2" ] || fail "重置后执行 sessionId 应为 sched-$CLEAN_ID-2，实际 $SID2"
+[ "$SID2" != "$SID1" ] || fail "重置后 sessionId 应变化"
+[ -f "$WORK_DIR/sessions/$SID2.jsonl" ] || fail "重置后新会话 jsonl 应存在"
+
+# DELETE → 该代际会话 jsonl 与记录一并被物理删除
+code=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE/api/scheduled-tasks/$CLEAN_ENC")
+[ "$code" = "200" ] || fail "DELETE 应返回 200，实际 $code"
+[ ! -f "$WORK_DIR/sessions/$SID2.jsonl" ] || fail "DELETE 后会话 jsonl 应不存在"
+! grep -q "$SID2" "$WORK_DIR/projects.json" || fail "DELETE 后 projects.json 不应再含会话 $SID2"
+
+# 同名重建 → 同 id；首次执行从 epoch=1 重新开始（不继承旧上下文）
+printf '%s' '{"name":"清理验证","schedule":{"type":"daily","time":"07:00"},"agentId":"前端开发者","model":"it-dead/dead-model","prompt":"占位。"}' | \
+  curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
+  --data-binary @- >"$RESP/recreate-clean.json"
+REBUILT_ID=$(grep -o '"id":"[^"]*"' "$RESP/recreate-clean.json" | head -1 | sed 's/"id":"//;s/"//')
+[ "$REBUILT_ID" = "$CLEAN_ID" ] || fail "同名重建应得到同 id（期望 $CLEAN_ID，实际 $REBUILT_ID）"
+[ "$(task_field "$CLEAN_ID" contextEpoch)" = "1" ] || fail "同名重建后 contextEpoch 应从 1 起"
+SID3=$(run_and_wait_session "$CLEAN_ENC")
+[ "$SID3" = "sched-$CLEAN_ID-1" ] || fail "重建后首次执行 sessionId 应为 sched-$CLEAN_ID-1，实际 $SID3"
+[ -f "$WORK_DIR/sessions/$SID3.jsonl" ] || fail "重建后首次执行应生成新会话 jsonl"
+curl -s -X DELETE "$BASE/api/scheduled-tasks/$CLEAN_ENC" >/dev/null
+[ ! -f "$WORK_DIR/sessions/$SID3.jsonl" ] || fail "最终 DELETE 后会话 jsonl 应不存在"
+echo "✅ 场景14 真实清理链路：reset-context/DELETE 物理删除 jsonl 与会话记录，同名重建从第 1 代重来"
 
 echo ""
 echo "✅ 定时任务文件夹化 API 集成验收全部通过"

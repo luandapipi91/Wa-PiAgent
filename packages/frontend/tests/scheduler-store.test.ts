@@ -43,6 +43,14 @@ test("点不同任务切换选中", () => {
 	expect(useSchedulerStore.getState().selectedTaskId).toBe("t2");
 });
 
+test("updateTask 不强制切视图：records 视图下调用后仍为 records", async () => {
+	const { api } = await import("../src/api-client");
+	api.put = async () => ({});
+	useSchedulerStore.setState({ view: "records" });
+	await useSchedulerStore.getState().updateTask("t1", { enabled: false });
+	expect(useSchedulerStore.getState().view).toBe("records");
+});
+
 test("createTask 成功后选中新任务（selectedTaskId = 新任务 id）", async () => {
 	const { api } = await import("../src/api-client");
 	api.post = async () => ({ task: { id: "new-1" } });
@@ -185,6 +193,41 @@ describe("runTaskNow / cancelTaskRun / refreshFromEvents", () => {
 		expect(
 			paths.some((p) => p.startsWith("/api/execution-records?taskId=t1")),
 		).toBe(true);
+	});
+
+	test("resetContext：POST reset-context 并重拉任务列表", async () => {
+		const { api } = await import("../src/api-client");
+		const calls: string[] = [];
+		api.post = async (path: string) => {
+			calls.push(`POST ${path}`);
+			return { task: { id: "t1" } };
+		};
+		api.get = async (path: string) => {
+			calls.push(`GET ${path}`);
+			return {
+				tasks: [{ id: "t1", name: "任务一", contextEpoch: 2 }],
+				errors: [],
+			};
+		};
+		await useSchedulerStore.getState().resetContext("t1");
+		expect(calls).toContain("POST /api/scheduled-tasks/t1/reset-context");
+		expect(calls).toContain("GET /api/scheduled-tasks");
+		expect(useSchedulerStore.getState().tasks[0]?.contextEpoch).toBe(2);
+	});
+
+	test("resetContext：taskId 编码后进 path（中文/保留字符任务 id）", async () => {
+		const { api } = await import("../src/api-client");
+		const paths: string[] = [];
+		api.post = async (path: string) => {
+			paths.push(path);
+			return {};
+		};
+		api.get = async () => ({ tasks: [], errors: [] });
+		const id = "云效站会报告&x";
+		await useSchedulerStore.getState().resetContext(id);
+		expect(paths).toContain(
+			`/api/scheduled-tasks/${encodeURIComponent(id)}/reset-context`,
+		);
 	});
 
 	test("refreshFromEvents：未选中任务时不刷「最近执行」（不覆盖已选任务数据）", async () => {

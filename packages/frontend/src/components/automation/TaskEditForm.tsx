@@ -6,6 +6,7 @@ import { useToastStore } from "../../store/toast";
 import { formatApiError } from "../../util/kernel-error";
 import { useUiPrefsStore } from "../../store/ui-prefs";
 import { AgentDropdown } from "../ui/AgentDropdown";
+import { SwitchButton } from "../SwitchButton";
 import { TaskPromptComposer } from "./TaskPromptComposer";
 import { pickDefaultAgent } from "../NewSessionPane";
 import {
@@ -23,7 +24,8 @@ const HOURLY_INTERVAL_PRESETS = [1, 2, 3, 4, 6, 8, 12, 24];
  *
  * editingTask === null 时为「新建」，否则回填已有任务字段。
  * 必填项（名称 / 智能体 / 指令）齐全后保存按钮才可用；
- * 保存调用 store 的 createTask 或 updateTask（两者内部都会切回 detail 视图）。
+ * 保存调用 store 的 createTask 或 updateTask；createTask 内部会切回 detail 视图，
+ * updateTask 不再自己切视图，编辑保存成功后由本表单自行 setView("detail")。
  *
  * 说明：AgentConfig 以 displayName 为唯一标识（无 id 字段），故 agentId 取
  * agent.displayName；与后端 ScheduledTask.agentId 约定一致。
@@ -53,6 +55,8 @@ export function TaskEditForm() {
 	// 工作目录默认选中「默认工作区」（__system__）；产品中工作区只有默认工作区与项目，无「默认」概念
 	const [projectId, setProjectId] = useState(SYSTEM_PROJECT_ID);
 	const [model, setModel] = useState("");
+	// 继承上次执行的上下文（默认开）
+	const [inheritContext, setInheritContext] = useState(true);
 
 	useEffect(() => {
 		if (!editingTask) return;
@@ -71,6 +75,8 @@ export function TaskEditForm() {
 		setPrompt(editingTask.prompt);
 		setProjectId(editingTask.projectId ?? SYSTEM_PROJECT_ID);
 		setModel(editingTask.model ?? "");
+		// 旧任务无该字段时按默认开处理
+		setInheritContext(editingTask.inheritContext !== false);
 	}, [editingTask]);
 
 	// 新建模式：agent 列表晚于挂载回包时回填默认智能体；已选中（编辑回填）则不干预
@@ -101,10 +107,14 @@ export function TaskEditForm() {
 			projectId: projectId || undefined,
 			// 模型必填（UI 已移除「跟随默认」空选项，model 恒非空）
 			model,
+			// 不传 contextEpoch：后端合并时沿用原值，避免覆盖上下文代际
+			inheritContext,
 		};
 		try {
 			if (editingTask) {
 				await updateTask(editingTask.id, data);
+				// updateTask 不强制切视图（侧栏暂停/恢复可能在其他视图下调用），保存后这里自行回详情
+				setView("detail");
 			} else {
 				await createTask(data);
 			}
@@ -424,6 +434,29 @@ export function TaskEditForm() {
 						</option>
 					))}
 				</select>
+			</div>
+
+			{/* 继承上次执行的上下文 */}
+			<div className="mb-3.5">
+				<div className="flex items-center justify-between">
+					<label
+						className="text-[11px]"
+						style={{ color: "var(--text-secondary)" }}
+					>
+						继承上次执行的上下文
+					</label>
+					<SwitchButton
+						on={inheritContext}
+						onClick={() => setInheritContext((v) => !v)}
+						testId="task-inherit-context-switch"
+					/>
+				</div>
+				<p
+					className="mt-1.5 text-[10px] leading-relaxed"
+					style={{ color: "var(--text-tertiary)" }}
+				>
+					开启后，本任务每次执行都能看到之前执行的过程与结论，接着往下做，不重复已完成的工作。可随时在详情页清空重来。
+				</p>
 			</div>
 
 			{/* 操作按钮 */}

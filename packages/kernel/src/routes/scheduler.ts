@@ -43,11 +43,12 @@ export function jsonError(
 export function createSchedulerRoutes(
 	store: FolderTaskStore,
 	onTaskChanged: (task: ScheduledTask) => void,
-	onTaskDeleted: (taskId: string) => void,
+	onTaskDeleted: (taskId: string) => Promise<void> | void,
 	onRunNow: (taskId: string) => Promise<{ record: ExecutionRecord }>,
 	onCancelRun: (
 		taskId: string,
 	) => Promise<{ cancelled: boolean; reconciled: number }>,
+	onResetContext: (taskId: string) => Promise<ScheduledTask>,
 ): RouteRegistrar {
 	return (r, _callApi) => {
 		// GET /api/scheduled-tasks — 任务列表（按 createdAt 倒序：新建任务排最前）
@@ -73,6 +74,10 @@ export function createSchedulerRoutes(
 						agentId: body.agentId,
 						model: typeof body.model === "string" ? body.model : undefined,
 						enabled: body.enabled ?? true,
+						// 继承字段：未传按缺省（继承开 / 第 1 代）落盘
+						inheritContext: body.inheritContext ?? true,
+						contextEpoch:
+							typeof body.contextEpoch === "number" ? body.contextEpoch : 1,
 						projectId,
 						prompt: body.prompt,
 					},
@@ -109,6 +114,9 @@ export function createSchedulerRoutes(
 						agentId: body.agentId,
 						model: typeof body.model === "string" ? body.model : undefined,
 						enabled: body.enabled ?? true,
+						inheritContext: body.inheritContext ?? true,
+						contextEpoch:
+							typeof body.contextEpoch === "number" ? body.contextEpoch : 1,
 						projectId,
 						prompt: body.prompt,
 					});
@@ -132,6 +140,14 @@ export function createSchedulerRoutes(
 			};
 			const error = validateTaskData(merged);
 			if (error) return jsonError(error, 400);
+			const mergedEpoch =
+				typeof merged.contextEpoch === "number" ? merged.contextEpoch : 1;
+			// 继承开关 关→开：关闭期间旧代际会话仍残留且关闭态 UI 藏了清空按钮，
+			// 直接沿用旧代际会把关闭前的旧上下文续接回来；抬升一代让它从空会话开始。
+			const contextEpoch =
+				found.task.inheritContext === false && merged.inheritContext !== false
+					? mergedEpoch + 1
+					: mergedEpoch;
 			const task = await store.update(params.id, {
 				name: merged.name,
 				schedule: merged.schedule,
@@ -139,6 +155,9 @@ export function createSchedulerRoutes(
 				// model null（前端「跟随默认」）归一为 undefined，保持存储里 model 仅 string|undefined
 				model: typeof merged.model === "string" ? merged.model : undefined,
 				enabled: merged.enabled ?? true,
+				// 继承字段回写合并结果：body 未传时沿用原任务（已在上面合并进 merged），不清成默认值
+				inheritContext: merged.inheritContext ?? true,
+				contextEpoch,
 				projectId: merged.projectId,
 				prompt: merged.prompt,
 			});
@@ -148,9 +167,10 @@ export function createSchedulerRoutes(
 		});
 
 		// DELETE /api/scheduled-tasks/:id — 删除任务（幂等；解析失败的文件也可删）
+		// await 等清理回调完成再响应：删后立刻重建同名任务不能接上旧历史会话
 		r.add("DELETE", "/api/scheduled-tasks/:id", async (_req, params) => {
 			await store.remove(params.id);
-			onTaskDeleted(params.id);
+			await onTaskDeleted(params.id);
 			return json({ ok: true });
 		});
 
@@ -193,6 +213,30 @@ export function createSchedulerRoutes(
 				);
 			}
 		});
+
+		// POST /api/scheduled-tasks/:id/reset-context — 清空上下文
+		// 删除该任务的历史执行会话（进程/转录文件/会话记录）并递增 contextEpoch，
+		// 下次执行从全新会话开始。任务不存在 → 404 scheduler.taskNotFound
+		r.add(
+			"POST",
+			"/api/scheduled-tasks/:id/reset-context",
+			async (_req, params) => {
+				try {
+					const task = await onResetContext(params.id);
+					return json({ task });
+				} catch (err) {
+					const payload = toKernelPayload(err);
+					if (payload?.code === "scheduler.taskNotFound") {
+						return jsonError("任务不存在", 404, payload);
+					}
+					return jsonError(
+						err instanceof Error ? err.message : String(err),
+						500,
+						payload ?? undefined,
+					);
+				}
+			},
+		);
 
 		// GET /api/execution-records — 执行记录（支持 taskId/status 筛选，倒序，默认最多 200 条）
 		// 可选参数：limit=N（上限 200）、since=<ms 时间戳>、latest=1（每任务最新一条，读索引）

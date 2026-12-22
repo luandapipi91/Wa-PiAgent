@@ -2,6 +2,7 @@ import type {
 	WSClientEvent,
 	WSServerEvent,
 	TokenUsageSummary,
+	ScheduledTask,
 } from "@wa-pi/shared";
 import {
 	WS_PORT,
@@ -121,6 +122,7 @@ import { registerContactRoutes } from "./routes/contacts";
 import { ChannelConflictError } from "./channel-manager";
 import { registerFileRoutes } from "./routes/files";
 import { createSchedulerRoutes } from "./routes/scheduler";
+import { buildPurgeDeps, buildResetContextInput, purgeTaskContext } from "./scheduler-context";
 import { createGitRoutes } from "./routes/git";
 import { registerBackgroundTaskRoutes } from "./routes/background-tasks";
 import type { FolderTaskStore } from "./scheduler-task-store";
@@ -942,30 +944,53 @@ export class WSServer {
 			projectStore: this.opts.projectStore,
 			markAllDirty: () => this.opts.agentManager.markAllDirty(),
 		};
+		// 任务变更（CRUD 落盘后）：重挂调度 + 广播刷新；onResetContext 里复用
+		const onTaskChanged = (task: ScheduledTask) => {
+			// 调度注册失败（cron 非法等）不让已落盘的 CRUD 返回 500：
+			// 记日志 + 广播 error 事件让前端感知，任务本身已保存
+			try {
+				this.scheduler?.scheduleTask(task);
+			} catch (err) {
+				console.warn(
+					`[scheduler] 任务 ${task.id}（${task.name}）调度注册失败:`,
+					err,
+				);
+				this.broadcast({
+					type: "scheduled-task:error",
+					taskId: task.id,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+			// 任务变更后广播通知前端刷新列表
+			this.broadcast({ type: "scheduled-tasks:changed" });
+		};
+		// 删除任务 / 清空上下文时连带清理历史执行会话（进程 → 转录文件 → 会话记录）
+		const purgeTaskSessions = (taskId: string) =>
+			purgeTaskContext(
+				buildPurgeDeps({
+					projectStore: this.opts.projectStore,
+					agentManager: this.opts.agentManager,
+					getScheduler: () => this.scheduler ?? undefined,
+				}),
+				taskId,
+			);
 		// 定时任务路由：直接读写文件夹存储，不走 callApi 适配器
 		const schedulerRoutes = createSchedulerRoutes(
 			store,
-			(task) => {
-				// 调度注册失败（cron 非法等）不让已落盘的 CRUD 返回 500：
-				// 记日志 + 广播 error 事件让前端感知，任务本身已保存
+			onTaskChanged,
+			async (taskId) => {
+				// 先摘调度（在飞执行不再被 cron 拉起），再清理历史会话：
+				// 清理失败只警告——删除动作本身已完成，不能因此给前端 500
+				this.scheduler?.cancelTask(taskId);
 				try {
-					this.scheduler?.scheduleTask(task);
+					await purgeTaskSessions(taskId);
 				} catch (err) {
 					console.warn(
-						`[scheduler] 任务 ${task.id}（${task.name}）调度注册失败:`,
+						`[scheduler] 删除任务 ${taskId} 时清理历史会话失败:`,
 						err,
 					);
-					this.broadcast({
-						type: "scheduled-task:error",
-						taskId: task.id,
-						error: err instanceof Error ? err.message : String(err),
-					});
 				}
 				// 任务变更后广播通知前端刷新列表
-				this.broadcast({ type: "scheduled-tasks:changed" });
-			},
-			(taskId) => {
-				this.scheduler?.cancelTask(taskId);
 				this.broadcast({ type: "scheduled-tasks:changed" });
 			},
 			async (taskId) => {
@@ -978,6 +1003,36 @@ export class WSServer {
 				// 取消执行：无在飞执行时对账悬空状态（应用重启后卡住的「执行中」）
 				if (!this.scheduler) throw new Error("调度器尚未就绪");
 				return this.scheduler.cancelRun(taskId);
+			},
+			async (taskId) => {
+				// 清空上下文：删历史会话 → 全字段重写任务（contextEpoch +1 开启新代际）
+				const found = await store.findById(taskId);
+				if (!found)
+					throw new KernelError("scheduler.taskNotFound", { taskId });
+				// 先摘调度：防止清空窗口内旧 cron 用旧代际起跑
+				this.scheduler?.cancelTask(taskId);
+				try {
+					await purgeTaskSessions(taskId);
+				} catch (err) {
+					// 与 DELETE 路径同口径：清理尽力而为，不能阻止 epoch 递增（否则会再次续接旧会话）
+					console.warn(
+						`[scheduler] 清空任务 ${taskId} 的上下文时清理历史会话失败:`,
+						err,
+					);
+				}
+				// 全字段写回（字段清单锁死在 buildResetContextInput，漏一项就清空用户配置），
+				// projectId 兜底到文件归属项目
+				const task = await store.update(
+					taskId,
+					buildResetContextInput(
+						found.task,
+						found.task.projectId ?? found.projectId,
+					),
+				);
+				if (!task)
+					throw new KernelError("scheduler.taskNotFound", { taskId });
+				onTaskChanged(task);
+				return task;
 			},
 		);
 		schedulerRoutes(this.router, callApi, ctx);

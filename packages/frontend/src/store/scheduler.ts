@@ -51,6 +51,8 @@ interface SchedulerState {
 	refreshFromEvents: () => Promise<void>;
 	createTask: (data: Partial<ScheduledTask>) => Promise<void>;
 	updateTask: (id: string, data: Partial<ScheduledTask>) => Promise<void>;
+	/** 清空任务上下文：删除该任务全部历史会话，contextEpoch +1，下次执行从空会话开始 */
+	resetContext: (id: string) => Promise<void>;
 	deleteTask: (id: string) => Promise<void>;
 	runTaskNow: (id: string) => Promise<void>;
 	/** 取消执行中任务（返回 kernel 的结果：无在飞执行时 reconciled 表示清掉几条悬空状态） */
@@ -157,7 +159,17 @@ export const useSchedulerStore = create<SchedulerState>((set, get) => ({
 		// taskId 来自文件名（可能含中文或保留字符），URL path 段编码后再拼接
 		await api.put(`/api/scheduled-tasks/${encodeTaskId(id)}`, data);
 		await get().loadTasks();
-		set({ view: "detail" });
+		// 不强制切视图：侧栏右键暂停/恢复可能在 records / record-detail 视图下发生，
+		// 切视图会打断当前浏览；编辑表单保存后自行 setView("detail")
+	},
+
+	resetContext: async (id) => {
+		// 后端会先中止在飞执行再删历史会话并递增 contextEpoch；重拉列表同步最新状态
+		await api.post(
+			`/api/scheduled-tasks/${encodeTaskId(id)}/reset-context`,
+			{},
+		);
+		await get().loadTasks();
 	},
 
 	deleteTask: async (id) => {

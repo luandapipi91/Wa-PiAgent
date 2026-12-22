@@ -16,6 +16,7 @@ export function ExecutionDetailView() {
 	const selectedRecordId = useSchedulerStore((s) => s.selectedRecordId);
 	const records = useSchedulerStore((s) => s.records);
 	const recentRecords = useSchedulerStore((s) => s.recentRecords);
+	const tasks = useSchedulerStore((s) => s.tasks);
 	const closeRecordDetail = useSchedulerStore((s) => s.closeRecordDetail);
 	// 从详情页「最近执行」进来时，该记录可能尚未进入列表页的 records 窗口 → 回退到 recentRecords
 	const record =
@@ -62,6 +63,11 @@ export function ExecutionDetailView() {
 		);
 	}
 
+	// 所属任务的继承开关：关闭继承（或任务已删除/旧记录找不到任务）时，
+	// 每条记录都是独立会话，不能显示「共享会话」或上下文过长引导（假信息）
+	const task = tasks.find((t) => t.id === record.taskId);
+	const inheritContext = !!task && task.inheritContext !== false;
+
 	// 已取消（errorCode=scheduler.taskCancelled）走灰色 ⊘，与真正的失败区分
 	const { icon: statusIcon, color: statusColor } = recordVisual(record);
 
@@ -104,6 +110,23 @@ export function ExecutionDetailView() {
 				</button>
 			</div>
 
+			{/* 共享会话提示：仅当该执行有 sessionId 且所属任务继承上下文时显示 */}
+			{record.sessionId && inheritContext && (
+				<div
+					data-testid="shared-session-notice"
+					className="px-3 py-1.5 text-[10px] flex items-center gap-1.5 flex-shrink-0 border-b border-hairline"
+					style={{
+						color: "var(--text-secondary)",
+						background: "var(--surface-hover)",
+					}}
+				>
+					<span aria-hidden="true">ⓘ</span>
+					<span>
+						该执行属于本任务的共享会话，下方显示的是包含此前执行轮次的完整对话。
+					</span>
+				</div>
+			)}
+
 			{/* 失败错误摘要 */}
 			{record.error && (
 				<div
@@ -113,6 +136,16 @@ export function ExecutionDetailView() {
 					{/* code 化错误按字典渲染（如 scheduler.taskTimeout / scheduler.taskCancelled），
 					    老记录无 code 时原样展示 */}
 					{formatRecordError(record)}
+					{/* 规格 §6.8：不在错误码层识别上下文超限，只在失败旁给可操作引导 */}
+					{inheritContext && (
+						<div
+							data-testid="context-limit-hint"
+							className="mt-1 text-[10px]"
+							style={{ color: "var(--text-secondary)" }}
+						>
+							若因上下文过长失败，可先清空本任务上下文再重试
+						</div>
+					)}
 				</div>
 			)}
 

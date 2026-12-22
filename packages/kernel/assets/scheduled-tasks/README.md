@@ -1,4 +1,4 @@
-<!-- wa-pi-scheduled-tasks-assets v1 -->
+<!-- wa-pi-scheduled-tasks-assets v5 -->
 # 定时任务
 
 本目录管理**当前项目**的定时任务（由 wa-pi 调度执行，cron 按本地时间）。
@@ -30,6 +30,8 @@ enabled: true
   - monthly: `{"type":"monthly","time":"09:30","dayOfMonth":1}`
   - custom: `{"type":"custom","time":"00:00","cronExpression":"*/10 * * * *"}`
 - `agentId`：执行角色的智能体名（手动终端场景必填；agent 会话内未传 `--agent` 自动继承当前会话角色）；`model` 可选（providerSlug/modelId）
+- `inheritContext`：是否继承上次执行的上下文，缺省 true（false 时每次执行都是全新会话）
+- `contextEpoch`：上下文代际，清空一次 +1，缺省 1，一般不用手改
 - 正文支持 `$[技能名]` 技能标记和 `@im-push-to(机器人,联系人)` 推送标记
 
 ## 常用操作
@@ -42,6 +44,7 @@ bun cron-task.ts add --name "每日站会" \
 bun cron-task.ts test <id>               # 校验 + 预览未来 5 次触发
 bun cron-task.ts run <id>                # 立即执行一次
 bun cron-task.ts set <id> enabled false  # 停用
+bun cron-task.ts reset-context <id>      # 清空上下文（wa-pi 在线时连历史会话一起清理；离线仅重置代际）
 ```
 
 也可以直接编辑 `tasks/*.md`（保存后 wa-pi 自动热加载，无需通知）。

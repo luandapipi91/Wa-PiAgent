@@ -401,6 +401,27 @@ describe("TaskEditForm", () => {
 		);
 	});
 
+	test("编辑模式：保存成功后自行切回 detail 视图", async () => {
+		schedulerState.editingTask = {
+			id: "t1",
+			name: "旧任务",
+			schedule: { type: "daily", time: "08:00" },
+			agentId: "研究员",
+			prompt: "旧指令",
+			enabled: true,
+			createdAt: 0,
+			updatedAt: 0,
+		};
+		render(<TaskEditForm />);
+		fireEvent.click(screen.getByTestId("task-save-btn"));
+		await new Promise((r) => setTimeout(r, 0));
+		expect(updateTaskMock).toHaveBeenCalledWith(
+			"t1",
+			expect.objectContaining({ name: "旧任务" }),
+		);
+		expect(setViewMock).toHaveBeenCalledWith("detail");
+	});
+
 	test("新建模式：工作目录下拉只有「默认工作区」和项目，无「默认」空值项", () => {
 		render(<TaskEditForm />);
 		const select = screen.getByTestId("task-workdir-select") as HTMLSelectElement;
@@ -413,6 +434,64 @@ describe("TaskEditForm", () => {
 		).toBe(false);
 		// 默认选中「默认工作区」
 		expect(select.value).toBe("__system__");
+	});
+
+	test("新建模式：继承上下文开关默认开", () => {
+		render(<TaskEditForm />);
+		const sw = screen.getByTestId("task-inherit-context-switch");
+		expect(sw.getAttribute("data-on")).toBe("true");
+	});
+
+	test("编辑模式：inheritContext:false 的任务回填为关", () => {
+		schedulerState.editingTask = {
+			id: "t1",
+			name: "旧任务",
+			schedule: { type: "daily", time: "08:00" },
+			agentId: "研究员",
+			prompt: "旧指令",
+			enabled: true,
+			inheritContext: false,
+			createdAt: 0,
+			updatedAt: 0,
+		};
+		render(<TaskEditForm />);
+		expect(
+			screen.getByTestId("task-inherit-context-switch").getAttribute("data-on"),
+		).toBe("false");
+	});
+
+	test("新建模式保存：payload 含 inheritContext=true", () => {
+		render(<TaskEditForm />);
+		fireEvent.change(screen.getByTestId("task-name-input"), {
+			target: { value: "任务" },
+		});
+		fireEvent.click(screen.getByTestId("task-agent-select"));
+		fireEvent.click(screen.getByTestId("task-agent-item-小助手"));
+		setPrompt("执行指令");
+		fireEvent.click(screen.getByTestId("task-save-btn"));
+		expect(createTaskMock).toHaveBeenCalledWith(
+			expect.objectContaining({ inheritContext: true }),
+		);
+	});
+
+	test("编辑模式保存：inheritContext:false 时 payload 为 false", () => {
+		schedulerState.editingTask = {
+			id: "t1",
+			name: "旧任务",
+			schedule: { type: "daily", time: "08:00" },
+			agentId: "研究员",
+			prompt: "旧指令",
+			enabled: true,
+			inheritContext: false,
+			createdAt: 0,
+			updatedAt: 0,
+		};
+		render(<TaskEditForm />);
+		fireEvent.click(screen.getByTestId("task-save-btn"));
+		expect(updateTaskMock).toHaveBeenCalledWith(
+			"t1",
+			expect.objectContaining({ inheritContext: false }),
+		);
 	});
 
 	test("新建模式：默认选中默认工作区，保存 payload projectId = __system__", () => {

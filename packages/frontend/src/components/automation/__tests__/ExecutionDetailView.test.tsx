@@ -21,6 +21,7 @@ const schedulerState: any = {
 	recordDetailBackTo: "records",
 	closeRecordDetail: closeRecordDetailMock,
 	records: [],
+	tasks: [],
 };
 const apiGetMock = mock();
 
@@ -72,6 +73,8 @@ beforeEach(() => {
 			summary: "日报已生成",
 		},
 	];
+	// 默认任务继承开（与后端缺省一致）；共享会话提示/上下文引导依赖它
+	schedulerState.tasks = [{ id: "t1", inheritContext: true }];
 	cleanup();
 });
 
@@ -152,6 +155,87 @@ describe("ExecutionDetailView", () => {
 		await new Promise((r) => setTimeout(r, 20));
 		expect(apiGetMock).not.toHaveBeenCalled();
 		expect(screen.getByText(/无可用的模型供应商/)).toBeTruthy();
+	});
+
+	test("有 sessionId 时显示共享会话提示条", async () => {
+		apiGetMock.mockResolvedValueOnce({ messages: [] });
+		render(<ExecutionDetailView />);
+		const notice = screen.getByTestId("shared-session-notice");
+		expect(notice.textContent).toContain(
+			"该执行属于本任务的共享会话，下方显示的是包含此前执行轮次的完整对话。",
+		);
+	});
+
+	test("关闭继承的任务：有 sessionId 也不显示共享会话提示条", async () => {
+		apiGetMock.mockResolvedValueOnce({ messages: [] });
+		schedulerState.tasks = [{ id: "t1", inheritContext: false }];
+		render(<ExecutionDetailView />);
+		expect(screen.queryByTestId("shared-session-notice")).toBeNull();
+	});
+
+	test("找不到对应任务（存量旧记录）：不显示共享会话提示条", async () => {
+		apiGetMock.mockResolvedValueOnce({ messages: [] });
+		schedulerState.tasks = [];
+		render(<ExecutionDetailView />);
+		expect(screen.queryByTestId("shared-session-notice")).toBeNull();
+	});
+
+	test("失败记录且继承开：失败错误旁显示上下文过长引导", async () => {
+		schedulerState.records = [
+			{
+				id: "r1",
+				taskId: "t1",
+				taskName: "日报推送",
+				status: "failed",
+				startedAt: 1750000000000,
+				sessionId: "sess-1",
+				error: "上下文超限",
+			},
+		];
+		apiGetMock.mockResolvedValueOnce({ messages: [] });
+		render(<ExecutionDetailView />);
+		expect(screen.getByTestId("context-limit-hint").textContent).toContain(
+			"若因上下文过长失败，可先清空本任务上下文再重试",
+		);
+	});
+
+	test("失败记录但继承关：不显示上下文过长引导", async () => {
+		schedulerState.records = [
+			{
+				id: "r1",
+				taskId: "t1",
+				taskName: "日报推送",
+				status: "failed",
+				startedAt: 1750000000000,
+				sessionId: "sess-1",
+				error: "上下文超限",
+			},
+		];
+		schedulerState.tasks = [{ id: "t1", inheritContext: false }];
+		apiGetMock.mockResolvedValueOnce({ messages: [] });
+		render(<ExecutionDetailView />);
+		expect(screen.queryByTestId("context-limit-hint")).toBeNull();
+	});
+
+	test("成功记录：不显示上下文过长引导", () => {
+		schedulerState.tasks = [{ id: "t1", inheritContext: true }];
+		apiGetMock.mockResolvedValueOnce({ messages: [] });
+		render(<ExecutionDetailView />);
+		expect(screen.queryByTestId("context-limit-hint")).toBeNull();
+	});
+
+	test("无 sessionId 时不渲染共享会话提示条", () => {
+		schedulerState.records = [
+			{
+				id: "r1",
+				taskId: "t1",
+				taskName: "失败任务",
+				status: "failed",
+				startedAt: 1750000000000,
+			},
+		];
+		render(<ExecutionDetailView />);
+		expect(screen.queryByTestId("shared-session-notice")).toBeNull();
 	});
 
 	test("API 失败：显示错误与重试按钮，重试成功后恢复", async () => {

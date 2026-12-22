@@ -17,6 +17,7 @@ const startFixErrorMock = mock();
 const loadTasksMock = mock();
 const setViewMock = mock();
 const deleteTaskMock = mock(async () => {});
+const updateTaskMock = mock(async () => {});
 const runTaskNowMock = mock(async () => {});
 const cancelTaskRunMock = mock(async () => ({ cancelled: true, reconciled: 0 }));
 const loadLatestByTaskMock = mock(async () => {});
@@ -67,6 +68,7 @@ mock.module("../../../store/scheduler", () => ({
 		loadTasks: loadTasksMock,
 		setView: setViewMock,
 		deleteTask: deleteTaskMock,
+		updateTask: updateTaskMock,
 		runTaskNow: runTaskNowMock,
 		cancelTaskRun: cancelTaskRunMock,
 		loadLatestByTask: loadLatestByTaskMock,
@@ -80,6 +82,8 @@ beforeEach(() => {
 	loadTasksMock.mockReset();
 	setViewMock.mockReset();
 	deleteTaskMock.mockReset();
+	updateTaskMock.mockReset();
+	updateTaskMock.mockImplementation(async () => {});
 	runTaskNowMock.mockReset();
 	// mockReset 会清掉实现：组件调用点在 .catch(...) 上，须保留返回 Promise 的实现
 	runTaskNowMock.mockImplementation(async () => {});
@@ -197,6 +201,26 @@ describe("AutomationSidebar", () => {
 		fireEvent.click(document.body);
 		expect(screen.queryByTestId("task-context-menu")).toBeNull();
 	});
+	test("enabled:true 右键菜单含「暂停任务」，点击调用 updateTask(id, { enabled: false })", () => {
+		render(<AutomationSidebar />);
+		fireEvent.contextMenu(screen.getByText("每日报表"));
+		const item = screen.getByTestId("task-menu-toggle-enabled");
+		expect(item.textContent).toContain("暂停任务");
+		fireEvent.click(item);
+		expect(updateTaskMock).toHaveBeenCalledWith("t1", { enabled: false });
+		expect(screen.queryByTestId("task-context-menu")).toBeNull();
+	});
+
+	test("enabled:false 右键菜单含「恢复任务」，点击调用 updateTask(id, { enabled: true })", () => {
+		render(<AutomationSidebar />);
+		fireEvent.contextMenu(screen.getByText("下载清理"));
+		const item = screen.getByTestId("task-menu-toggle-enabled");
+		expect(item.textContent).toContain("恢复任务");
+		fireEvent.click(item);
+		expect(updateTaskMock).toHaveBeenCalledWith("t2", { enabled: true });
+		expect(screen.queryByTestId("task-context-menu")).toBeNull();
+	});
+
 	test("执行中：菜单项变「取消执行」并调用 cancelTaskRun（不再触发 runTaskNow）", () => {
 		sidebarState.latestByTask = {
 			...sidebarState.latestByTask,

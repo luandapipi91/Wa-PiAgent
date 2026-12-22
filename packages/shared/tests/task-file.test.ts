@@ -53,6 +53,9 @@ describe("parse/serialize 往返", () => {
 			model: "p/m",
 			prompt: "提醒我写站会",
 			enabled: true,
+			// 缺新字段的旧文件解析后等价于继承开、代际 1
+			inheritContext: true,
+			contextEpoch: 1,
 			createdAt: 1000,
 			updatedAt: 2000,
 		});

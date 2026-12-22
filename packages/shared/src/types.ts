@@ -2342,6 +2342,10 @@ export interface ScheduledTask {
 	prompt: string; // 任务指令（含 $[技能名] 技能标记与 @im-push-to(bot,联系人) 推送标记）
 	projectId?: string; // 工作目录（项目 ID）
 	model?: string | null; // 使用的模型（providerSlug/modelId）；null/undefined = 跟随默认（第一个 provider 的第一个模型）
+	/** 是否继承上一次执行的上下文（缺省 = true，兼容旧文件） */
+	inheritContext?: boolean;
+	/** 上下文代际：每次「暂停继承」或手动重置时 +1，参与会话 id 计算（缺省 = 1） */
+	contextEpoch?: number;
 	enabled: boolean;
 	createdAt: number;
 	updatedAt: number;

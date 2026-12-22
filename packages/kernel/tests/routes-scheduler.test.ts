@@ -67,11 +67,12 @@ async function withServer<T>(
 	fn: (base: string) => Promise<T>,
 	opts?: {
 		onTaskChanged?: (t: ScheduledTask) => void;
-		onTaskDeleted?: (id: string) => void;
+		onTaskDeleted?: (id: string) => Promise<void> | void;
 		onRunNow?: (id: string) => Promise<{ record: ExecutionRecord }>;
 		onCancelRun?: (
 			id: string,
 		) => Promise<{ cancelled: boolean; reconciled: number }>;
+		onResetContext?: (id: string) => Promise<ScheduledTask>;
 	},
 ): Promise<T> {
 	const router = new HttpRouter();
@@ -90,6 +91,10 @@ async function withServer<T>(
 				},
 			})),
 		opts?.onCancelRun ?? (async () => ({ cancelled: true, reconciled: 0 })),
+		opts?.onResetContext ??
+			(async (id) => {
+				throw new KernelError("scheduler.taskNotFound", { taskId: id });
+			}),
 	);
 	registrar(router, (async () => new Response()) as any, {} as any);
 
@@ -389,7 +394,11 @@ test("DELETE 触发 onTaskDeleted 回调", async () => {
 			);
 			expect(deletedId).toBe(created.task.id);
 		},
-		{ onTaskDeleted: (id) => (deletedId = id) },
+		{
+			onTaskDeleted: (id) => {
+				deletedId = id;
+			},
+		},
 	);
 });
 
@@ -758,4 +767,227 @@ describe("POST/PUT 校验", () => {
 			expect(cleared.task.model).toBeUndefined();
 		});
 	});
+});
+
+describe("继承上下文字段透传（inheritContext / contextEpoch）", () => {
+	/** 回读任务（GET 列表按 id 找）：断言落盘值而非单次响应体 */
+	async function readTask(base: string, id: string) {
+		const { body } = await json(base, "/api/scheduled-tasks");
+		return (body.tasks as ScheduledTask[]).find((t) => t.id === id);
+	}
+
+	const baseTask = {
+		schedule: { type: "daily", time: "09:00" },
+		agentId: "agent-1",
+		prompt: "x",
+		projectId: "pa",
+	};
+
+	test("POST 透传 inheritContext/contextEpoch；缺省分别为 true/1", async () => {
+		await withServer(async (base) => {
+			// 显式传 inheritContext:false + contextEpoch:2 → 原样落盘
+			const { body: created } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({
+					...baseTask,
+					name: "不继承",
+					inheritContext: false,
+					contextEpoch: 2,
+				}),
+			});
+			// 创建响应本身也带两字段（与 GET 回读一致，前端存后无需再猜）
+			expect(created.task.inheritContext).toBe(false);
+			expect(created.task.contextEpoch).toBe(2);
+			const off = await readTask(base, created.task.id);
+			expect(off?.inheritContext).toBe(false);
+			expect(off?.contextEpoch).toBe(2);
+
+			// 不传 → 缺省 true / 1
+			const { body: plain } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({ ...baseTask, name: "默认继承" }),
+			});
+			expect(plain.task.inheritContext).toBe(true);
+			expect(plain.task.contextEpoch).toBe(1);
+			const on = await readTask(base, plain.task.id);
+			expect(on?.inheritContext).toBe(true);
+			expect(on?.contextEpoch).toBe(1);
+		});
+	});
+
+	test("PUT 只传 enabled 时不清掉 inheritContext/contextEpoch", async () => {
+		await withServer(async (base) => {
+			const { body: created } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({
+					...baseTask,
+					name: "只改开关",
+					inheritContext: false,
+					contextEpoch: 2,
+				}),
+			});
+			const { status, body: updated } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent(created.task.id)}`,
+				{ method: "PUT", body: JSON.stringify({ enabled: false }) },
+			);
+			expect(status).toBe(200);
+			expect(updated.task.enabled).toBe(false);
+			expect(updated.task.inheritContext).toBe(false);
+			expect(updated.task.contextEpoch).toBe(2);
+
+			// 落盘也未被复位（回读确认）
+			const back = await readTask(base, created.task.id);
+			expect(back?.inheritContext).toBe(false);
+			expect(back?.contextEpoch).toBe(2);
+		});
+	});
+
+	test("PUT 继承开关 关→开：抬升 contextEpoch 一代防止复活旧上下文；已是开则不动", async () => {
+		await withServer(async (base) => {
+			const { body: created } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({
+					...baseTask,
+					name: "关转开",
+					inheritContext: false,
+				}),
+			});
+			const id = created.task.id;
+			expect(created.task.contextEpoch).toBe(1);
+
+			// 关 → 开：epoch 1→2（旧 sched-{id}-1 会话即使残留也不会被续接）
+			const { status, body: turnedOn } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent(id)}`,
+				{ method: "PUT", body: JSON.stringify({ inheritContext: true }) },
+			);
+			expect(status).toBe(200);
+			expect(turnedOn.task.inheritContext).toBe(true);
+			expect(turnedOn.task.contextEpoch).toBe(2);
+			const back = await readTask(base, id);
+			expect(back?.contextEpoch).toBe(2);
+
+			// 已是开 → 再 PUT inheritContext:true 保持 epoch=2 不变
+			const { body: again } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent(id)}`,
+				{ method: "PUT", body: JSON.stringify({ inheritContext: true }) },
+			);
+			expect(again.task.contextEpoch).toBe(2);
+		});
+	});
+
+	test("PUT 修复坏文件时保留继承字段（inheritContext/contextEpoch 原样落盘）", async () => {
+		mkdirSync(tasksDirOf(), { recursive: true });
+		writeFileSync(join(tasksDirOf(), "坏任务.md"), "没有 frontmatter");
+		await withServer(async (base) => {
+			// 坏文件 + 完整合法 body（含两字段）→ upsert 覆盖写，字段按 body 落盘
+			const { status, body } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent("坏任务")}`,
+				{
+					method: "PUT",
+					body: JSON.stringify({
+						name: "坏任务",
+						schedule: { type: "daily", time: "09:30" },
+						agentId: "agent-1",
+						prompt: "修复后的指令",
+						inheritContext: false,
+						contextEpoch: 2,
+					}),
+				},
+			);
+			expect(status).toBe(200);
+			expect(body.task.inheritContext).toBe(false);
+			expect(body.task.contextEpoch).toBe(2);
+
+			// 回读确认落盘值（坏文件已被覆盖修复，errors 清空）
+			const back = await readTask(base, "坏任务");
+			expect(back?.inheritContext).toBe(false);
+			expect(back?.contextEpoch).toBe(2);
+		});
+	});
+});
+
+// POST /:id/reset-context — 清空上下文：路由委托注入的 onResetContext，成功回显 { task }
+test("POST /:id/reset-context 调用注入的 onResetContext 并回显 { task }", async () => {
+	writeTaskFile("每日站会");
+	const resetCalls: string[] = [];
+	await withServer(
+		async (base) => {
+			const { status, body } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent("每日站会")}/reset-context`,
+				{ method: "POST" },
+			);
+			expect(status).toBe(200);
+			// 注入的回调收到任务 id
+			expect(resetCalls).toEqual(["每日站会"]);
+			// 响应回显回调返回的任务（新代际）
+			expect(body.task.id).toBe("每日站会");
+			expect(body.task.contextEpoch).toBe(2);
+		},
+		{
+			onResetContext: async (id) => {
+				resetCalls.push(id);
+				return {
+					id,
+					name: id,
+					schedule: { type: "daily", time: "09:00" },
+					agentId: "agent-1",
+					prompt: "x",
+					projectId: "pa",
+					enabled: true,
+					createdAt: 1,
+					updatedAt: 2,
+					inheritContext: true,
+					contextEpoch: 2,
+				};
+			},
+		},
+	);
+});
+
+// 注入回调抛 scheduler.taskNotFound → 404（沿用 run 路由的 404 语义）
+test("POST /:id/reset-context 任务不存在 → 404 scheduler.taskNotFound", async () => {
+	await withServer(
+		async (base) => {
+			const res = await fetch(
+				`${base}/api/scheduled-tasks/${encodeURIComponent("missing")}/reset-context`,
+				{ method: "POST" },
+			);
+			expect(res.status).toBe(404);
+			expect((await res.json()).failure?.code).toBe("scheduler.taskNotFound");
+		},
+		{
+			onResetContext: async (id) => {
+				throw new KernelError("scheduler.taskNotFound", { taskId: id });
+			},
+		},
+	);
+});
+
+// DELETE 路由必须 await onTaskDeleted：删除响应回来时清理已完成
+// （否则删后立刻重建同名任务会接上旧历史会话）
+test("DELETE 路由等待 onTaskDeleted 完成后才响应", async () => {
+	writeTaskFile("待删除任务");
+	let cleaned = false;
+	await withServer(
+		async (base) => {
+			const res = await fetch(
+				`${base}/api/scheduled-tasks/${encodeURIComponent("待删除任务")}`,
+				{ method: "DELETE" },
+			);
+			expect(res.status).toBe(200);
+			// 响应到达时回调的 Promise 已 resolve
+			expect(cleaned).toBe(true);
+		},
+		{
+			onTaskDeleted: async () => {
+				await sleep(30);
+				cleaned = true;
+			},
+		},
+	);
 });

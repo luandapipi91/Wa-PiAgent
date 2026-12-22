@@ -9,6 +9,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ensureScheduledTasksAssets } from "../src/scheduler-assets";
+import { parseTaskFile } from "@wa-pi/shared";
 
 let dir: string;
 beforeEach(() => {
@@ -32,6 +33,15 @@ describe("ensureScheduledTasksAssets", () => {
 		writeFileSync(note, "我的笔记");
 		await ensureScheduledTasksAssets(dir);
 		expect(readFileSync(note, "utf8")).toBe("我的笔记");
+	});
+
+	test("CRLF 换行的当前版本戳 → 仍识别为最新，不覆盖", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cliPath = join(dir, "cron-task.ts");
+		// Windows 编辑器可能把首行改成 CRLF；版本戳比对需容错 \r
+		writeFileSync(cliPath, "// wa-pi-cron-task-asset v5\r\n自定义内容");
+		await ensureScheduledTasksAssets(dir);
+		expect(readFileSync(cliPath, "utf8")).toContain("自定义内容");
 	});
 
 	test("旧版本戳 → 覆盖升级 CLI 与 README", async () => {
@@ -673,6 +683,194 @@ describe("cron-task.ts CLI", () => {
 			expect(r.exitCode).toBe(0);
 			const md = readFileSync(join(dir, "tasks", "好角色.md"), "utf8");
 			expect(md).toContain('agentId: "产品经理"');
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	// —— 上下文继承字段（inheritContext/contextEpoch）CLI 同步 ——
+
+	// set inheritContext false → 文件写行且其它字段不变；非 true/false 字面量 → 非零退出 + 中文提示
+	test("set inheritContext false 写入文件；非法值 yes 报错", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		const file = join(dir, "tasks", "继承开关.md");
+		writeFileSync(
+			file,
+			'---\nname: "继承开关"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "老角色"\nprojectId: "__system__"\nenabled: true\n---\n\n原始指令\n',
+		);
+		const run = (args: string[]) =>
+			Bun.spawnSync([process.execPath, cli, ...args], {
+				cwd: dir,
+				env: CLI_ENV,
+			});
+
+		const ok = run(["set", "继承开关", "inheritContext", "false"]);
+		expect(ok.exitCode).toBe(0);
+		const md = readFileSync(file, "utf8");
+		expect(md).toContain("inheritContext: false");
+		// 其它字段（name/agentId/prompt）不受影响
+		expect(md).toContain('name: "继承开关"');
+		expect(md).toContain('agentId: "老角色"');
+		expect(md).toContain("原始指令");
+
+		// 非法值：只接受字面 true/false
+		const bad = run(["set", "继承开关", "inheritContext", "yes"]);
+		expect(bad.exitCode).toBe(1);
+		expect(bad.stderr.toString() + bad.stdout.toString()).toContain(
+			"inheritContext",
+		);
+	});
+
+	// set contextEpoch：必须 ≥1 整数，0 / 1.5 均拒绝
+	test("set contextEpoch 0 与 1.5 报错退出", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		writeFileSync(
+			join(dir, "tasks", "代际.md"),
+			'---\nname: "代际"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "__system__"\nenabled: true\n---\n\n正文\n',
+		);
+		const run = (args: string[]) =>
+			Bun.spawnSync([process.execPath, cli, ...args], {
+				cwd: dir,
+				env: CLI_ENV,
+			});
+		for (const v of ["0", "1.5"]) {
+			const r = run(["set", "代际", "contextEpoch", v]);
+			expect(r.exitCode).toBe(1);
+			expect(r.stderr.toString() + r.stdout.toString()).toContain(
+				"contextEpoch",
+			);
+		}
+	});
+
+	// 内核离线 reset-context：纯文件回退，代际逐次 +1、其它字段不变，
+	// 且写出的文件必须能被 shared 的 parseTaskFile 解析（CLI 与 shared 同口径的硬校验）
+	test("内核离线 reset-context：代际 1→2→3，shared parseTaskFile 读回一致", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		const file = join(dir, "tasks", "清上下文.md");
+		writeFileSync(
+			file,
+			'---\nname: "清上下文"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "__system__"\nenabled: true\n---\n\n任务正文\n',
+		);
+		// WA_PI_DIR 指向无 kernel.json 的目录 → kernelBaseUrl 抛错 → 走离线文件回退
+		const run = (args: string[]) =>
+			Bun.spawnSync([process.execPath, cli, ...args], {
+				cwd: dir,
+				env: { ...CLI_ENV, WA_PI_DIR: join(dir, "no-kernel") },
+			});
+		const read = () => readFileSync(file, "utf8");
+
+		const first = run(["reset-context", "清上下文"]);
+		expect(first.exitCode).toBe(0);
+		expect(first.stdout.toString() + first.stderr.toString()).toContain(
+			"wa-pi 未运行",
+		);
+		expect(read()).toContain("contextEpoch: 2");
+
+		const second = run(["reset-context", "清上下文"]);
+		expect(second.exitCode).toBe(0);
+		const afterSecond = read();
+		expect(afterSecond).toContain("contextEpoch: 3");
+		// 其它字段不变
+		expect(afterSecond).toContain('name: "清上下文"');
+		expect(afterSecond).toContain('agentId: "a"');
+		expect(afterSecond).toContain("任务正文");
+
+		// CLI 写出的文件能被 shared parseTaskFile 解析且读回一致
+		const parsed = parseTaskFile(afterSecond, {
+			taskId: "清上下文",
+			projectId: "__system__",
+			createdAt: 0,
+			updatedAt: 0,
+		});
+		expect(parsed.contextEpoch).toBe(3);
+		expect(parsed.inheritContext).toBe(true);
+	});
+
+	// 旧文件（无新字段）经任意 set 写回后不制造 inheritContext/contextEpoch 行（与 shared 同规零噪音）
+	test("旧文件经 set 写回后不含 inheritContext/contextEpoch 行", async () => {
+		await ensureScheduledTasksAssets(dir);
+		const cli = join(dir, "cron-task.ts");
+		const file = join(dir, "tasks", "旧格式.md");
+		writeFileSync(
+			file,
+			'---\nname: "旧格式"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "__system__"\nenabled: true\n---\n\n正文\n',
+		);
+		const r = Bun.spawnSync(
+			[process.execPath, cli, "set", "旧格式", "name", "改名"],
+			{ cwd: dir, env: CLI_ENV },
+		);
+		expect(r.exitCode).toBe(0);
+		const md = readFileSync(file, "utf8");
+		expect(md).not.toContain("inheritContext");
+		expect(md).not.toContain("contextEpoch");
+		expect(md).toContain('name: "改名"');
+	});
+
+	// reset-context 在线路径：经桩 kernel 覆盖 200 / 404 / 500 / 项目隔离四个分支。
+	// 隔离分支必须在本地拒绝——内核侧不校验任务归属，CLI 是 agent 场景下唯一的隔离屏障。
+	test("reset-context 在线：200 成功 / 404 任务不存在 / 500 带状态码 / 他项目任务本地拒绝且不发请求", async () => {
+		await ensureScheduledTasksAssets(dir);
+		writeFileSync(
+			join(dir, "tasks", "在线a.md"),
+			'---\nname: "在线a"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "pa"\nenabled: true\n---\n\nx\n',
+		);
+		writeFileSync(
+			join(dir, "tasks", "在线b.md"),
+			'---\nname: "在线b"\nschedule: {"type":"daily","time":"09:00"}\nagentId: "a"\nprojectId: "pb"\nenabled: true\n---\n\nx\n',
+		);
+		// 桩 kernel：状态码可切换，并记录到达的请求路径（隔离分支要断言「一个请求都没发」）
+		let status = 200;
+		const hits: string[] = [];
+		const server = Bun.serve({
+			port: 0,
+			fetch: (req) => {
+				hits.push(new URL(req.url).pathname);
+				return new Response(
+					JSON.stringify(status === 200 ? { ok: true } : { error: "x" }),
+					{ status, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		});
+		// kernel.json 是 CLI 的内核发现入口（WA_PI_DIR 由 runCliAsync 指向 dir；pid 用测试进程自身以通过探活）
+		writeFileSync(
+			join(dir, "kernel.json"),
+			JSON.stringify({ port: server.port, pid: process.pid }),
+		);
+		try {
+			const ok = await runCliAsync(["reset-context", "在线a"]);
+			expect(ok.exitCode).toBe(0);
+			expect(ok.stdout).toContain("已清空任务上下文");
+
+			// 内核返回 404（如任务文件已被别处删除）→ 明确报「任务不存在」，不谎报已清空
+			status = 404;
+			const notFound = await runCliAsync(["reset-context", "在线a"]);
+			expect(notFound.exitCode).toBe(1);
+			expect(notFound.stderr.toString() + notFound.stdout.toString()).toContain(
+				"任务不存在",
+			);
+
+			// 其他失败 → 带状态码报错，agent 能据此判断是否重试
+			status = 500;
+			const failed = await runCliAsync(["reset-context", "在线a"]);
+			expect(failed.exitCode).toBe(1);
+			expect(failed.stderr.toString() + failed.stdout.toString()).toContain(
+				"HTTP 500",
+			);
+
+			// 项目隔离：agent 场景（PROJECT_SCOPE=pa）清空他项目（pb）任务 → 本地拒绝，且请求根本没发出去
+			status = 200;
+			const hitsBefore = hits.length;
+			const other = await runCliAsync(["reset-context", "在线b"], {
+				extraEnv: { WA_PI_SCHEDULER_PROJECT_ID: "pa" },
+			});
+			expect(other.exitCode).toBe(1);
+			expect(other.stderr.toString() + other.stdout.toString()).toContain(
+				"不属于当前项目",
+			);
+			expect(hits.length).toBe(hitsBefore);
 		} finally {
 			server.stop(true);
 		}

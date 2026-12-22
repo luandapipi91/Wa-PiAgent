@@ -62,6 +62,11 @@ import {
 } from "./scheduler";
 import { createFolderTaskStore } from "./scheduler-task-store";
 import { TaskFolderWatcher } from "./scheduler-watcher";
+import { buildPurgeDeps, purgeTaskContext } from "./scheduler-context";
+import {
+	assembleSchedulerPrompt,
+	prepareSchedulerSession,
+} from "./scheduler-session";
 import { migrateLegacySchedulerFiles } from "./scheduler-migrate";
 import { atomicWrite, ensureScheduledTasksAssets } from "./scheduler-assets";
 import { buildSchedulerProjects } from "./scheduler-projects";
@@ -823,18 +828,37 @@ export async function startKernel(opts?: {
 		},
 		// 阶段二：执行链（长跑，后台进行；结束时把终态写回同 id 记录）
 		executeRun: async (task, record, ctx): Promise<ExecutionRecord> => {
-			const sessionId = `sched-${task.id}-${Date.now()}`;
 			const projectId = task.projectId ?? SYSTEM_PROJECT_ID;
 
 			try {
-				// 1. 创建会话记录（默认工作区需先生成 workdir 子目录）
-				let createdAt: number | undefined;
-				if (projectId === SYSTEM_PROJECT_ID) {
-					createdAt = Date.now();
-					await mkdir(join(SYSTEM_PROJECT_CWD, String(createdAt)), {
-						recursive: true,
-					});
-				}
+				// 1. 准备会话：继承开且同代际会话已存在 → 复用（保留历史，先拆掉残留进程）；
+				//    否则新建（默认工作区需先生成 workdir 子目录）。
+				const { sessionId, createdAt, hasHistory } = await prepareSchedulerSession(
+					{
+						loadSessions: async () => (await projectStore.load()).sessions,
+						isSystemProject: projectId === SYSTEM_PROJECT_ID,
+						makeWorkdir: async (createdAt) => {
+							await mkdir(join(SYSTEM_PROJECT_CWD, String(createdAt)), {
+								recursive: true,
+							});
+						},
+						isSessionAlive: (id) => agentManager.isSessionAlive(id),
+						// 复用会话时先拆掉残留进程；这不是删除会话，不传 dropPending
+						disposeSession: (id) => agentManager.disposeSession(id),
+						// 任务被移动到别的项目后复用同一会话：先把会话归属改到新项目，
+						// 否则 agent 侧仍按旧归属算 cwd（会污染新项目目录）
+						setSessionProjectId: (id, nextProjectId) =>
+							projectStore.setSessionProjectId(id, nextProjectId),
+					},
+					// projectId 传归一后的值（缺省项目即默认工作区），与上面判定同一口径
+					{
+						id: task.id,
+						inheritContext: task.inheritContext,
+						contextEpoch: task.contextEpoch,
+						projectId,
+					},
+				);
+				// 复用会话时 createdAt 为 undefined（沿用会话原值），新建时为本次时间戳
 				await projectStore.createSession({
 					projectId,
 					primaryAgent: task.agentId as any,
@@ -906,6 +930,10 @@ export async function startKernel(opts?: {
 					const skills = await channelManager.loadSkillContents(projectCwd);
 					promptToSend = expandSkillTokens(promptToSend, skills);
 				}
+				// 继承上下文：复用历史会话时，在指令前加一段说明提醒「上文是历史，以本次为准」。
+				// 前缀拼在技能展开之后（技能标记已解析完毕），@im-push-to 解析在第 2 步用的是
+				// 未加前缀的原文，不受影响。拼接规则收口在纯函数 assembleSchedulerPrompt（单测钉住）。
+				promptToSend = assembleSchedulerPrompt(task, hasHistory, promptToSend);
 				// 取消检查点：等待期间被请求取消 → 让会话收敛（中止已由 scheduler 发出）
 				if (ctx.isCancelled()) {
 					throw new KernelError("scheduler.taskCancelled");
@@ -983,10 +1011,28 @@ export async function startKernel(opts?: {
 		},
 	});
 
+	// 清理依赖（定时任务历史会话）：watcher 检测到外部删除任务文件时复用
+	const purgeDeps = buildPurgeDeps({
+		projectStore,
+		agentManager,
+		getScheduler: () => scheduler,
+	});
+
 	// watcher：外部（CLI/agent 手改）文件变化 → 热生效 + 广播（全局单目录）
 	const watcher = new TaskFolderWatcher({
 		store: taskStore,
-		applyTasks: (tasks, errors) => {
+		applyTasks: (tasks, errors, removedIds) => {
+			// 外部删除（CLI delete / 手动删任务文件）：与界面删除同语义——先摘调度，
+			// 再清理该任务的历史执行会话（否则删后同名重建会接上旧历史）。清理失败只告警。
+			for (const removedId of removedIds) {
+				scheduler.cancelTask(removedId);
+				void purgeTaskContext(purgeDeps, removedId).catch((err) => {
+					console.warn(
+						`[scheduler] 外部删除任务 ${removedId} 时清理历史会话失败:`,
+						err,
+					);
+				});
+			}
 			// 全量对账：新/改 → scheduleTask；消失 → cancelTask（TaskScheduler 内部幂等）
 			const ids = new Set(tasks.map((t) => t.id));
 			for (const t of tasks) {

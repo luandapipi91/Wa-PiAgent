@@ -43,6 +43,8 @@ const startEditMock = mock();
 const loadRecentRecordsMock = mock();
 const openRecordDetailMock = mock();
 const cancelTaskRunMock = mock();
+const updateTaskMock = mock();
+const resetContextMock = mock();
 
 // 可在用例中切换的共享假状态
 const schedulerState: {
@@ -53,6 +55,8 @@ const schedulerState: {
 	selectedTaskId: string | null;
 	runTaskNow: typeof runTaskNowMock;
 	cancelTaskRun: typeof cancelTaskRunMock;
+	updateTask: typeof updateTaskMock;
+	resetContext: typeof resetContextMock;
 	startEdit: typeof startEditMock;
 	loadRecentRecords: typeof loadRecentRecordsMock;
 	openRecordDetail: typeof openRecordDetailMock;
@@ -65,6 +69,8 @@ const schedulerState: {
 	selectedTaskId: null,
 	runTaskNow: runTaskNowMock,
 	cancelTaskRun: cancelTaskRunMock,
+	updateTask: updateTaskMock,
+	resetContext: resetContextMock,
 	startEdit: startEditMock,
 	loadRecentRecords: loadRecentRecordsMock,
 	openRecordDetail: openRecordDetailMock,
@@ -80,6 +86,10 @@ beforeEach(() => {
 	loadRecentRecordsMock.mockReset();
 	openRecordDetailMock.mockReset();
 	cancelTaskRunMock.mockReset();
+	updateTaskMock.mockReset();
+	resetContextMock.mockReset();
+	updateTaskMock.mockImplementation(async () => {});
+	resetContextMock.mockImplementation(async () => {});
 	schedulerState.tasks = [];
 	schedulerState.recentRecords = [];
 	schedulerState.recentRecordsTaskId = null;
@@ -741,5 +751,122 @@ describe("TaskDetailView", () => {
 		const row = screen.getByTestId("record-row-r-int").textContent ?? "";
 		expect(row).toContain("任务已中断");
 		expect(row).not.toContain("（");
+	});
+
+	// ===== 暂停 / 恢复 + 上下文状态条（本次改造新增）=====
+	const baseTask = {
+		id: "t1",
+		name: "任务",
+		schedule: { type: "daily", time: "09:00" },
+		agentId: "a",
+		prompt: "x",
+		enabled: true,
+	};
+
+	test("启用态：渲染「暂停任务」，点击调 updateTask(id, { enabled: false })", async () => {
+		schedulerState.tasks = [{ ...baseTask, enabled: true }];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		const btn = screen.getByTestId("task-toggle-enabled-btn");
+		expect(btn.textContent).toContain("暂停任务");
+		fireEvent.click(btn);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(updateTaskMock).toHaveBeenCalledWith("t1", { enabled: false });
+	});
+
+	test("暂停态：渲染「恢复任务」，点击调 updateTask(id, { enabled: true })", async () => {
+		schedulerState.tasks = [{ ...baseTask, enabled: false }];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		const btn = screen.getByTestId("task-toggle-enabled-btn");
+		expect(btn.textContent).toContain("恢复任务");
+		fireEvent.click(btn);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(updateTaskMock).toHaveBeenCalledWith("t1", { enabled: true });
+	});
+
+	test("暂停态：显示「暂停后当前这一轮会继续跑完」的静态提示；启用态不显示", () => {
+		schedulerState.tasks = [{ ...baseTask, enabled: false }];
+		schedulerState.selectedTaskId = "t1";
+		const { rerender } = render(<TaskDetailView />);
+		const hint = screen.getByTestId("task-paused-hint");
+		expect(hint.textContent).toContain("当前这一轮会继续跑完");
+		expect(hint.textContent).toContain("取消执行");
+		schedulerState.tasks = [{ ...baseTask, enabled: true }];
+		rerender(<TaskDetailView />);
+		expect(screen.queryByTestId("task-paused-hint")).toBeNull();
+	});
+
+	test("执行中：「暂停任务」仍在且可点，不触发 cancelTaskRun", async () => {
+		schedulerState.tasks = [{ ...baseTask, enabled: true }];
+		schedulerState.selectedTaskId = "t1";
+		schedulerState.latestByTask = {
+			t1: { id: "r-run", taskId: "t1", taskName: "任务", status: "running", startedAt: 1 },
+		};
+		render(<TaskDetailView />);
+		const btn = screen.getByTestId("task-toggle-enabled-btn");
+		expect(btn.textContent).toContain("暂停任务");
+		fireEvent.click(btn);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(updateTaskMock).toHaveBeenCalledWith("t1", { enabled: false });
+		expect(cancelTaskRunMock).not.toHaveBeenCalled();
+	});
+
+	test("上下文状态条：inheritContext 缺省显示「继承上次执行」+「第 1 代」+ 清空按钮", () => {
+		schedulerState.tasks = [{ ...baseTask }];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		const bar = screen.getByTestId("task-context-status");
+		expect(bar.textContent).toContain("继承上次执行");
+		expect(bar.textContent).toContain("第 1 代");
+		expect(screen.getByTestId("task-context-reset-btn")).toBeTruthy();
+	});
+
+	test("上下文状态条：contextEpoch=2 显示「第 2 代」", () => {
+		schedulerState.tasks = [{ ...baseTask, contextEpoch: 2 }];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		const bar = screen.getByTestId("task-context-status");
+		expect(bar.textContent).toContain("继承上次执行");
+		expect(bar.textContent).toContain("第 2 代");
+	});
+
+	test("上下文状态条：inheritContext=false 显示「每次独立」且无清空按钮", () => {
+		schedulerState.tasks = [{ ...baseTask, inheritContext: false }];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		const bar = screen.getByTestId("task-context-status");
+		expect(bar.textContent).toContain("每次独立");
+		expect(screen.queryByTestId("task-context-reset-btn")).toBeNull();
+	});
+
+	test("清空上下文：点按钮弹确认 → 确认后调 resetContext(id) 并 toast", async () => {
+		schedulerState.tasks = [{ ...baseTask, contextEpoch: 2 }];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+		fireEvent.click(screen.getByTestId("task-context-reset-btn"));
+		expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeTruthy();
+		// 未确认前不调用
+		expect(resetContextMock).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByTestId("confirm-ok"));
+		await new Promise((r) => setTimeout(r, 0));
+		expect(resetContextMock).toHaveBeenCalledWith("t1");
+		expect(
+			useToastStore
+				.getState()
+				.toasts.find(
+					(t) => t.message === "上下文已清空，下次执行从空会话开始",
+				)?.type,
+		).toBe("success");
+	});
+
+	test("清空上下文：取消确认不调用 resetContext", () => {
+		schedulerState.tasks = [{ ...baseTask }];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		fireEvent.click(screen.getByTestId("task-context-reset-btn"));
+		fireEvent.click(screen.getByTestId("confirm-cancel"));
+		expect(resetContextMock).not.toHaveBeenCalled();
 	});
 });
