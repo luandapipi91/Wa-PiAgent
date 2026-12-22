@@ -408,7 +408,7 @@ test.describe
         .click();
       await expect(page.getByTestId("memory-kind-filter")).toBeVisible();
 
-      // 层级筛选位于日期按钮之后，且不含「全部」chip
+      // 层级筛选位于日期按钮之后，且不含「全部」chip；项目级没有画像 → 也不含「画像」chip
       const [dateBox, kindBox] = await Promise.all([
         page.getByTestId("memory-date-btn").boundingBox(),
         page.getByTestId("memory-kind-filter").boundingBox(),
@@ -416,6 +416,11 @@ test.describe
       expect(dateBox!.x).toBeLessThan(kindBox!.x);
       await expect(
         page.getByTestId("memory-kind-filter").getByText("全部"),
+      ).toHaveCount(0);
+      await expect(
+        page
+          .getByTestId("memory-kind-filter")
+          .getByRole("button", { name: "画像", exact: true }),
       ).toHaveCount(0);
 
       const first = page.waitForRequest((r) =>

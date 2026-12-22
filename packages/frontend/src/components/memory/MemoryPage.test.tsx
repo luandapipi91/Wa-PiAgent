@@ -225,18 +225,9 @@ test("记忆卡片带层标签：全局 4 条按 kind 渲染 画像/知识/执�
 });
 
 // —— 归档 tab 类型筛选回归：归档列表的 kind 筛选下推服务端 ——
-test("归档 tab：类型筛选生效——点「画像」只剩画像条目", async () => {
-	// 归档数据：画像 / 执行 / 知识 各一条（全 project——全局作用域已不提供 kind 筛选 chip）
+test("归档 tab：类型筛选生效——点「执行」只剩执行条目", async () => {
+	// 归档数据：执行 / 知识 各一条（全 project——项目级没有画像，画像只在全局）
 	archivedEntries = [
-		{
-			...makeEntry(
-				"a0000000-0000-4000-8000-000000000001",
-				"project",
-				"归档画像",
-				"profile",
-			),
-			archivedAt: "2026-09-01T00:00:00.000Z",
-		},
 		{
 			...makeEntry(
 				"a0000000-0000-4000-8000-000000000002",
@@ -265,32 +256,31 @@ test("归档 tab：类型筛选生效——点「画像」只剩画像条目", a
 	// 切到归档 tab
 	fireEvent.click(screen.getByTestId("tab-归档"));
 
-	// 初始：3 张归档卡片
+	// 初始：2 张归档卡片
 	await waitFor(() => {
 		expect(
 			document.querySelectorAll('[data-testid^="memory-card-"]').length,
-		).toBe(3);
+		).toBe(2);
 	});
 
-	// 点「画像」筛选 chip
-	fireEvent.click(screen.getByRole("button", { name: "画像" }));
+	// 点「执行」筛选 chip
+	fireEvent.click(screen.getByRole("button", { name: "执行" }));
 
-	// kind=profile 下推服务端：只剩 1 张画像卡片
+	// kind=execution 下推服务端：只剩 1 张执行卡片
 	await waitFor(() => {
 		expect(
 			document.querySelectorAll('[data-testid^="memory-card-"]').length,
 		).toBe(1);
 	});
-	expect(screen.getByText("归档画像")).toBeTruthy();
-	expect(screen.queryByText("归档执行")).toBeNull();
+	expect(screen.getByText("归档执行")).toBeTruthy();
 	expect(screen.queryByText("归档知识")).toBeNull();
 
-	// 取消筛选后恢复 3 张
-	fireEvent.click(screen.getByRole("button", { name: "画像" }));
+	// 取消筛选后恢复 2 张
+	fireEvent.click(screen.getByRole("button", { name: "执行" }));
 	await waitFor(() => {
 		expect(
 			document.querySelectorAll('[data-testid^="memory-card-"]').length,
-		).toBe(3);
+		).toBe(2);
 	});
 });
 
@@ -395,6 +385,20 @@ test("全局作用域不渲染 kind 筛选 chip，项目作用域照常渲染", 
 	render(<MemoryPage />);
 	await screen.findByTestId("memory-page");
 	expect(screen.getByTestId("memory-kind-filter")).toBeTruthy();
+});
+
+// ── 规则：项目级记忆没有画像 → 项目作用域层筛选只保留「知识 / 执行」──
+test("项目作用域层筛选只有「知识 / 执行」两个 chip，不出现「画像」", async () => {
+	useMemoryStore.setState({ memoryScope: "project", kindFilter: null });
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+
+	const filter = screen.getByTestId("memory-kind-filter");
+	const labels = [...filter.querySelectorAll("button")].map(
+		(b) => b.textContent,
+	);
+	expect(labels).toEqual(["知识", "执行"]);
+	expect(screen.queryByRole("button", { name: "画像" })).toBeNull();
 });
 
 test("从项目切回全局：kindFilter 归零，列表请求不再带 kind", async () => {

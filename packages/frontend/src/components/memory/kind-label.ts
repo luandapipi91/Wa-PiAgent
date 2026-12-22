@@ -9,5 +9,6 @@ export const KIND_I18N_KEY: Record<MemoryKind, string> = {
 	execution: "memory.kindExecution",
 };
 
-/** 层筛选 chip 的渲染顺序：L1 → L2 → L3 */
-export const MEMORY_KINDS: MemoryKind[] = ["profile", "knowledge", "execution"];
+/** 项目作用域层筛选 chip 的渲染顺序（L2 → L3）：项目级记忆没有画像，
+ *  画像只属于全局记忆（写入校验：全局只允许 profile），故不列 profile */
+export const PROJECT_MEMORY_KINDS: MemoryKind[] = ["knowledge", "execution"];
