@@ -1,13 +1,18 @@
 // 常驻注入新渲染（curation/render.ts）单测 —— 生产注入路径（agent-manager.buildMemorySnapshot）
-// 切到本渲染后的契约钉子（规格 §4.4.4 读取面 / 简报任务 6）：
+// 切到本渲染后的契约钉子（规格 §4.4.4 读取面 / 简报任务 6 / 修复轮 1）：
 // - 只注入摘要文档（全局画像 + 用户备注 / 项目摘要 + 项目备注），execution 原始记录永不进入注入；
-// - 单段渲染总长受 INJECTION_MAX_CHARS 硬上限兜底；
+// - 检索提示行由拼接层（buildInjection）统一追加，最终注入全文恰好出现一次；
+// - 拼接后总量 ≤ INJECTION_MAX_CHARS（全局约束：预算适用于拼接后总量，global 段优先全保）；
+// - 截断码点安全（不把 UTF-16 代理对切半）；
 // - 记忆策略段（system-prompt.ts）不再包含「任务收尾必写执行记录」要求。
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
 import { SCHEMA_SQL } from "../src/memory/schema";
 import { CurationStore } from "../src/memory/curation/store";
-import { renderCurationSnapshot } from "../src/memory/curation/render";
+import {
+	renderCurationSnapshot,
+	buildInjection,
+} from "../src/memory/curation/render";
 import { INJECTION_MAX_CHARS } from "../src/memory/curation/constants";
 import {
 	resolveMemoryPolicyPrompt,
@@ -49,9 +54,13 @@ function seedLegacyMemory(db: Database, id: string, kind: string, content: strin
 
 const HINT = "[需要更多记忆时用 memory_search 检索]";
 
-// ── global 段 ──
+/** 孤立代理（UTF-16 代理对被切半）检测：截断码点安全的判定式 */
+const LONE_SURROGATE =
+	/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-test("global 段：注入画像与用户备注，带固定标题与末尾检索提示", () => {
+// ── 单段渲染（global / project；提示行由拼接层统一追加） ──
+
+test("global 段：注入画像与用户备注，带固定标题（提示行不在单段层）", () => {
 	const db = makeDb();
 	try {
 		seedDoc(db, "global:profile", "global", null, "用户是重度终端使用者");
@@ -61,7 +70,7 @@ test("global 段：注入画像与用户备注，带固定标题与末尾检索�
 		expect(out).toContain("用户是重度终端使用者");
 		expect(out).toContain("USER NOTES (user-authored, authoritative)");
 		expect(out).toContain("用户手写备注：偏好中文回复");
-		expect(out).toContain(HINT);
+		expect(out).not.toContain(HINT);
 	} finally {
 		db.close();
 	}
@@ -74,7 +83,6 @@ test("global 段：notes 尚无行时只注入画像（不出现 notes 标题）
 		const out = renderCurationSnapshot(db, { scope: "global", projectId: null });
 		expect(out).toContain("USER PROFILE (who the user is)");
 		expect(out).not.toContain("USER NOTES");
-		expect(out).toContain(HINT);
 	} finally {
 		db.close();
 	}
@@ -93,7 +101,6 @@ test("project 段：注入项目摘要与项目备注，其他项目不串", () 
 		expect(out).toContain("项目摘要正文");
 		expect(out).toContain("项目用户备注");
 		expect(out).not.toContain("别的项目的摘要");
-		expect(out).toContain(HINT);
 	} finally {
 		db.close();
 	}
@@ -147,7 +154,7 @@ test("docs + notes + execution 行并存：渲染只含摘要文档，不含任�
 
 // ── 空库 ──
 
-test("空库返回空串（不追加检索提示，调用方据此整段不注入）", () => {
+test("空库返回空串（调用方据此整段不注入）", () => {
 	const db = makeDb();
 	try {
 		expect(renderCurationSnapshot(db, { scope: "global", projectId: null })).toBe("");
@@ -157,23 +164,18 @@ test("空库返回空串（不追加检索提示，调用方据此整段不注�
 	}
 });
 
-// ── 长度硬上限 ──
+// ── 单段长度兜底（码点安全） ──
 
-test("渲染总长 ≤ INJECTION_MAX_CHARS：超预算时兜底截断且提示行仍在末尾", () => {
+test("单段渲染超 INJECTION_MAX_CHARS 时兜底截断，不产生孤立代理", () => {
 	const db = makeDb();
 	try {
 		seedDoc(db, "global:profile", "global", null, "P".repeat(INJECTION_MAX_CHARS * 3));
 		seedDoc(db, "global:notes", "global", null, "N".repeat(INJECTION_MAX_CHARS * 3));
-		const global = renderCurationSnapshot(db, { scope: "global", projectId: null });
-		expect(global.length).toBeLessThanOrEqual(INJECTION_MAX_CHARS);
-		expect(global.endsWith(HINT)).toBe(true);
-		expect(global).toContain("USER PROFILE");
-
-		seedDoc(db, "project:p1:summary", "project", "p1", "S".repeat(INJECTION_MAX_CHARS * 3));
-		seedDoc(db, "project:p1:notes", "project", "p1", "N".repeat(INJECTION_MAX_CHARS * 3));
-		const project = renderCurationSnapshot(db, { scope: "project", projectId: "p1" });
-		expect(project.length).toBeLessThanOrEqual(INJECTION_MAX_CHARS);
-		expect(project.endsWith(HINT)).toBe(true);
+		const out = renderCurationSnapshot(db, { scope: "global", projectId: null });
+		expect(out.length).toBeLessThanOrEqual(INJECTION_MAX_CHARS);
+		expect(out).toContain("USER PROFILE");
+		expect(out).not.toContain(HINT);
+		expect(out).not.toMatch(LONE_SURROGATE);
 	} finally {
 		db.close();
 	}
@@ -186,10 +188,65 @@ test("预算内的正常渲染不触发截断（全文完整保留）", () => {
 		seedDoc(db, "global:profile", "global", null, content);
 		const out = renderCurationSnapshot(db, { scope: "global", projectId: null });
 		expect(out).toContain(content);
-		expect(out.endsWith(HINT)).toBe(true);
 	} finally {
 		db.close();
 	}
+});
+
+// ── 拼接层（buildInjection）：提示行恰好一次 + 拼接后总量 ≤ 预算 + global 优先全保 ──
+
+test("buildInjection：空输入 → 空串（不追加提示行）", () => {
+	expect(buildInjection([])).toBe("");
+	expect(buildInjection(["", ""])).toBe("");
+});
+
+test("buildInjection：单段 → 段落 + 恰好一次提示行", () => {
+	const out = buildInjection(["画像正文"]);
+	expect(out).toBe(`画像正文\n${HINT}`);
+	expect(out.split(HINT).length - 1).toBe(1);
+});
+
+test("buildInjection：两段预算内 → 双段拼接 + 提示行只在最终末尾出现一次", () => {
+	const out = buildInjection(["全局画像", "项目记忆"]);
+	expect(out).toBe(`全局画像\n\n项目记忆\n${HINT}`);
+	expect(out.split(HINT).length - 1).toBe(1);
+});
+
+test("buildInjection：拼接超总量 → 总长 ≤ INJECTION_MAX_CHARS，global 全保、project 压入剩余预算", () => {
+	const g = `USER PROFILE (who the user is)\n${"G".repeat(INJECTION_MAX_CHARS - 400)}`;
+	const p = `PROJECT MEMORY\n${"P".repeat(INJECTION_MAX_CHARS - 400)}`;
+	const out = buildInjection([g, p]);
+	expect(out.length).toBeLessThanOrEqual(INJECTION_MAX_CHARS);
+	expect(out).toContain(g); // global 段优先全保
+	expect(out).toContain("PROJECT MEMORY"); // project 段至少保留标题（被压入剩余预算）
+	expect(out).toContain("P".repeat(100)); // project 正文前缀仍在
+	expect(out.endsWith(HINT)).toBe(true);
+	expect(out.split(HINT).length - 1).toBe(1);
+});
+
+test("buildInjection：global 段自身顶满预算 → project 段整段丢弃，提示行仍在末尾", () => {
+	// global 占满全部预算（留不出段间分隔 + 提示行的空间）→ project 段被整段丢弃
+	const g = "G".repeat(INJECTION_MAX_CHARS - 20);
+	const out = buildInjection([g, "project 正文"]);
+	expect(out.length).toBeLessThanOrEqual(INJECTION_MAX_CHARS);
+	expect(out).toContain("G".repeat(100)); // global 段头部全保
+	expect(out).not.toContain("project 正文");
+	expect(out.endsWith(HINT)).toBe(true);
+	expect(out.split(HINT).length - 1).toBe(1);
+});
+
+test("buildInjection：截断点落在代理对中间时码点安全回退（emoji 不被切半）", () => {
+	const g = "G".repeat(100);
+	// 构造 project 段使截断位置恰好落在第一个 😀（U+1F600，2 个 UTF-16 code unit）中间：
+	// room = MAX - g.length - 2(段间分隔) - 1(提示行换行) - HINT.length；"x" 填充到 room-1，
+	// 则第 room-1、room 两个 code unit 构成第一个 😀 的高/低代理 → 无回退实现必产生孤立代理。
+	const room =
+		INJECTION_MAX_CHARS - g.length - 2 - 1 - HINT.length;
+	const p = "x".repeat(room - 1) + "😀".repeat(30);
+	const out = buildInjection([g, p]);
+	expect(out.length).toBeLessThanOrEqual(INJECTION_MAX_CHARS);
+	expect(out).not.toMatch(LONE_SURROGATE);
+	expect(out.endsWith(HINT)).toBe(true);
 });
 
 // ── 记忆策略段（system-prompt.ts）──

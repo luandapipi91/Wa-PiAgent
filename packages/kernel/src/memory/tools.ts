@@ -405,6 +405,11 @@ export function createMemoryTools(ctx: MemoryToolContext): ToolDefinition[] {
           source: "agent",
           title: title || undefined,
           tags,
+          // 策略文案承诺的机制在此落地：memory_add 仅服务用户显式指令
+          // （记住/忘掉/纠正），写入即用户内容 → origin=user + 锁定，
+          // 整理器守卫（consolidate 的 locked=1 分支）永不改写该条。
+          origin: "user",
+          locked: true,
         });
         // 写入已落库（不阻塞）：向量补齐交给 debounce 后的后台回填
         scheduleBackfill();

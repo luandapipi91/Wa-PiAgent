@@ -7,6 +7,11 @@ import {
   parseTimeBound,
   type MemoryToolContext,
 } from "../src/memory/tools";
+import {
+  validateConsolidationPlan,
+  type ConsolidationContext,
+} from "../src/memory/curation/consolidate";
+import { CurationStore } from "../src/memory/curation/store";
 import { renderSnapshot } from "../src/memory/snapshot";
 import {
   loadVectorExtension,
@@ -968,4 +973,87 @@ test.skipIf(modelUnavailable)("semanticEnabled=false 时只走词法通道", asy
   // 词法通道对该查询零命中（无共同关键词）→ 关掉语义后必然为空
   expect(off.results).toHaveLength(0);
   db.close();
+});
+
+// ── 修复轮 1（任务 6 审查重要 2）：memory_add 写入落库 origin='user' + locked=1 ──
+// 策略文案承诺「用户显式指令写入的内容标记为用户内容（origin=user、锁定），整理器不会改写」；
+// 此前 execute 硬编码 source="agent" 且不传 origin/locked → 落库为 schema 默认 origin='auto'、
+// locked=0，文案描述的保护机制在链路中不存在。现在工具层落地该机制。
+
+test("memory_add 落库 origin='user' + locked=1（target=user 画像同样标记）", async () => {
+	const res = await call("memory_add", {
+		target: "memory",
+		content: "用户明确要求记住的选型结论",
+	});
+	expect(res.success).toBe(true);
+	const row = ctx.dao.db
+		.query("SELECT origin, locked FROM memories WHERE id = ?")
+		.get(res.id) as { origin: string; locked: number };
+	expect(row.origin).toBe("user");
+	expect(row.locked).toBe(1);
+
+	const profile = await call("memory_add", {
+		target: "user",
+		content: "用户明确说记住的偏好",
+	});
+	const prow = ctx.dao.db
+		.query("SELECT origin, locked FROM memories WHERE id = ?")
+		.get(profile.id) as { origin: string; locked: number };
+	expect(prow.origin).toBe("user");
+	expect(prow.locked).toBe(1);
+});
+
+test("memory_add 落库的锁定条目：整理器守卫拒绝改写（端到端验证策略承诺）", async () => {
+	const res = await call("memory_add", {
+		target: "memory",
+		content: "用户明确要求记住的结论",
+	});
+	expect(res.success).toBe(true);
+	// 整理器合并校验视角：对该条的失效/改写 op 均被锁定守卫拒绝（update/merge/invalidate 共用锁定分支）
+	const cctx: ConsolidationContext = {
+		store: new CurationStore(ctx.dao.db),
+		model: {
+			async run() {
+				throw new Error("validate 阶段不应调模型");
+			},
+		},
+		modelId: "test",
+		promptVersion: "test",
+		projects: [
+			{
+				projectId: "Wa-Pi",
+				projectName: "Wa-Pi",
+				existingKnowledge: [],
+				userNotes: "",
+			},
+		],
+		globalProfile: { content: "", userNotes: "" },
+		newExtractions: [],
+		deletedSessionIds: [],
+	};
+	const invalidate = validateConsolidationPlan(
+		{
+			profile: null,
+			projectSummaries: [],
+			knowledgeOps: [{ op: "invalidate", id: res.id, reason: "过时" }],
+		},
+		cctx,
+		Date.now(),
+	);
+	expect(invalidate.ok).toBe(false);
+	if (!invalidate.ok) expect(invalidate.error).toContain("锁定");
+
+	const update = validateConsolidationPlan(
+		{
+			profile: null,
+			projectSummaries: [],
+			knowledgeOps: [
+				{ op: "update", id: res.id, content: "改写", sources: [] },
+			],
+		},
+		cctx,
+		Date.now(),
+	);
+	expect(update.ok).toBe(false);
+	if (!update.ok) expect(update.error).toContain("锁定");
 });

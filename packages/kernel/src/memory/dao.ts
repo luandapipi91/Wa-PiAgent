@@ -53,6 +53,13 @@ export interface InsertInput {
   title?: string;
   tags?: string;
   source: string;
+  /**
+   * 来源属性（v4 列，缺省 "auto"）：memory_add 工具层传 "user"——
+   * 经工具写入即用户显式指令场景，整理器不得改写（文案承诺的机制，见 tools.ts）。
+   */
+  origin?: "user" | "auto" | "legacy";
+  /** 锁定（v4 列，缺省不锁）：origin="user" 配套传 true，整理器永不改写锁定条目 */
+  locked?: boolean;
 }
 
 export interface ListOpts {
@@ -200,8 +207,9 @@ export class MemoryDao {
     this.db.run(
       `INSERT INTO memories
          (id, kind, target, scope, project_id, content, title, tags, source,
-          created_at, updated_at, last_used_at, use_count, archived, archived_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,0,0,NULL)`,
+          created_at, updated_at, last_used_at, use_count, archived, archived_at,
+          origin, locked)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,0,0,NULL,?,?)`,
       [
         id,
         input.kind,
@@ -214,6 +222,8 @@ export class MemoryDao {
         input.source,
         now,
         now,
+        input.origin ?? "auto",
+        input.locked ? 1 : 0,
       ],
     );
     const row = this.getById(id)!;

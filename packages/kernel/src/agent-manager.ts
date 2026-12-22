@@ -80,7 +80,7 @@ import { MemoryDao } from "./memory/dao";
 import { openMemoryDb } from "./memory/db";
 import { resolveProjectKey } from "./memory/projects";
 import type { MemoryToolContext } from "./memory/tools";
-import { renderCurationSnapshot } from "./memory/curation/render";
+import { renderCurationSnapshot, buildInjection } from "./memory/curation/render";
 import { reconcileDanglingAsks } from "./ask-tool";
 import {
 	makeDelegateTool,
@@ -4076,7 +4076,9 @@ async function buildPromptContent(
  * 构造注入系统提示词的记忆快照：全局段 + 当前项目段各渲染一次（摘要文档渲染）。
  * 只读——agent 写记忆走 bridge 回调的记忆工具，全局记忆由用户经 UI 维护。
  * 只注入 memory_docs 摘要文档（画像/备注/项目摘要），execution 与知识条目不进注入、
- * 走 memory_search 按需检索。两段都空时返回空串（调用方据此整段不注入）。
+ * 走 memory_search 按需检索。两段都空时返回空串（调用方据此整段不注入）；
+ * 拼接后总量由 buildInjection 兑底 ≤ INJECTION_MAX_CHARS（global 段优先全保），
+ * 检索提示行只在最终末尾出现一次。
  */
 async function buildMemorySnapshot(
 	waPiDir: string,
@@ -4100,7 +4102,9 @@ async function buildMemorySnapshot(
 		});
 		if (projectSnap) parts.push(projectSnap);
 	}
-	return parts.join("\n\n");
+	// 拼接层统一追加检索提示（恰好一次），并对拼接后总量做兑底（global 优先全保，
+	// INJECTION_MAX_CHARS 适用于拼接后总量而非单段）
+	return buildInjection(parts);
 }
 
 /**
