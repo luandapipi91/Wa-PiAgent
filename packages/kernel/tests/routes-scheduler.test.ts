@@ -783,7 +783,7 @@ describe("继承上下文字段透传（inheritContext / contextEpoch）", () =>
 		projectId: "pa",
 	};
 
-	test("POST 透传 inheritContext/contextEpoch；缺省分别为 true/1", async () => {
+	test("POST 透传 inheritContext/contextEpoch；缺省分别为 false/1，显式 true 才继承", async () => {
 		await withServer(async (base) => {
 			// 显式传 inheritContext:false + contextEpoch:2 → 原样落盘
 			const { body: created } = await json(base, "/api/scheduled-tasks", {
@@ -802,16 +802,25 @@ describe("继承上下文字段透传（inheritContext / contextEpoch）", () =>
 			expect(off?.inheritContext).toBe(false);
 			expect(off?.contextEpoch).toBe(2);
 
-			// 不传 → 缺省 true / 1
+			// 不传 → 缺省 false / 1（默认不继承）
 			const { body: plain } = await json(base, "/api/scheduled-tasks", {
 				method: "POST",
-				body: JSON.stringify({ ...baseTask, name: "默认继承" }),
+				body: JSON.stringify({ ...baseTask, name: "默认不继承" }),
 			});
-			expect(plain.task.inheritContext).toBe(true);
+			expect(plain.task.inheritContext).toBe(false);
 			expect(plain.task.contextEpoch).toBe(1);
 			const on = await readTask(base, plain.task.id);
-			expect(on?.inheritContext).toBe(true);
+			expect(on?.inheritContext).toBe(false);
 			expect(on?.contextEpoch).toBe(1);
+
+			// 显式传 true → 回读 true（只有显式打开才继承）
+			const { body: explicit } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({ ...baseTask, name: "显式继承", inheritContext: true }),
+			});
+			expect(explicit.task.inheritContext).toBe(true);
+			const explicitBack = await readTask(base, explicit.task.id);
+			expect(explicitBack?.inheritContext).toBe(true);
 		});
 	});
 
@@ -875,6 +884,38 @@ describe("继承上下文字段透传（inheritContext / contextEpoch）", () =>
 				{ method: "PUT", body: JSON.stringify({ inheritContext: true }) },
 			);
 			expect(again.task.contextEpoch).toBe(2);
+		});
+	});
+
+	test("PUT 继承开关 缺省（未设置）→关：代际不抬升；缺省→开：抬升一代，不接上旧的 sched-{id}-1 会话", async () => {
+		await withServer(async (base) => {
+			// 创建时不传 inheritContext（解析为 false = 默认关）
+			const { body: created } = await json(base, "/api/scheduled-tasks", {
+				method: "POST",
+				body: JSON.stringify({ ...baseTask, name: "缺省转开" }),
+			});
+			const id = created.task.id;
+			expect(created.task.inheritContext).toBe(false);
+			expect(created.task.contextEpoch).toBe(1);
+
+			// 缺省 → 关：值不变，代际不抬升
+			const same = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent(id)}`,
+				{ method: "PUT", body: JSON.stringify({ inheritContext: false }) },
+			);
+			expect(same.body.task.inheritContext).toBe(false);
+			expect(same.body.task.contextEpoch).toBe(1);
+
+			// 缺省 → 开：抬升一代（功能初版按默认开跑出的旧会话不会被续接）
+			const { status, body: turnedOn } = await json(
+				base,
+				`/api/scheduled-tasks/${encodeURIComponent(id)}`,
+				{ method: "PUT", body: JSON.stringify({ inheritContext: true }) },
+			);
+			expect(status).toBe(200);
+			expect(turnedOn.task.inheritContext).toBe(true);
+			expect(turnedOn.task.contextEpoch).toBe(2);
 		});
 	});
 

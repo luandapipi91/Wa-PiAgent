@@ -241,6 +241,12 @@ test.describe
 			await promptInput.fill("E2E：请整理今日文件");
 			await expect(page.getByTestId("contact-picker")).toBeHidden();
 
+
+			// 继承上下文开关默认关（未显式打开的任务每次执行都是全新会话）
+			await expect(page.getByTestId("task-inherit-context-switch")).toHaveAttribute(
+				"data-on",
+				"false",
+			);
 			// 必填齐全后保存按钮可用 → 点击保存
 			const save = page.getByTestId("task-save-btn");
 			await expect(save).toBeEnabled();
@@ -252,6 +258,8 @@ test.describe
 
 			// 任务卡片出现在侧边栏（id 经 REST 查询，UI 不暴露）
 			taskId = (await findTaskByName(TASK_NAME)).id;
+			// 经表单新建的任务没有显式打开继承 → 落盘为默认关
+			expect((await findTaskByName(TASK_NAME)).inheritContext).toBe(false);
 			const card = page.getByTestId(`automation-task-${taskId}`);
 			await expect(card).toBeVisible();
 			await expect(card).toContainText(TASK_NAME);
@@ -883,12 +891,14 @@ test.describe
 				schedule: { type: "daily", time: "22:00" },
 				agentId: "dev",
 				prompt: "E2E：暂停与恢复",
+				// 继承默认关：这组用例验证继承链路，显式打开
+				inheritContext: true,
 			});
 			taskId = task.id;
 
 			await openDetail(page);
 
-			// 上下文状态条可见（默认继承开、第 1 代）
+			// 上下文状态条可见（已显式打开继承：第 1 代）
 			const status = page.getByTestId("task-context-status");
 			await expect(status).toBeVisible();
 			await expect(status).toContainText("第 1 代");

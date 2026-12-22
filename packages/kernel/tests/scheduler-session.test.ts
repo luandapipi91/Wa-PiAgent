@@ -79,3 +79,17 @@ test("拼接指令：继承关 → 原样返回指令（hasHistory 不参与判�
   const expanded = "检查站会进度并推送结果";
   expect(assembleSchedulerPrompt({ inheritContext: false }, true, expanded)).toBe(expanded);
 });
+
+test("未设置 inheritContext（默认关）：会话 id 带时间戳、无历史、不拆进程", async () => {
+  const d = deps({
+    loadSessions: mock(async () => [{ id: "sched-t1-1", projectId: "sys" }]),
+    isSessionAlive: mock(() => true),
+  });
+  const r = await prepareSchedulerSession(d, { id: "t1", contextEpoch: 1, projectId: "sys" }, 7000);
+  expect(r).toEqual({ sessionId: "sched-t1-7000", createdAt: 7000, hasHistory: false });
+  expect(d.disposeSession).not.toHaveBeenCalled();
+});
+
+test("拼接指令：未设置 inheritContext（默认关）→ 原样返回指令", () => {
+  expect(assembleSchedulerPrompt({}, true, "展开后的指令")).toBe("展开后的指令");
+});

@@ -90,8 +90,8 @@ export function TaskDetailView() {
 	const running = latestByTask[task.id]?.status === "running";
 	// 调度是否启用（缺省视为启用）：false 时按钮变「恢复任务」
 	const enabled = task.enabled !== false;
-	// 上下文继承开关（缺省视为开）与代际（缺省第 1 代）
-	const inheritContext = task.inheritContext !== false;
+	// 上下文继承开关（仅显式 true 视为开，缺省关）与代际（缺省第 1 代）
+	const inheritContext = task.inheritContext === true;
 	const contextEpoch = task.contextEpoch ?? 1;
 
 	// 立即执行：kernel 先落盘 running 记录再返 200 → store 刷完「最近执行」即时可见；

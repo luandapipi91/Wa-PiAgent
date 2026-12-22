@@ -52,7 +52,7 @@ export async function prepareSchedulerSession(
 		await deps.setSessionProjectId(sessionId, projectId);
 	}
 	// 继承关（显式 false）时即使同 id 会话存在也不注入历史
-	const hasHistory = exists && task.inheritContext !== false;
+	const hasHistory = exists && task.inheritContext === true;
 	// 复用会话不需要新的 createdAt（沿用会话记录里原有的值）
 	const createdAt = exists ? undefined : now;
 	// 只有新建会话才需要工作区目录

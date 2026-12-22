@@ -74,8 +74,8 @@ export function createSchedulerRoutes(
 						agentId: body.agentId,
 						model: typeof body.model === "string" ? body.model : undefined,
 						enabled: body.enabled ?? true,
-						// 继承字段：未传按缺省（继承开 / 第 1 代）落盘
-						inheritContext: body.inheritContext ?? true,
+						// 继承字段：未传按缺省（继承关 / 第 1 代）落盘
+						inheritContext: body.inheritContext ?? false,
 						contextEpoch:
 							typeof body.contextEpoch === "number" ? body.contextEpoch : 1,
 						projectId,
@@ -114,7 +114,7 @@ export function createSchedulerRoutes(
 						agentId: body.agentId,
 						model: typeof body.model === "string" ? body.model : undefined,
 						enabled: body.enabled ?? true,
-						inheritContext: body.inheritContext ?? true,
+						inheritContext: body.inheritContext ?? false,
 						contextEpoch:
 							typeof body.contextEpoch === "number" ? body.contextEpoch : 1,
 						projectId,
@@ -145,7 +145,7 @@ export function createSchedulerRoutes(
 			// 继承开关 关→开：关闭期间旧代际会话仍残留且关闭态 UI 藏了清空按钮，
 			// 直接沿用旧代际会把关闭前的旧上下文续接回来；抬升一代让它从空会话开始。
 			const contextEpoch =
-				found.task.inheritContext === false && merged.inheritContext !== false
+				found.task.inheritContext === false && merged.inheritContext === true
 					? mergedEpoch + 1
 					: mergedEpoch;
 			const task = await store.update(params.id, {
@@ -156,7 +156,7 @@ export function createSchedulerRoutes(
 				model: typeof merged.model === "string" ? merged.model : undefined,
 				enabled: merged.enabled ?? true,
 				// 继承字段回写合并结果：body 未传时沿用原任务（已在上面合并进 merged），不清成默认值
-				inheritContext: merged.inheritContext ?? true,
+				inheritContext: merged.inheritContext ?? false,
 				contextEpoch,
 				projectId: merged.projectId,
 				prompt: merged.prompt,

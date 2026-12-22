@@ -305,8 +305,8 @@ task_field() {
     process.stdout.write(v === undefined ? "" : String(v));
   '
 }
-# 新建任务默认值：inheritContext=true、contextEpoch=1
-[ "$(task_field "$TASK_A_ID" inheritContext)" = "true" ] || fail "任务默认 inheritContext 应为 true"
+# 新建任务默认值：inheritContext=false（默认不继承）、contextEpoch=1
+[ "$(task_field "$TASK_A_ID" inheritContext)" = "false" ] || fail "任务默认 inheritContext 应为 false（默认不继承）"
 [ "$(task_field "$TASK_A_ID" contextEpoch)" = "1" ] || fail "任务默认 contextEpoch 应为 1"
 code=$(curl -s -o "$RESP/disable.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-tasks/$TASK_ENC" \
   -H "Content-Type: application/json" -d '{"enabled":false}')
@@ -318,7 +318,7 @@ code=$(curl -s -o "$RESP/enable.json" -w "%{http_code}" -X PUT "$BASE/api/schedu
 [ "$(task_field "$TASK_A_ID" enabled)" = "true" ] || fail "GET 回读 enabled 应为 true"
 echo "✅ 场景10 暂停/恢复（enabled 开关）PUT 与回读一致"
 
-# ===== 场景 11：inheritContext 与 contextEpoch 的合并语义 =====
+# ===== 场景 11：inheritContext 与 contextEpoch 的合并语义（缺省任务 PUT false = 关→关，代际不抬升）=====
 code=$(curl -s -o "$RESP/inherit.json" -w "%{http_code}" -X PUT "$BASE/api/scheduled-tasks/$TASK_ENC" \
   -H "Content-Type: application/json" -d '{"inheritContext":false}')
 [ "$code" = "200" ] || fail "PUT inheritContext:false 应返回 200，实际 $code"
@@ -360,16 +360,16 @@ code=$(curl -s -o "$RESP/reset404.json" -w "%{http_code}" -X POST "$BASE/api/sch
 curl -s -X DELETE "$BASE/api/scheduled-tasks/$RESET_ENC" >/dev/null
 echo "✅ 场景12 reset-context 递增代际（1→2→3），不存在任务 404"
 
-# ===== 场景 13：新建任务指定 inheritContext:false 回读 =====
-printf '%s' '{"name":"不继承上下文验证","schedule":{"type":"daily","time":"06:00"},"agentId":"前端开发者","prompt":"占位。","inheritContext":false}' | \
+# ===== 场景 13：新建任务显式指定 inheritContext:true 回读（缺省已是关，见场景 10）=====
+printf '%s' '{"name":"显式继承上下文验证","schedule":{"type":"daily","time":"06:00"},"agentId":"前端开发者","prompt":"占位。","inheritContext":true}' | \
   curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
-  --data-binary @- >"$RESP/create-noinherit.json"
-NOINHERIT_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-noinherit.json" | head -1 | sed 's/"id":"//;s/"//')
-[ -n "$NOINHERIT_ID" ] || fail "创建不继承上下文验证任务失败"
-[ "$(task_field "$NOINHERIT_ID" inheritContext)" = "false" ] || fail "新建 inheritContext:false 应回读为 false"
-[ "$(task_field "$NOINHERIT_ID" contextEpoch)" = "1" ] || fail "新建任务 contextEpoch 默认应为 1"
-curl -s -X DELETE "$BASE/api/scheduled-tasks/$(urlencode "$NOINHERIT_ID")" >/dev/null
-echo "✅ 场景13 新建任务 inheritContext:false 回读一致"
+  --data-binary @- >"$RESP/create-inherit.json"
+INHERIT_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-inherit.json" | head -1 | sed 's/"id":"//;s/"//')
+[ -n "$INHERIT_ID" ] || fail "创建显式继承上下文验证任务失败"
+[ "$(task_field "$INHERIT_ID" inheritContext)" = "true" ] || fail "新建 inheritContext:true 应回读为 true"
+[ "$(task_field "$INHERIT_ID" contextEpoch)" = "1" ] || fail "新建任务 contextEpoch 默认应为 1"
+curl -s -X DELETE "$BASE/api/scheduled-tasks/$(urlencode "$INHERIT_ID")" >/dev/null
+echo "✅ 场景13 新建任务显式 inheritContext:true 回读一致"
 
 # ===== 场景 14：真实清理链路（reset-context / DELETE 真的删 jsonl 与会话记录）=====
 # 造一个连接必败的 provider（空闲端口无监听）让执行快速收敛为终态失败；
@@ -402,7 +402,7 @@ run_and_wait_session() {
   printf '%s' "$sid"
 }
 
-printf '%s' '{"name":"清理验证","schedule":{"type":"daily","time":"07:00"},"agentId":"前端开发者","model":"it-dead/dead-model","prompt":"占位。"}' | \
+printf '%s' '{"name":"清理验证","schedule":{"type":"daily","time":"07:00"},"agentId":"前端开发者","model":"it-dead/dead-model","prompt":"占位。","inheritContext":true}' | \
   curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
   --data-binary @- >"$RESP/create-clean.json"
 CLEAN_ID=$(grep -o '"id":"[^"]*"' "$RESP/create-clean.json" | head -1 | sed 's/"id":"//;s/"//')
@@ -434,8 +434,8 @@ code=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE/api/scheduled-tas
 [ ! -f "$WORK_DIR/sessions/$SID2.jsonl" ] || fail "DELETE 后会话 jsonl 应不存在"
 ! grep -q "$SID2" "$WORK_DIR/projects.json" || fail "DELETE 后 projects.json 不应再含会话 $SID2"
 
-# 同名重建 → 同 id；首次执行从 epoch=1 重新开始（不继承旧上下文）
-printf '%s' '{"name":"清理验证","schedule":{"type":"daily","time":"07:00"},"agentId":"前端开发者","model":"it-dead/dead-model","prompt":"占位。"}' | \
+# 同名重建 → 同 id；首次执行从 epoch=1 重新开始（不继承旧上下文）。两处创建都显式 inheritContext:true（缺省已是不继承）
+printf '%s' '{"name":"清理验证","schedule":{"type":"daily","time":"07:00"},"agentId":"前端开发者","model":"it-dead/dead-model","prompt":"占位。","inheritContext":true}' | \
   curl -s -X POST "$BASE/api/scheduled-tasks" -H "Content-Type: application/json" \
   --data-binary @- >"$RESP/recreate-clean.json"
 REBUILT_ID=$(grep -o '"id":"[^"]*"' "$RESP/recreate-clean.json" | head -1 | sed 's/"id":"//;s/"//')

@@ -812,8 +812,17 @@ describe("TaskDetailView", () => {
 		expect(cancelTaskRunMock).not.toHaveBeenCalled();
 	});
 
-	test("上下文状态条：inheritContext 缺省显示「继承上次执行」+「第 1 代」+ 清空按钮", () => {
+	test("上下文状态条：inheritContext 未设置（默认关）显示「每次独立」且无清空按钮", () => {
 		schedulerState.tasks = [{ ...baseTask }];
+		schedulerState.selectedTaskId = "t1";
+		render(<TaskDetailView />);
+		const bar = screen.getByTestId("task-context-status");
+		expect(bar.textContent).toContain("每次独立");
+		expect(screen.queryByTestId("task-context-reset-btn")).toBeNull();
+	});
+
+	test("上下文状态条：inheritContext=true 显示「继承上次执行」+「第 1 代」+ 清空按钮", () => {
+		schedulerState.tasks = [{ ...baseTask, inheritContext: true }];
 		schedulerState.selectedTaskId = "t1";
 		render(<TaskDetailView />);
 		const bar = screen.getByTestId("task-context-status");
@@ -823,7 +832,7 @@ describe("TaskDetailView", () => {
 	});
 
 	test("上下文状态条：contextEpoch=2 显示「第 2 代」", () => {
-		schedulerState.tasks = [{ ...baseTask, contextEpoch: 2 }];
+		schedulerState.tasks = [{ ...baseTask, inheritContext: true, contextEpoch: 2 }];
 		schedulerState.selectedTaskId = "t1";
 		render(<TaskDetailView />);
 		const bar = screen.getByTestId("task-context-status");
@@ -841,7 +850,7 @@ describe("TaskDetailView", () => {
 	});
 
 	test("清空上下文：点按钮弹确认 → 确认后调 resetContext(id) 并 toast", async () => {
-		schedulerState.tasks = [{ ...baseTask, contextEpoch: 2 }];
+		schedulerState.tasks = [{ ...baseTask, inheritContext: true, contextEpoch: 2 }];
 		schedulerState.selectedTaskId = "t1";
 		render(<TaskDetailView />);
 		expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
@@ -862,7 +871,7 @@ describe("TaskDetailView", () => {
 	});
 
 	test("清空上下文：取消确认不调用 resetContext", () => {
-		schedulerState.tasks = [{ ...baseTask }];
+		schedulerState.tasks = [{ ...baseTask, inheritContext: true }];
 		schedulerState.selectedTaskId = "t1";
 		render(<TaskDetailView />);
 		fireEvent.click(screen.getByTestId("task-context-reset-btn"));

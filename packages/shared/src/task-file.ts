@@ -19,7 +19,7 @@ export interface TaskFileData {
 	enabled: boolean;
 	/** 任务归属项目（全局化后任务文件自带归属，不再靠所在目录推断） */
 	projectId: string;
-	/** 是否继承上一次执行的上下文（仅 false 写盘，缺省即 true） */
+	/** 是否继承上一次执行的上下文（仅 true 写盘；缺省 false = 不继承，只有显式开启才继承） */
 	inheritContext?: boolean;
 	/** 上下文代际（仅 >1 写盘，缺省即 1） */
 	contextEpoch?: number;
@@ -102,9 +102,9 @@ export function serializeTaskFile(data: TaskFileData, prompt: string): string {
 		`agentId: ${JSON.stringify(data.agentId)}`,
 	];
 	if (data.model != null) lines.push(`model: ${JSON.stringify(data.model)}`);
-	// 两个新字段只在偏离默认值时写盘：false 才写继承开关，>1 才写代际，保持旧文件零噪音
-	if (data.inheritContext === false)
-		lines.push(`inheritContext: ${JSON.stringify(false)}`);
+	// 两个新字段只在偏离默认值时写盘：true 才写继承开关（缺省关），>1 才写代际，保持旧文件零噪音
+	if (data.inheritContext === true)
+		lines.push(`inheritContext: ${JSON.stringify(true)}`);
 	if (typeof data.contextEpoch === "number" && data.contextEpoch > 1)
 		lines.push(`contextEpoch: ${JSON.stringify(data.contextEpoch)}`);
 	lines.push(`projectId: ${JSON.stringify(data.projectId)}`);
@@ -173,7 +173,7 @@ export function parseTaskFile(
 		prompt,
 		enabled: candidate.enabled as boolean,
 		// 缺新字段的旧文件等价于继承开：非布尔已在 validateTaskData 拒绝，此处只需 !== false
-		inheritContext: candidate.inheritContext !== false,
+		inheritContext: candidate.inheritContext === true,
 		contextEpoch: isValidEpoch(candidate.contextEpoch)
 			? (candidate.contextEpoch as number)
 			: 1,
@@ -195,13 +195,13 @@ export const CONTEXT_INHERIT_PROMPT_PREFIX =
 /**
  * 计算本次执行的会话 id。
  * 继承开：固定用代际号（同一代际内持续累积上下文）；继承关：用时间戳，每次都是新会话。
- * inheritContext 为 undefined 时按继承开处理（兼容旧数据）。
+ * inheritContext 未设置（undefined）时按继承关处理（默认关，与加功能前行为一致）。
  */
 export function buildSchedulerSessionId(
 	task: Pick<ScheduledTask, "id" | "inheritContext" | "contextEpoch">,
 	now: number = Date.now(),
 ): string {
-	if (task.inheritContext === false) return `sched-${task.id}-${now}`;
+	if (task.inheritContext !== true) return `sched-${task.id}-${now}`;
 	const epoch = isValidEpoch(task.contextEpoch) ? task.contextEpoch! : 1;
 	return `sched-${task.id}-${epoch}`;
 }
@@ -211,7 +211,7 @@ export function buildContextInheritPrefix(
 	task: Pick<ScheduledTask, "inheritContext">,
 	hasHistory: boolean,
 ): string {
-	if (task.inheritContext === false) return "";
+	if (task.inheritContext !== true) return "";
 	return hasHistory ? CONTEXT_INHERIT_PROMPT_PREFIX : "";
 }
 

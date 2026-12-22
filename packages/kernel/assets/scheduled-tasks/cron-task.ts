@@ -29,8 +29,8 @@
  *   # 改时间 / 生效
  *   bun cron-task.ts set 每日巡检 time 10:00
  *   bun cron-task.ts set 每日巡检 im-push ch_企微,ct_123
- *   # 关闭上下文继承（每次执行都是全新会话）/ 清空上下文（代际+1，下次从新会话开始）
- *   bun cron-task.ts set 每日巡检 inheritContext false
+ *   # 打开上下文继承（默认关；开启后每次执行接着上一次的会话继续）/ 清空上下文（代际+1，下次从新会话开始）
+ *   bun cron-task.ts set 每日巡检 inheritContext true
  *   bun cron-task.ts reset-context 每日巡检
  *   bun cron-task.ts run 每日巡检
  *   bun cron-task.ts delete 每日巡检
@@ -75,9 +75,9 @@ function serializeTask(data: any, prompt: string): string {
 		`agentId: ${JSON.stringify(data.agentId)}`,
 	];
 	if (data.model != null) lines.push(`model: ${JSON.stringify(data.model)}`);
-	// 两个新字段只在偏离默认值时写盘：false 才写继承开关，>1 才写代际（与 shared/task-file.ts 同规则，旧文件零噪音）
-	if (data.inheritContext === false)
-		lines.push(`inheritContext: ${JSON.stringify(false)}`);
+	// 两个新字段只在偏离默认值时写盘：true 才写继承开关（缺省关），>1 才写代际（与 shared/task-file.ts 同规则，旧文件零噪音）
+	if (data.inheritContext === true)
+		lines.push(`inheritContext: ${JSON.stringify(true)}`);
 	if (typeof data.contextEpoch === "number" && data.contextEpoch > 1)
 		lines.push(`contextEpoch: ${JSON.stringify(data.contextEpoch)}`);
 	lines.push(
@@ -150,8 +150,8 @@ function parseTask(content: string, id: string, file: string): any {
 		throw new Error("schedule.time 必须是 HH:MM 格式（如 09:30，00-23:00-59）");
 	if (schedule.type === "custom" && !schedule.cronExpression)
 		throw new Error("schedule.type 为 custom 时 cronExpression 不能为空");
-	// 缺省归一（与 shared parseTaskFile 同口径）：继承开关缺省 true、代际缺省 1；
-	// 归一后 serializeTask 的省略规则天然不写默认行（true / 1 不落盘）
+	// 缺省归一（与 shared parseTaskFile 同口径）：继承开关缺省 false（默认不继承）、代际缺省 1；
+	// 归一后 serializeTask 的省略规则天然不写默认行（false / 1 不落盘）
 	return {
 		id,
 		file,
@@ -159,7 +159,7 @@ function parseTask(content: string, id: string, file: string): any {
 		projectId,
 		enabled: data.enabled ?? true,
 		prompt,
-		inheritContext: data.inheritContext !== false,
+		inheritContext: data.inheritContext === true,
 		contextEpoch:
 			typeof data.contextEpoch === "number" &&
 			Number.isInteger(data.contextEpoch) &&

@@ -55,8 +55,8 @@ export function TaskEditForm() {
 	// 工作目录默认选中「默认工作区」（__system__）；产品中工作区只有默认工作区与项目，无「默认」概念
 	const [projectId, setProjectId] = useState(SYSTEM_PROJECT_ID);
 	const [model, setModel] = useState("");
-	// 继承上次执行的上下文（默认开）
-	const [inheritContext, setInheritContext] = useState(true);
+	// 继承上次执行的上下文（默认关，只有用户主动打开才继承）
+	const [inheritContext, setInheritContext] = useState(false);
 
 	useEffect(() => {
 		if (!editingTask) return;
@@ -76,7 +76,7 @@ export function TaskEditForm() {
 		setProjectId(editingTask.projectId ?? SYSTEM_PROJECT_ID);
 		setModel(editingTask.model ?? "");
 		// 旧任务无该字段时按默认开处理
-		setInheritContext(editingTask.inheritContext !== false);
+		setInheritContext(editingTask.inheritContext === true);
 	}, [editingTask]);
 
 	// 新建模式：agent 列表晚于挂载回包时回填默认智能体；已选中（编辑回填）则不干预

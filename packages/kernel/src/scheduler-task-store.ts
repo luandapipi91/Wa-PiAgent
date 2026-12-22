@@ -345,7 +345,7 @@ export function createFolderTaskStore(deps: {
 			prompt: input.prompt,
 			enabled: input.enabled,
 			// 继承字段回填缺省值：创建响应与 GET 回读保持同一形状（前端存后不必再猜）
-			inheritContext: input.inheritContext ?? true,
+			inheritContext: input.inheritContext ?? false,
 			contextEpoch: input.contextEpoch ?? 1,
 			createdAt: Math.round(st.birthtimeMs || st.mtimeMs),
 			updatedAt: Math.round(st.mtimeMs),
@@ -369,7 +369,7 @@ export function createFolderTaskStore(deps: {
 		// 继承字段同一兑底：未传则回读原值（非布尔/非法代际已由 validateTaskData 拦截），
 		// 否则只改 name 的更新会把 inheritContext/contextEpoch 静默复位成默认值
 		// 注意 prev 是 findTaskById 的包装（{ task, projectId }），字段挂在 prev.task 上
-		const inheritContext = input.inheritContext ?? prev?.task.inheritContext ?? true;
+		const inheritContext = input.inheritContext ?? prev?.task.inheritContext ?? false;
 		const contextEpoch = input.contextEpoch ?? prev?.task.contextEpoch ?? 1;
 		// 保留原 createdAt（birthtime 不因覆盖写改变，但显式读回最稳）
 		await atomicWrite(

@@ -173,6 +173,13 @@ describe("ExecutionDetailView", () => {
 		expect(screen.queryByTestId("shared-session-notice")).toBeNull();
 	});
 
+	test("任务未设置 inheritContext（默认关）：有 sessionId 也不显示共享会话提示条", async () => {
+		apiGetMock.mockResolvedValueOnce({ messages: [] });
+		schedulerState.tasks = [{ id: "t1" }];
+		render(<ExecutionDetailView />);
+		expect(screen.queryByTestId("shared-session-notice")).toBeNull();
+	});
+
 	test("找不到对应任务（存量旧记录）：不显示共享会话提示条", async () => {
 		apiGetMock.mockResolvedValueOnce({ messages: [] });
 		schedulerState.tasks = [];

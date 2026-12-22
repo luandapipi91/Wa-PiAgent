@@ -30,7 +30,7 @@ enabled: true
   - monthly: `{"type":"monthly","time":"09:30","dayOfMonth":1}`
   - custom: `{"type":"custom","time":"00:00","cronExpression":"*/10 * * * *"}`
 - `agentId`：执行角色的智能体名（手动终端场景必填；agent 会话内未传 `--agent` 自动继承当前会话角色）；`model` 可选（providerSlug/modelId）
-- `inheritContext`：是否继承上次执行的上下文，缺省 true（false 时每次执行都是全新会话）
+- `inheritContext`：是否继承上次执行的上下文，缺省 false（不继承，每次执行都是全新会话）；设为 true 时继承
 - `contextEpoch`：上下文代际，清空一次 +1，缺省 1，一般不用手改
 - 正文支持 `$[技能名]` 技能标记和 `@im-push-to(机器人,联系人)` 推送标记
 

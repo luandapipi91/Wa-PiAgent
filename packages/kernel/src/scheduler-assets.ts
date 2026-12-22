@@ -29,7 +29,8 @@ import readmeSource from "../assets/scheduled-tasks/README.md" with {
 // 不再把「未触发」报成已触发（见 assets/scheduled-tasks/cron-task.ts run 分支）
 // v5：CLI 同步任务文件新字段 inheritContext/contextEpoch（serialize/parse/set 与 shared 同口径），
 // 新增 reset-context 子命令（内核在线走 REST 清理历史会话并 +1，离线仅递增代际）；README 补格式说明
-export const SCHEDULER_ASSET_VERSION = 5;
+// v6：「继承上下文」默认值由开改为关（未显式开启的任务每次执行都是全新会话）；CLI/README 同步缺省 false 的读写规则
+export const SCHEDULER_ASSET_VERSION = 6;
 
 const STAMP_CLI = `// wa-pi-cron-task-asset v${SCHEDULER_ASSET_VERSION}`;
 const STAMP_README = `<!-- wa-pi-scheduled-tasks-assets v${SCHEDULER_ASSET_VERSION} -->`;

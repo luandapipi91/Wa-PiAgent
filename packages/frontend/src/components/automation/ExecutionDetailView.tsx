@@ -66,7 +66,7 @@ export function ExecutionDetailView() {
 	// 所属任务的继承开关：关闭继承（或任务已删除/旧记录找不到任务）时，
 	// 每条记录都是独立会话，不能显示「共享会话」或上下文过长引导（假信息）
 	const task = tasks.find((t) => t.id === record.taskId);
-	const inheritContext = !!task && task.inheritContext !== false;
+	const inheritContext = !!task && task.inheritContext === true;
 
 	// 已取消（errorCode=scheduler.taskCancelled）走灰色 ⊘，与真正的失败区分
 	const { icon: statusIcon, color: statusColor } = recordVisual(record);

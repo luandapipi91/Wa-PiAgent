@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { ensureScheduledTasksAssets } from "../src/scheduler-assets";
+import { SCHEDULER_ASSET_VERSION, ensureScheduledTasksAssets } from "../src/scheduler-assets";
 import { parseTaskFile } from "@wa-pi/shared";
 
 let dir: string;
@@ -39,7 +39,7 @@ describe("ensureScheduledTasksAssets", () => {
 		await ensureScheduledTasksAssets(dir);
 		const cliPath = join(dir, "cron-task.ts");
 		// Windows 编辑器可能把首行改成 CRLF；版本戳比对需容错 \r
-		writeFileSync(cliPath, "// wa-pi-cron-task-asset v5\r\n自定义内容");
+		writeFileSync(cliPath, `// wa-pi-cron-task-asset v${SCHEDULER_ASSET_VERSION}\r\n自定义内容`);
 		await ensureScheduledTasksAssets(dir);
 		expect(readFileSync(cliPath, "utf8")).toContain("自定义内容");
 	});
@@ -690,8 +690,8 @@ describe("cron-task.ts CLI", () => {
 
 	// —— 上下文继承字段（inheritContext/contextEpoch）CLI 同步 ——
 
-	// set inheritContext false → 文件写行且其它字段不变；非 true/false 字面量 → 非零退出 + 中文提示
-	test("set inheritContext false 写入文件；非法值 yes 报错", async () => {
+	// set inheritContext：false 是缺省不写行、true 写入文件，其它字段不变；非 true/false 字面量 → 非零退出 + 中文提示
+	test("set inheritContext：false 不写行（缺省）、true 写入文件；非法值 yes 报错", async () => {
 		await ensureScheduledTasksAssets(dir);
 		const cli = join(dir, "cron-task.ts");
 		const file = join(dir, "tasks", "继承开关.md");
@@ -708,11 +708,16 @@ describe("cron-task.ts CLI", () => {
 		const ok = run(["set", "继承开关", "inheritContext", "false"]);
 		expect(ok.exitCode).toBe(0);
 		const md = readFileSync(file, "utf8");
-		expect(md).toContain("inheritContext: false");
+		expect(md).not.toContain("inheritContext");
 		// 其它字段（name/agentId/prompt）不受影响
 		expect(md).toContain('name: "继承开关"');
 		expect(md).toContain('agentId: "老角色"');
 		expect(md).toContain("原始指令");
+
+		// 显式 true 才写行
+		const on = run(["set", "继承开关", "inheritContext", "true"]);
+		expect(on.exitCode).toBe(0);
+		expect(readFileSync(file, "utf8")).toContain("inheritContext: true");
 
 		// 非法值：只接受字面 true/false
 		const bad = run(["set", "继承开关", "inheritContext", "yes"]);
@@ -786,7 +791,7 @@ describe("cron-task.ts CLI", () => {
 			updatedAt: 0,
 		});
 		expect(parsed.contextEpoch).toBe(3);
-		expect(parsed.inheritContext).toBe(true);
+		expect(parsed.inheritContext).toBe(false);
 	});
 
 	// 旧文件（无新字段）经任意 set 写回后不制造 inheritContext/contextEpoch 行（与 shared 同规零噪音）
