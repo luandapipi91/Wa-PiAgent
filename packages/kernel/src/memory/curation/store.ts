@@ -696,4 +696,80 @@ export class CurationStore {
     });
     tx();
   }
+
+  // ---- 生命周期治理（任务 5：retention.ts 编排用，规格 §4.3.1 来源删除口径、§4.4.5 生命周期规则）----
+
+  /**
+   * 来源删除传播候选：kind='knowledge'、origin='auto'、未锁定、未失效，
+   * 且至少有一条来源关联、且全部来源 id 都落在 deletedSourceIds 内。
+   * EXISTS 守卫排除无来源的知识（如 legacy 迁移行）——「全部来源都被删」的前提是有来源；
+   * 带 user / legacy_execution 来源的行因 source_id 不在会话 id 列表内，天然不入选。
+   */
+  listKnowledgeWithAllSourcesIn(deletedSourceIds: string[]): string[] {
+    if (deletedSourceIds.length === 0) return [];
+    const ph = deletedSourceIds.map(() => "?").join(",");
+    const rows = this.db
+      .query(
+        `SELECT m.id FROM memories m
+         WHERE m.kind = 'knowledge' AND m.origin = 'auto' AND IFNULL(m.locked, 0) = 0
+           AND m.invalidated_at IS NULL
+           AND EXISTS (SELECT 1 FROM memory_sources s WHERE s.memory_id = m.id)
+           AND NOT EXISTS (
+             SELECT 1 FROM memory_sources s WHERE s.memory_id = m.id
+               AND s.source_id NOT IN (${ph})
+           )`,
+      )
+      .all(...deletedSourceIds) as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  }
+
+  /** 因 source_deleted 失效、且至少有一条来源 id 落在 restoredSourceIds 内的知识 id */
+  listSourceDeletedKnowledgeHitBy(restoredSourceIds: string[]): string[] {
+    if (restoredSourceIds.length === 0) return [];
+    const ph = restoredSourceIds.map(() => "?").join(",");
+    const rows = this.db
+      .query(
+        `SELECT DISTINCT m.id FROM memories m
+         JOIN memory_sources s ON s.memory_id = m.id
+         WHERE m.kind = 'knowledge' AND m.invalidated_at IS NOT NULL
+           AND m.invalidated_reason = 'source_deleted'
+           AND s.source_id IN (${ph})`,
+      )
+      .all(...restoredSourceIds) as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  }
+
+  /** 撤销失效：清 invalidated_at / invalidated_reason（来源会话从回收站恢复时；正文与 FTS 不动） */
+  uninvalidateKnowledge(id: string): void {
+    this.db.run("UPDATE memories SET invalidated_at = NULL, invalidated_reason = NULL WHERE id = ?", [id]);
+  }
+
+  /**
+   * 剪除陈旧会话摘要：status='extracted'、updated_at 早于 cutoff 且近 30 天无使用 → status='pruned'。
+   * 只动摘要行，原始会话 jsonl 不删（规格：记忆系统不主动删原始会话）；返回剪除条数。
+   */
+  pruneStaleSessions(cutoff: number, now: number): number {
+    const res = this.db.run(
+      `UPDATE memory_sessions SET status = 'pruned', updated_at = ?
+       WHERE status = 'extracted' AND updated_at < ?
+         AND (last_used_at IS NULL OR last_used_at < ?)`,
+      [now, cutoff, cutoff],
+    );
+    return res.changes;
+  }
+
+  /**
+   * 归档陈旧自动知识：origin='auto'、未锁定、未归档、未失效，
+   * 且 MAX(last_used_at, updated_at, created_at) 全部早于 cutoff → archived=1（可恢复的软动作）；返回条数。
+   */
+  archiveStaleKnowledge(cutoff: number, now: number): number {
+    const res = this.db.run(
+      `UPDATE memories SET archived = 1, archived_at = ?
+       WHERE kind = 'knowledge' AND origin = 'auto' AND IFNULL(locked, 0) = 0
+         AND IFNULL(archived, 0) = 0 AND invalidated_at IS NULL
+         AND MAX(IFNULL(last_used_at, 0), updated_at, created_at) < ?`,
+      [now, cutoff],
+    );
+    return res.changes;
+  }
 }
