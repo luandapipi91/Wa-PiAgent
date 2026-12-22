@@ -1,4 +1,5 @@
 ## 2026-12-22
+- feat(memory): 整理存储层——新增 curation/constants.ts（画像/摘要/注入上限、提取空闲与批量、原料与知识保留期、连续失败暂停阈值）与 curation/types.ts（文档/会话/运行/任务状态等记录类型）；curation/store.ts 的 CurationStore 提供文档 UPSERT（revision 自增）、会话 UPSERT（冲突更新不新增行）、运行 start/finish（进行中 running → 四种终态）、修订快照（docs + knowledge 全集 + sources，knowledge 不含 embedding 派生列）与恢复（单事务回滚，用户备注 doc_key 以 :notes 结尾永不被覆盖，knowledge 只恢复内容九字段保留热度统计，同步 memories_fts）及来源关联整组替换、内置任务状态单行读写；单测 memory-curation-store.test.ts 8 例 76 断言
 - feat(memory): 记忆库 schema v4——memories 补 origin/locked/invalidated_at/invalidated_reason 四列，新建 memory_sources/memory_docs/memory_sessions/memory_runs/memory_revisions/memory_task_state 六张表；v3→v4 迁移把画像合并进 global:profile 文档初稿并归档原行、未归档知识标 origin=legacy、每条执行衍生 legacy 会话（待提取）、初始化内置任务状态单行；迁移前整库备份 <db>.pre-v4.bak，备份逻辑抽成可复用的 backupDb(db, suffix)
 - change(scheduler): 「继承上下文」默认值由开改为关——未显式开启的任务（含存量任务与新建任务）每次执行都是全新会话，只有手动打开「继承上次执行的上下文」的任务才继承；任务文件里已显式写 true/false 的任务不受影响，缺省任务首次打开继承时代际 +1（不接上此前按默认开跑出的旧会话）
 - chore(release): 0.13.13 物料——版本号 0.13.12→0.13.13；RELEASE_NOTES.md 与 version-history.json 首条按 v0.13.12..HEAD 的用户可感知改动写本次内容（定时任务暂停/恢复、上下文继承（默认关）与清空上下文；删除任务连带清理历史执行会话）

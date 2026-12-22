@@ -1,0 +1,571 @@
+// 整理的存储层：文档 / 会话 / 运行 / 修订 / 任务状态的唯一读写入口。
+//
+// 表结构来自 schema v4 的六张新表（memory_docs / memory_sessions / memory_runs /
+// memory_revisions / memory_task_state / memory_sources），DAO 风格与 dao.ts 一致：
+// Database + 手工 snake_case → camelCase 映射，不走 ORM。
+//
+// FTS 约束（见 dao.ts 顶部）：本层 restoreRevision 会直接改写 / 删除 / 补插
+// memories 的 knowledge 行（content/title/tags），每处都必须同步 memories_fts，
+// 否则 bm25 / 子串检索与真实行漂移。
+import type { Database, SQLQueryBindings } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
+import { bigram } from "../bigram";
+import type {
+  MemoryDocRecord,
+  MemoryRunRecord,
+  MemorySessionRecord,
+  MemorySessionStatus,
+  MemoryTaskState,
+} from "./types";
+
+/** 修订快照结构（memory_revisions.snapshot 的 JSON 形态；列名保持 DB 原样） */
+interface RevisionSnapshot {
+  docs: Array<{
+    doc_key: string;
+    scope: string;
+    project_id: string | null;
+    content: string;
+    updated_at: number;
+    revision: number;
+    model: string | null;
+    prompt_version: string | null;
+  }>;
+  knowledge: Array<{
+    id: string;
+    target: string | null;
+    scope: string | null;
+    project_id: string | null;
+    content: string;
+    title: string;
+    tags: string | null;
+    source: string | null;
+    created_at: number | null;
+    updated_at: number;
+    archived: number | null;
+    archived_at: number | null;
+    origin: string | null;
+    locked: number | null;
+    invalidated_at: number | null;
+    invalidated_reason: string | null;
+  }>;
+  sources: Array<{ memory_id: string; source_type: string; source_id: string }>;
+}
+
+/** memory_task_state 行缺失时的默认值（与 DDL DEFAULT 对齐） */
+const DEFAULT_TASK_STATE: MemoryTaskState = {
+  paused: false,
+  curationModel: null,
+  lastScanAt: null,
+  nextScanAt: null,
+  lastSuccessAt: null,
+  consecutiveFailures: 0,
+  lastError: null,
+  consolidationCursor: null,
+};
+
+/** 用户手写备注文档：回滚永不覆盖（restore 两侧都跳过） */
+function isNotesDoc(docKey: string): boolean {
+  return docKey.endsWith(":notes");
+}
+
+interface RawDocRow {
+  doc_key: string;
+  scope: string;
+  project_id: string | null;
+  content: string;
+  updated_at: number;
+  revision: number;
+  model: string | null;
+  prompt_version: string | null;
+}
+
+function toDoc(r: RawDocRow): MemoryDocRecord {
+  return {
+    docKey: r.doc_key,
+    scope: r.scope as MemoryDocRecord["scope"],
+    projectId: r.project_id,
+    content: r.content,
+    updatedAt: r.updated_at,
+    revision: r.revision,
+    model: r.model,
+    promptVersion: r.prompt_version,
+  };
+}
+
+interface RawSessionRow {
+  session_id: string;
+  source_type: string;
+  source_ref: string | null;
+  project_id: string | null;
+  status: string;
+  raw_memory: string;
+  session_summary: string;
+  keywords: string;
+  extracted_through: string | null;
+  usage_count: number;
+  last_used_at: number | null;
+  model: string | null;
+  prompt_version: string | null;
+  error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function toSession(r: RawSessionRow): MemorySessionRecord {
+  return {
+    sessionId: r.session_id,
+    sourceType: r.source_type as MemorySessionRecord["sourceType"],
+    sourceRef: r.source_ref ?? "",
+    projectId: r.project_id,
+    status: r.status as MemorySessionStatus,
+    rawMemory: r.raw_memory,
+    sessionSummary: r.session_summary,
+    keywords: r.keywords,
+    extractedThrough: r.extracted_through,
+    usageCount: r.usage_count,
+    lastUsedAt: r.last_used_at,
+    model: r.model,
+    promptVersion: r.prompt_version,
+    error: r.error,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+interface RawTaskRow {
+  paused: number;
+  curation_model: string | null;
+  last_scan_at: number | null;
+  next_scan_at: number | null;
+  last_success_at: number | null;
+  consecutive_failures: number;
+  last_error: string | null;
+  consolidation_cursor: string | null;
+}
+
+function toTask(r: RawTaskRow): MemoryTaskState {
+  return {
+    paused: r.paused === 1,
+    curationModel: r.curation_model,
+    lastScanAt: r.last_scan_at,
+    nextScanAt: r.next_scan_at,
+    lastSuccessAt: r.last_success_at,
+    consecutiveFailures: r.consecutive_failures,
+    lastError: r.last_error,
+    consolidationCursor: r.consolidation_cursor,
+  };
+}
+
+export class CurationStore {
+  constructor(private db: Database) {}
+
+  // ---- 文档（memory_docs）----
+
+  getDoc(docKey: string): MemoryDocRecord | null {
+    const r = this.db.query("SELECT * FROM memory_docs WHERE doc_key = ?").get(docKey) as RawDocRow | null;
+    return r ? toDoc(r) : null;
+  }
+
+  listDocs(scope: "global" | "project", projectId: string | null): MemoryDocRecord[] {
+    const rows =
+      scope === "global"
+        ? (this.db.query("SELECT * FROM memory_docs WHERE scope = 'global' ORDER BY doc_key").all() as RawDocRow[])
+        : (this.db
+            .query("SELECT * FROM memory_docs WHERE scope = 'project' AND project_id IS ? ORDER BY doc_key")
+            .all(projectId) as RawDocRow[]);
+    return rows.map(toDoc);
+  }
+
+  /** 新增或更新文档；revision 在原值上 +1（首写为 1），updated_at 取当前时间 */
+  upsertDoc(input: {
+    docKey: string;
+    scope: "global" | "project";
+    projectId: string | null;
+    content: string;
+    model: string | null;
+    promptVersion: string | null;
+  }): MemoryDocRecord {
+    this.db.run(
+      `INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision, model, prompt_version)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+       ON CONFLICT(doc_key) DO UPDATE SET
+         scope = excluded.scope,
+         project_id = excluded.project_id,
+         content = excluded.content,
+         updated_at = excluded.updated_at,
+         revision = memory_docs.revision + 1,
+         model = excluded.model,
+         prompt_version = excluded.prompt_version`,
+      [
+        input.docKey,
+        input.scope,
+        input.projectId,
+        input.content,
+        Date.now(),
+        input.model,
+        input.promptVersion,
+      ],
+    );
+    return this.getDoc(input.docKey)!;
+  }
+
+  // ---- 任务状态（memory_task_state 单行，id=1）----
+
+  getTaskState(): MemoryTaskState {
+    const r = this.db.query("SELECT * FROM memory_task_state WHERE id = 1").get() as RawTaskRow | null;
+    return r ? toTask(r) : { ...DEFAULT_TASK_STATE };
+  }
+
+  /** 读出当前值合并 patch 后整行 UPSERT；返回合并后的状态 */
+  updateTaskState(patch: Partial<MemoryTaskState>): MemoryTaskState {
+    const next: MemoryTaskState = { ...this.getTaskState(), ...patch };
+    this.db.run(
+      `INSERT INTO memory_task_state
+         (id, paused, curation_model, last_scan_at, next_scan_at, last_success_at, consecutive_failures, last_error, consolidation_cursor)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         paused = excluded.paused,
+         curation_model = excluded.curation_model,
+         last_scan_at = excluded.last_scan_at,
+         next_scan_at = excluded.next_scan_at,
+         last_success_at = excluded.last_success_at,
+         consecutive_failures = excluded.consecutive_failures,
+         last_error = excluded.last_error,
+         consolidation_cursor = excluded.consolidation_cursor`,
+      [
+        next.paused ? 1 : 0,
+        next.curationModel,
+        next.lastScanAt,
+        next.nextScanAt,
+        next.lastSuccessAt,
+        next.consecutiveFailures,
+        next.lastError,
+        next.consolidationCursor,
+      ],
+    );
+    return next;
+  }
+
+  // ---- 原料层会话（memory_sessions）----
+
+  getSession(sessionId: string): MemorySessionRecord | null {
+    const r = this.db.query("SELECT * FROM memory_sessions WHERE session_id = ?").get(sessionId) as RawSessionRow | null;
+    return r ? toSession(r) : null;
+  }
+
+  listSessions(opts: { status?: MemorySessionStatus; projectId?: string; limit?: number } = {}): MemorySessionRecord[] {
+    const clauses: string[] = [];
+    const params: SQLQueryBindings[] = [];
+    if (opts.status) {
+      clauses.push("status = ?");
+      params.push(opts.status);
+    }
+    if (opts.projectId) {
+      clauses.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = typeof opts.limit === "number" && opts.limit > 0 ? ` LIMIT ${Math.floor(opts.limit)}` : "";
+    const rows = this.db
+      .query(`SELECT * FROM memory_sessions ${where} ORDER BY updated_at DESC${limit}`)
+      .all(...params) as RawSessionRow[];
+    return rows.map(toSession);
+  }
+
+  /** 主键冲突时整行更新（created_at 保留首写值，updated_at 走传入值） */
+  upsertSession(rec: MemorySessionRecord): void {
+    this.db.run(
+      `INSERT INTO memory_sessions
+         (session_id, source_type, source_ref, project_id, status, raw_memory, session_summary,
+          keywords, extracted_through, usage_count, last_used_at, model, prompt_version, error, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         source_type = excluded.source_type,
+         source_ref = excluded.source_ref,
+         project_id = excluded.project_id,
+         status = excluded.status,
+         raw_memory = excluded.raw_memory,
+         session_summary = excluded.session_summary,
+         keywords = excluded.keywords,
+         extracted_through = excluded.extracted_through,
+         usage_count = excluded.usage_count,
+         last_used_at = excluded.last_used_at,
+         model = excluded.model,
+         prompt_version = excluded.prompt_version,
+         error = excluded.error,
+         updated_at = excluded.updated_at`,
+      [
+        rec.sessionId,
+        rec.sourceType,
+        rec.sourceRef,
+        rec.projectId,
+        rec.status,
+        rec.rawMemory,
+        rec.sessionSummary,
+        rec.keywords,
+        rec.extractedThrough,
+        rec.usageCount,
+        rec.lastUsedAt,
+        rec.model,
+        rec.promptVersion,
+        rec.error,
+        rec.createdAt,
+        rec.updatedAt,
+      ],
+    );
+  }
+
+  // ---- 整理运行（memory_runs）----
+
+  /**
+   * 开启一次整理运行。进行中落库为 'running'（TEXT 列无 CHECK 约束，TS 层 cast
+   * 以不扩充简报规定的四种终态联合类型）；finishRun 后落到终态之一。
+   */
+  startRun(trigger: MemoryRunRecord["trigger"], model: string | null, promptVersion: string): MemoryRunRecord {
+    const id = randomUUID();
+    const startedAt = Date.now();
+    this.db.run(
+      `INSERT INTO memory_runs (id, trigger, started_at, status, model, prompt_version)
+       VALUES (?, ?, ?, 'running', ?, ?)`,
+      [id, trigger, startedAt, model, promptVersion],
+    );
+    return {
+      id,
+      trigger,
+      startedAt,
+      finishedAt: null,
+      status: "running" as MemoryRunRecord["status"],
+      sessionsProcessed: 0,
+      tokensIn: 0,
+      tokensOut: 0,
+      model,
+      promptVersion,
+      revisionId: null,
+      error: null,
+    };
+  }
+
+  /** 按 patch 更新运行终态字段（只动传入的字段） */
+  finishRun(id: string, patch: Partial<MemoryRunRecord>): void {
+    const map: Array<[keyof MemoryRunRecord, string]> = [
+      ["finishedAt", "finished_at"],
+      ["status", "status"],
+      ["sessionsProcessed", "sessions_processed"],
+      ["tokensIn", "tokens_in"],
+      ["tokensOut", "tokens_out"],
+      ["model", "model"],
+      ["promptVersion", "prompt_version"],
+      ["revisionId", "revision_id"],
+      ["error", "error"],
+    ];
+    const sets: string[] = [];
+    const params: SQLQueryBindings[] = [];
+    for (const [key, col] of map) {
+      if (patch[key] !== undefined) {
+        sets.push(`${col} = ?`);
+        params.push(patch[key] as SQLQueryBindings);
+      }
+    }
+    if (sets.length === 0) return;
+    this.db.run(`UPDATE memory_runs SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
+  }
+
+  // ---- 修订快照（memory_revisions）----
+
+  /**
+   * 对 docs 全集 + knowledge 全集（含归档 / 失效行）+ sources 全集拍快照。
+   * knowledge 的 SELECT 刻意不含 embedding / embed_meta：BLOB 无法 JSON 序列化，
+   * 且向量是派生数据——恢复后置 NULL 由后台任务重算（与 dao.updateContent 的失效策略一致）。
+   */
+  createRevision(
+    kind: "consolidation" | "manual" | "rollback" | "migration",
+    meta: { runId?: string | null; model?: string | null; promptVersion?: string | null } = {},
+  ): string {
+    const id = randomUUID();
+    const docs = this.db.query("SELECT * FROM memory_docs").all() as RevisionSnapshot["docs"];
+    const knowledge = this.db
+      .query(
+        `SELECT id, target, scope, project_id, content, title, tags, source,
+                created_at, updated_at, archived, archived_at, origin, locked,
+                invalidated_at, invalidated_reason
+           FROM memories WHERE kind = 'knowledge'`,
+      )
+      .all() as RevisionSnapshot["knowledge"];
+    const sources = this.db.query("SELECT * FROM memory_sources").all() as RevisionSnapshot["sources"];
+    const snapshot = JSON.stringify({ docs, knowledge, sources } satisfies RevisionSnapshot);
+    this.db.run(
+      `INSERT INTO memory_revisions (id, created_at, kind, run_id, model, prompt_version, snapshot)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, Date.now(), kind, meta.runId ?? null, meta.model ?? null, meta.promptVersion ?? null, snapshot],
+    );
+    return id;
+  }
+
+  listRevisions(): Array<{
+    id: string;
+    createdAt: number;
+    kind: string;
+    runId: string | null;
+    model: string | null;
+    promptVersion: string | null;
+  }> {
+    const rows = this.db
+      .query("SELECT id, created_at, kind, run_id, model, prompt_version FROM memory_revisions ORDER BY created_at DESC")
+      .all() as Array<{ id: string; created_at: number; kind: string; run_id: string | null; model: string | null; prompt_version: string | null }>;
+    return rows.map((r) => ({
+      id: r.id,
+      createdAt: r.created_at,
+      kind: r.kind,
+      runId: r.run_id,
+      model: r.model,
+      promptVersion: r.prompt_version,
+    }));
+  }
+
+  /**
+   * 回滚到快照：一个事务里恢复 memory_docs、knowledge 行与 memory_sources。
+   * - docs：清理快照之外的非 notes 行，再重插快照中的非 notes 行；
+   *   用户备注（doc_key 以 :notes 结尾）永不覆盖——既不更新也不删除。
+   * - knowledge：清理快照之外新增的行；存在行只恢复内容九字段（content/title/tags/
+   *   locked/origin/invalidated_at/invalidated_reason/archived/archived_at/updated_at），
+   *   保留 use_count / last_used_at / created_at 等现场统计；快照有而当前缺失的行整行补插。
+   * - sources：整表替换成快照。
+   */
+  restoreRevision(id: string): void {
+    const row = this.db.query("SELECT snapshot FROM memory_revisions WHERE id = ?").get(id) as {
+      snapshot: string;
+    } | null;
+    if (!row) throw new Error(`修订不存在：${id}`);
+    let snap: RevisionSnapshot;
+    try {
+      snap = JSON.parse(row.snapshot) as RevisionSnapshot;
+    } catch {
+      throw new Error(`修订快照损坏（非合法 JSON）：${id}`);
+    }
+    if (!Array.isArray(snap.docs) || !Array.isArray(snap.knowledge) || !Array.isArray(snap.sources)) {
+      throw new Error(`修订快照损坏（结构不完整）：${id}`);
+    }
+
+    const tx = this.db.transaction(() => {
+      // ① 文档：非 notes 的先清后插，notes 原样保留
+      this.db.run("DELETE FROM memory_docs WHERE doc_key NOT LIKE '%:notes'");
+      for (const d of snap.docs) {
+        if (isNotesDoc(d.doc_key)) continue;
+        this.db.run(
+          `INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision, model, prompt_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [d.doc_key, d.scope, d.project_id ?? null, d.content, d.updated_at, d.revision, d.model ?? null, d.prompt_version ?? null],
+        );
+      }
+
+      // ② 知识行：先清快照之外的新增行（连带清 FTS），再逐行恢复
+      const snapIds = snap.knowledge.map((k) => k.id);
+      const removed =
+        snapIds.length > 0
+          ? (this.db
+              .query(`SELECT id FROM memories WHERE kind = 'knowledge' AND id NOT IN (${snapIds.map(() => "?").join(",")})`)
+              .all(...snapIds) as Array<{ id: string }>)
+          : (this.db.query("SELECT id FROM memories WHERE kind = 'knowledge'").all() as Array<{ id: string }>);
+      for (const r of removed) {
+        this.db.run("DELETE FROM memories_fts WHERE memory_id = ?", [r.id]);
+      }
+      if (snapIds.length > 0) {
+        this.db.run(
+          `DELETE FROM memories WHERE kind = 'knowledge' AND id NOT IN (${snapIds.map(() => "?").join(",")})`,
+          snapIds,
+        );
+      } else {
+        this.db.run("DELETE FROM memories WHERE kind = 'knowledge'");
+      }
+
+      for (const k of snap.knowledge) {
+        const res = this.db.run(
+          `UPDATE memories SET content = ?, title = ?, tags = ?, locked = ?, origin = ?,
+                  invalidated_at = ?, invalidated_reason = ?, archived = ?, archived_at = ?, updated_at = ?
+            WHERE id = ?`,
+          [
+            k.content,
+            k.title,
+            k.tags ?? "",
+            k.locked ?? 0,
+            k.origin ?? "auto",
+            k.invalidated_at ?? null,
+            k.invalidated_reason ?? null,
+            k.archived ?? 0,
+            k.archived_at ?? null,
+            k.updated_at,
+            k.id,
+          ],
+        );
+        if (res.changes === 0) {
+          // 快照有而当前缺失：整行补插（embedding / embed_meta 置 NULL，后台重算）
+          this.db.run(
+            `INSERT INTO memories
+               (id, kind, target, scope, project_id, content, title, tags, source,
+                created_at, updated_at, last_used_at, use_count, archived, archived_at,
+                embedding, embed_meta, origin, locked, invalidated_at, invalidated_reason)
+             VALUES (?, 'knowledge', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
+            [
+              k.id,
+              k.target ?? "memory",
+              k.scope ?? "global",
+              k.project_id ?? null,
+              k.content,
+              k.title,
+              k.tags ?? "",
+              k.source ?? "agent",
+              k.created_at ?? k.updated_at,
+              k.updated_at,
+              k.archived ?? 0,
+              k.archived_at ?? null,
+              k.origin ?? "auto",
+              k.locked ?? 0,
+              k.invalidated_at ?? null,
+              k.invalidated_reason ?? null,
+            ],
+          );
+        }
+        // 恢复后的正文重建 FTS（与 dao.syncFts 同构：bigram(title content tags)）
+        this.db.run("DELETE FROM memories_fts WHERE memory_id = ?", [k.id]);
+        this.db.run("INSERT INTO memories_fts (body, memory_id) VALUES (?, ?)", [
+          bigram(`${k.title} ${k.content} ${k.tags ?? ""}`),
+          k.id,
+        ]);
+      }
+
+      // ③ 来源关联：整表替换
+      this.db.run("DELETE FROM memory_sources");
+      for (const s of snap.sources) {
+        this.db.run(
+          "INSERT OR IGNORE INTO memory_sources (memory_id, source_type, source_id) VALUES (?, ?, ?)",
+          [s.memory_id, s.source_type, s.source_id],
+        );
+      }
+    });
+    tx();
+  }
+
+  // ---- 来源关联（memory_sources）----
+
+  getSources(memoryId: string): Array<{ type: string; id: string }> {
+    // 按 rowid（写入顺序）返回：与 setSources 传入顺序、快照顺序保持一致
+    const rows = this.db
+      .query("SELECT source_type, source_id FROM memory_sources WHERE memory_id = ? ORDER BY rowid")
+      .all(memoryId) as Array<{ source_type: string; source_id: string }>;
+    return rows.map((r) => ({ type: r.source_type, id: r.source_id }));
+  }
+
+  /** 整组替换该记忆的来源关联（旧关联全部清掉） */
+  setSources(memoryId: string, sources: Array<{ type: string; id: string }>): void {
+    const tx = this.db.transaction(() => {
+      this.db.run("DELETE FROM memory_sources WHERE memory_id = ?", [memoryId]);
+      for (const s of sources) {
+        this.db.run(
+          "INSERT OR IGNORE INTO memory_sources (memory_id, source_type, source_id) VALUES (?, ?, ?)",
+          [memoryId, s.type, s.id],
+        );
+      }
+    });
+    tx();
+  }
+}
