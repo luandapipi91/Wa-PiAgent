@@ -2,6 +2,9 @@ import { ConfigStore } from "./config-store";
 import { detectBash } from "./shell-detect";
 import { createCascadingProjectStore } from "./subagent-cascade-store";
 import { createMemoryAwareProjectStore } from "./memory/curation/project-hooks";
+import { MemoryCurationService } from "./memory/curation/service";
+import { createPiCurationModelRunner } from "./memory/curation/model-adapter";
+import { readSessionHistory } from "./session-history";
 import { ProviderStore } from "./provider-store";
 import { syncCompactionOverrides } from "./compaction-overrides";
 import { AgentManager, IDLE_REAP_THRESHOLD_MS } from "./agent-manager";
@@ -86,6 +89,7 @@ import {
 	SYSTEM_PROJECT_CWD,
 	SYSTEM_PROJECT_ID,
 	PROMPTS_FILE,
+	PROJECTS_FILE,
 	SUBAGENT_OVERRIDES_FILE,
 	SCHEDULED_TASKS_FILE,
 	EXECUTION_RECORDS_FILE,
@@ -95,8 +99,9 @@ import {
 } from "@wa-pi/shared";
 import { KernelError, toKernelPayload } from "./kernel-error";
 import { restoreWatchers } from "./knowledge/watcher";
-import type { ExecutionRecord, ScheduledTask, PushResult } from "@wa-pi/shared";
+import type { ExecutionRecord, ScheduledTask, PushResult, SessionEntity } from "@wa-pi/shared";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { WSServerEvent } from "@wa-pi/shared";
@@ -122,6 +127,113 @@ async function ensureWebSearchConfig(waPiDir: string): Promise<void> {
 		await writeFile(configPath, JSON.stringify(config) + "\n", "utf8");
 	} catch {
 		/* 静默忽略 */
+	}
+}
+
+/**
+ * 最近一次本地交互会话实际使用的模型（同步读，整理任务低频调用）。
+ * 规格语音（4.4.6）：curationModel=null 时后端解析顺序①：从会话记录读最近一次
+ * 本地交互会话（非 IM/定时、未删除、非占位）实际使用的模型——读该会话 jsonl 中
+ * 最后一条成功 assistant 消息的 provider/model。取不到（无会话/文件缺失/损坏）
+ * 返回 null，由 resolveCurationModel 退回调度器兑底（首个 provider 首模型）。
+ */
+function readLastInteractiveModelSync(): string | null {
+	try {
+		const data = JSON.parse(readFileSync(PROJECTS_FILE, "utf8")) as {
+			sessions?: SessionEntity[];
+		};
+		const latest = (data.sessions ?? [])
+			.filter(
+				(s) =>
+					s.deletedAt === undefined &&
+					s.placeholder !== true &&
+					s.source !== "im" &&
+					s.source !== "scheduler",
+			)
+			.sort((a, b) => b.lastActivity - a.lastActivity)[0];
+		if (!latest) return null;
+		let found: string | null = null;
+		for (const line of readFileSync(latest.piSessionFile, "utf8").split("\n")) {
+			if (!line.trim()) continue;
+			try {
+				const e = JSON.parse(line) as {
+					type?: string;
+					message?: { role?: string; provider?: unknown; model?: unknown; stopReason?: unknown };
+				};
+				const m = e.message;
+				if (
+					e.type === "message" &&
+					m?.role === "assistant" &&
+					m.stopReason !== "error" &&
+					typeof m.provider === "string" &&
+					typeof m.model === "string"
+				) {
+					found = `${m.provider}/${m.model}`;
+				}
+			} catch {
+				/* 坏行跳过 */
+			}
+		}
+		return found;
+	} catch {
+		return null; // projects.json / jsonl 缺失或损坏：降级为未知，由兑底顺序接管
+	}
+}
+
+/**
+ * 生产 SessionReader（整理任务的 readSessionTranscript deps）。
+ * - 普通会话：projectStore 查会话记录 → readSessionHistory 读当前分支消息
+ *   （压缩感知）→ 拼 "role: 正文" 文本；来源按会话 source 归类；
+ * - legacy 原料行（sessionId 以 legacy: 开头）：ref 是旧 execution memory id，
+ *   正文直读 memories 表；来源归 scheduler（非本地交互，不作画像候选）。
+ * 任何失败（文件缺失/损坏/无正文）返回 null，调用方跳过该候选，不写库。
+ */
+async function readCurationTranscript(
+	sessionId: string,
+	ref: string,
+	projectStore: { load(): Promise<{ sessions: SessionEntity[] }> },
+): Promise<{
+	content: string;
+	source: "interactive" | "scheduler" | "im";
+	projectId: string;
+} | null> {
+	try {
+		if (sessionId.startsWith("legacy:")) {
+			const row = openMemoryDb(WA_PI_DIR)
+				.query("SELECT content, project_id FROM memories WHERE id = ? AND kind = 'execution'")
+				.get(ref) as { content: string; project_id: string | null } | null;
+			if (!row?.content?.trim()) return null;
+			return {
+				content: String(row.content),
+				source: "scheduler",
+				projectId: row.project_id ?? "",
+			};
+		}
+		const { sessions } = await projectStore.load();
+		const s = sessions.find((x) => x.id === sessionId);
+		if (!s) return null;
+		const msgs = await readSessionHistory(ref || s.piSessionFile);
+		const lines: string[] = [];
+		for (const m of msgs) {
+			const c = (m as { content?: unknown }).content;
+			const body =
+				typeof c === "string"
+					? c
+					: Array.isArray(c)
+						? c
+							.filter((x: { type?: string }) => x?.type === "text")
+							.map((x: { text?: string }) => x.text ?? "")
+							.join("\n")
+						: "";
+			if (!body.trim()) continue;
+			lines.push(`${m.role}: ${body}`);
+		}
+		const content = lines.join("\n\n");
+		if (!content.trim()) return null;
+		const source = s.source === "im" ? "im" : s.source === "scheduler" ? "scheduler" : "interactive";
+		return { content, source, projectId: s.projectId };
+	} catch {
+		return null;
 	}
 }
 
@@ -1181,6 +1293,29 @@ export async function startKernel(opts?: {
 		() => void runAutoArchive(),
 		ARCHIVE_CHECK_INTERVAL_MS,
 	);
+
+	// —— 内置记忆整理任务（规格 §4.4.1：默认开启/可暂停/不可删除，固定 id memory-curation）——
+	// 生产 deps：模型调用走 pi-ai 通路（model-adapter，凭证 = auth.json + providers.json）;
+	// 记忆库打不开（磁盘满/库损坏）时降级不注册：整理缺席只停写入侧，不影响注入与检索。
+	let curationService: MemoryCurationService | undefined;
+	try {
+		curationService = new MemoryCurationService({
+			db: openMemoryDb(WA_PI_DIR),
+			projectStore,
+			modelRunner: createPiCurationModelRunner({
+				loadProviders: () => providerStore.load(),
+			}),
+			loadProviders: () => providerStore.load(),
+			getLastInteractiveModel: readLastInteractiveModelSync,
+			readSessionTranscript: (sessionId, ref) =>
+				readCurationTranscript(sessionId, ref, projectStore),
+		});
+		// 启动延迟补偿扫描 + 每小时定时扫描（service 内部自带 startupDelayMs=30s 延迟）
+		curationService.start();
+		console.log(`[kernel] 内置任务已就绪: ${curationService.name}(${curationService.id})`);
+	} catch (err) {
+		console.warn("[kernel] 记忆整理任务注册失败（不影响启动）:", err);
+	}
 // 后台任务日志定期清理：启动后立即一次，之后每小时一次。删除 3 天前已结束任务的 .log，
 // 记录（JSON）保留并标 outputPrunedAt（界面据此隐藏「查看输出」）；运行中的不动。
 const BACKGROUND_LOG_RETENTION_MS = 3 * 24 * 60 * 60 * 1000; // 3 天
@@ -1213,6 +1348,7 @@ const bgLogPruneTimer = setInterval(
 	const releaseKernelResources = async (reason: string) => {
 		clearInterval(reapTimer);
 		clearInterval(archiveTimer); // 回收站自动归档
+		curationService?.stop(); // 停内置记忆整理任务的启动延迟/定时扫描
 		clearInterval(bgLogPruneTimer); // 后台任务日志清理
 		stopProxyWatch();
 		eventThrottle.dispose();
