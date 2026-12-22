@@ -93,7 +93,7 @@ test("createRevision/restoreRevision：恢复文档与知识字段，notes 不�
 
     const revId = store.createRevision("consolidation", { runId: "run-1", model: "glm-5", promptVersion: "v1" });
 
-    // 破坏现场：改文档、写用户备注、改知识内容并标归档、新增知识行、新增来源
+    // 破坏现场：改文档、写用户备注、改知识内容并标归档、新增知识行（非 locked + locked=1）、新增来源
     store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "画像 v2", model: "m2", promptVersion: "p2" });
     store.upsertDoc({ docKey: "global:notes", scope: "global", projectId: null, content: "用户手写备注", model: null, promptVersion: null });
     db.run("UPDATE memories SET content='被改过的知识', archived=1, updated_at=200 WHERE id='k1'");
@@ -101,6 +101,14 @@ test("createRevision/restoreRevision：恢复文档与知识字段，notes 不�
       `INSERT INTO memories (id, kind, target, scope, project_id, content, title, source, created_at, updated_at)
        VALUES ('k2','knowledge','memory','project','proj-1','快照后新增','新知识','agent',200,200)`,
     );
+    // 用户手写（locked=1）知识：快照之后新建，不在任何快照里，回滚永不删除
+    db.run(
+      `INSERT INTO memories (id, kind, target, scope, project_id, content, title, source, created_at, updated_at, locked)
+       VALUES ('k3','knowledge','memory','project','proj-1','用户手写知识','手写','agent',300,300,1)`,
+    );
+    // FTS 同步是写侧职责：手写 SQL 补一条 FTS 行，才能验证回滚不碰幸存行的 FTS
+    db.run("INSERT INTO memories_fts (body, memory_id) VALUES (?, 'k3')", [bigram("手写 用户手写知识 ")]);
+    store.setSources("k3", [{ type: "session", id: "s7" }]);
     store.setSources("k1", [
       { type: "session", id: "s1" },
       { type: "doc", id: "d9" },
@@ -123,9 +131,19 @@ test("createRevision/restoreRevision：恢复文档与知识字段，notes 不�
     expect(k1.content).toBe("项目用 bun 测试");
     expect(k1.archived).toBe(0);
     expect(k1.updated_at).toBe(100);
-    // 快照之后新增的 knowledge 行被清理
+    // 快照之后新增的行：非 locked 行被清理；locked=1 用户新建行幸存（k1 恢复 + k3 幸存 = 2）
     const n = db.query("SELECT COUNT(*) AS n FROM memories WHERE kind='knowledge'").get() as { n: number };
-    expect(n.n).toBe(1);
+    expect(n.n).toBe(2);
+    // locked=1 用户手写行：内容、锁标记、FTS、来源关联全部原样保留
+    const k3 = db.query("SELECT content, locked FROM memories WHERE id='k3'").get() as {
+      content: string;
+      locked: number;
+    };
+    expect(k3.content).toBe("用户手写知识");
+    expect(k3.locked).toBe(1);
+    const k3Fts = db.query("SELECT body FROM memories_fts WHERE memory_id='k3'").get() as { body: string };
+    expect(k3Fts.body).toBe(bigram("手写 用户手写知识 "));
+    expect(store.getSources("k3")).toEqual([{ type: "session", id: "s7" }]);
     // FTS 与恢复后的正文同步（dao 层硬约束：改写 content/title/tags 必须同步 FTS）
     const fts = db.query("SELECT body FROM memories_fts WHERE memory_id='k1'").get() as { body: string };
     expect(fts.body).toBe(bigram("知识 项目用 bun 测试 "));
@@ -152,6 +170,10 @@ test("createRevision/restoreRevision：恢复文档与知识字段，notes 不�
     expect(back.content).toBe("项目用 bun 测试");
     expect(back.kind).toBe("knowledge");
     expect(back.scope).toBe("project");
+    // 第二次回滚：locked=1 行依然幸存，不被两次回滚中的任何一次抹掉
+    const n2 = db.query("SELECT COUNT(*) AS n FROM memories WHERE kind='knowledge'").get() as { n: number };
+    expect(n2.n).toBe(2);
+    expect(store.getSources("k3")).toEqual([{ type: "session", id: "s7" }]);
   } finally {
     db.close();
   }

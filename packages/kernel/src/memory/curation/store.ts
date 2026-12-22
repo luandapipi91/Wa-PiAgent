@@ -426,9 +426,12 @@ export class CurationStore {
    * 回滚到快照：一个事务里恢复 memory_docs、knowledge 行与 memory_sources。
    * - docs：清理快照之外的非 notes 行，再重插快照中的非 notes 行；
    *   用户备注（doc_key 以 :notes 结尾）永不覆盖——既不更新也不删除。
-   * - knowledge：清理快照之外新增的行；存在行只恢复内容九字段（content/title/tags/
+   * - knowledge：清理快照之外新增的行（locked=1 的用户手写行除外，见下）；存在行只恢复内容九字段（content/title/tags/
    *   locked/origin/invalidated_at/invalidated_reason/archived/archived_at/updated_at），
    *   保留 use_count / last_used_at / created_at 等现场统计；快照有而当前缺失的行整行补插。
+   *   locked=1 的知识行是用户手写数据，永不被整理器（含回滚）物理删除：快照之外
+   *   新造的 locked 行原地幸存，其 FTS 与来源关联同步不动；快照内的行仍按九字段恢复
+   *   （locked 本身在字段列表内，恢复为快照值是快照拍下时的既成状态）。
    * - sources：整表替换成快照。
    */
   restoreRevision(id: string): void {
@@ -458,25 +461,25 @@ export class CurationStore {
         );
       }
 
-      // ② 知识行：先清快照之外的新增行（连带清 FTS），再逐行恢复
+      // ② 知识行：先清快照之外的新增行（连带清 FTS），再逐行恢复。
+      //    locked=1 永不被回滚删除：快照之外新造的 locked 行原地幸存，FTS 不动；
+      //    其 id 先记下，sources 恢复时保留关联。
       const snapIds = snap.knowledge.map((k) => k.id);
-      const removed =
-        snapIds.length > 0
-          ? (this.db
-              .query(`SELECT id FROM memories WHERE kind = 'knowledge' AND id NOT IN (${snapIds.map(() => "?").join(",")})`)
-              .all(...snapIds) as Array<{ id: string }>)
-          : (this.db.query("SELECT id FROM memories WHERE kind = 'knowledge'").all() as Array<{ id: string }>);
+      const notInSnap = snapIds.length > 0 ? ` AND id NOT IN (${snapIds.map(() => "?").join(",")})` : "";
+      const lockedIds = (
+        this.db
+          .query(`SELECT id FROM memories WHERE kind = 'knowledge' AND IFNULL(locked, 0) = 1${notInSnap}`)
+          .all(...snapIds) as Array<{ id: string }>
+      ).map((r) => r.id);
+      const removed = (
+        this.db
+          .query(`SELECT id FROM memories WHERE kind = 'knowledge' AND IFNULL(locked, 0) = 0${notInSnap}`)
+          .all(...snapIds) as Array<{ id: string }>
+      );
       for (const r of removed) {
         this.db.run("DELETE FROM memories_fts WHERE memory_id = ?", [r.id]);
       }
-      if (snapIds.length > 0) {
-        this.db.run(
-          `DELETE FROM memories WHERE kind = 'knowledge' AND id NOT IN (${snapIds.map(() => "?").join(",")})`,
-          snapIds,
-        );
-      } else {
-        this.db.run("DELETE FROM memories WHERE kind = 'knowledge'");
-      }
+      this.db.run(`DELETE FROM memories WHERE kind = 'knowledge' AND IFNULL(locked, 0) = 0${notInSnap}`, snapIds);
 
       for (const k of snap.knowledge) {
         const res = this.db.run(
@@ -533,9 +536,23 @@ export class CurationStore {
         ]);
       }
 
-      // ③ 来源关联：整表替换
+      // ③ 来源关联：整表替换；快照之外幸存的 locked 行，其关联先取出、替换后重插保留
+      const lockedSources =
+        lockedIds.length > 0
+          ? (this.db
+              .query(
+                `SELECT memory_id, source_type, source_id FROM memory_sources WHERE memory_id IN (${lockedIds.map(() => "?").join(",")})`,
+              )
+              .all(...lockedIds) as RevisionSnapshot["sources"])
+          : [];
       this.db.run("DELETE FROM memory_sources");
       for (const s of snap.sources) {
+        this.db.run(
+          "INSERT OR IGNORE INTO memory_sources (memory_id, source_type, source_id) VALUES (?, ?, ?)",
+          [s.memory_id, s.source_type, s.source_id],
+        );
+      }
+      for (const s of lockedSources) {
         this.db.run(
           "INSERT OR IGNORE INTO memory_sources (memory_id, source_type, source_id) VALUES (?, ?, ?)",
           [s.memory_id, s.source_type, s.source_id],
