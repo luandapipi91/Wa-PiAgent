@@ -8,3 +8,14 @@ export const EXTRACTION_BATCH_LIMIT = 8;
 export const RAW_RETENTION_DAYS = 30;
 export const KNOWLEDGE_RETENTION_DAYS = 90;
 export const CONSECUTIVE_FAILURE_PAUSE = 3;
+// ---- 以下为任务 3（会话提取）新增的取值常量（简报标注"实现者定"的初值）----
+/** 会话摘录输入上限（字符）：超出保留头尾并加截断标记 */
+export const EXTRACTION_INPUT_MAX_CHARS = 12000;
+/** 提取调用单次输出 token 上限（模型调用参数固定低温、有上限） */
+export const EXTRACTION_MAX_OUTPUT_TOKENS = 2048;
+/** 提取失败后的重试退避间隔（未过退避的 failed 会话不进候选） */
+export const EXTRACT_RETRY_BACKOFF_MS = 30 * 60 * 1000;
+/** 提取产物 raw_memory 单次输出长度上限（字符），超出记为本次提取失败 */
+export const RAW_MEMORY_MAX_CHARS = 8000;
+/** 提取产物 session_summary 长度上限（字符），超出记为本次提取失败 */
+export const SESSION_SUMMARY_MAX_CHARS = 2000;
