@@ -56,10 +56,10 @@ function getFreePort(): Promise<number> {
 	});
 }
 
-/** 轮询直到条件成立，上限 5s（等待任务终态等异步收尾） */
+/** 轮询直到条件成立，上限 15s（等待真实子进程收尾等异步落盘；发版门禁的托管 macOS runner 全量并行时 5s 偶发不够，run 50964698695） */
 async function until(
 	cond: () => Promise<boolean>,
-	timeoutMs = 5000,
+	timeoutMs = 15000,
 ): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
