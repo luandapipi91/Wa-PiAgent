@@ -1,3 +1,8 @@
+// 【历史兼容测试】覆盖的是旧 L1 渲染器 snapshot.ts（renderSnapshot）。
+// 自任务 6 起生产注入路径已切到 curation/render.ts 的 renderCurationSnapshot
+// （只注入 memory_docs 摘要文档，execution/knowledge 不再常驻），旧渲染器仅保留供
+// 回退/测试，不再被生产调用。本文件全部断言照旧保留，钉住退役渲染器自身的行为
+// 契约；现行注入路径的契约见 memory-curation-render.test.ts。
 import { test, expect, beforeEach, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { SCHEMA_SQL } from "../src/memory/schema";

@@ -80,11 +80,7 @@ import { MemoryDao } from "./memory/dao";
 import { openMemoryDb } from "./memory/db";
 import { resolveProjectKey } from "./memory/projects";
 import type { MemoryToolContext } from "./memory/tools";
-import {
-	renderSnapshot,
-	DEFAULT_SNAPSHOT_BUDGET,
-	DEFAULT_WINDOW_DAYS,
-} from "./memory/snapshot";
+import { renderCurationSnapshot } from "./memory/curation/render";
 import { reconcileDanglingAsks } from "./ask-tool";
 import {
 	makeDelegateTool,
@@ -4077,33 +4073,33 @@ async function buildPromptContent(
 }
 
 /**
- * 构造注入系统提示词的记忆快照：全局段 + 当前项目段各渲染一次（SQLite L1 渲染）。
+ * 构造注入系统提示词的记忆快照：全局段 + 当前项目段各渲染一次（摘要文档渲染）。
  * 只读——agent 写记忆走 bridge 回调的记忆工具，全局记忆由用户经 UI 维护。
- * 两段都空时返回空串（调用方据此整段不注入）。
+ * 只注入 memory_docs 摘要文档（画像/备注/项目摘要），execution 与知识条目不进注入、
+ * 走 memory_search 按需检索。两段都空时返回空串（调用方据此整段不注入）。
  */
 async function buildMemorySnapshot(
 	waPiDir: string,
 	projectCwd: string,
 ): Promise<string> {
-	const dao = new MemoryDao(openMemoryDb(waPiDir));
+	const db = openMemoryDb(waPiDir);
 	const parts: string[] = [];
-	const globalSnap = renderSnapshot(dao, {
+	const globalSnap = renderCurationSnapshot(db, {
 		scope: "global",
 		projectId: null,
-		windowDays: DEFAULT_WINDOW_DAYS,
-		budget: DEFAULT_SNAPSHOT_BUDGET,
 	});
 	if (globalSnap) parts.push(globalSnap);
-	const projectSnap = renderSnapshot(dao, {
-		scope: "project",
-		// 项目身份走登记表（稳定 id）：移动/改名可接回，默认工作区所有会话共用一份记忆
-		projectId: resolveProjectKey(dao.db, projectCwd, {
-			defaultWorkspaceDir: SYSTEM_PROJECT_CWD,
-		}),
-		windowDays: DEFAULT_WINDOW_DAYS,
-		budget: DEFAULT_SNAPSHOT_BUDGET,
+	// 项目身份走登记表（稳定 id）：移动/改名可接回，默认工作区所有会话共用一份记忆
+	const projectId = resolveProjectKey(db, projectCwd, {
+		defaultWorkspaceDir: SYSTEM_PROJECT_CWD,
 	});
-	if (projectSnap) parts.push(projectSnap);
+	if (projectId) {
+		const projectSnap = renderCurationSnapshot(db, {
+			scope: "project",
+			projectId,
+		});
+		if (projectSnap) parts.push(projectSnap);
+	}
 	return parts.join("\n\n");
 }
 

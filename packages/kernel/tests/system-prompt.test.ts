@@ -743,11 +743,15 @@ test("DEFAULT 记忆策略点名知识类提问：项目结构 / 依赖清单 / 
 	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("接口与方法清单");
 });
 
+// 【任务 6 策略变更】旧断言「引导写入 kind=execution 执行流水」随「任务收尾必写执行记录」
+// 要求一并移除（系统改为后台自动整理），翻转为钉住新策略：不再引导写执行流水。
 test.each([
 	["DEFAULT", DEFAULT_MEMORY_POLICY_PROMPT],
 	["COMPACT", COMPACT_MEMORY_POLICY_PROMPT],
-])("%s 记忆策略：引导写入 kind=execution 执行流水", (_name, prompt) => {
-	expect(prompt).toContain("kind=execution");
+])("%s 记忆策略：不再引导任务收尾写 execution 执行流水（自动整理取代）", (_name, prompt) => {
+	expect(prompt).not.toContain("kind=execution");
+	expect(prompt).toContain("自动整理");
+	expect(prompt).toContain("任务收尾");
 });
 
 test.each([
@@ -765,15 +769,17 @@ test.each([
 	expect(prompt).toContain("memory_read 按 id");
 });
 
+// 【任务 6 策略变更】旧断言「顺手修正或删除、不必等用户提醒」与自动整理策略冲突：
+// 自动条目由整理器维护，agent 不再自行改写；memory_replace/memory_remove 只在
+// 用户显式「纠正/忘掉」时使用。翻转为钉住新策略。
 test.each([
 	["DEFAULT", DEFAULT_MEMORY_POLICY_PROMPT],
 	["COMPACT", COMPACT_MEMORY_POLICY_PROMPT],
-])("%s 记忆策略：遇到过时/失效记忆顺手修正或删除（不必等用户提醒）", (_name, prompt) => {
-	expect(prompt).toContain("顺手修正或删除");
-	expect(prompt).toMatch(/过时[、/]失效|过时、失效|过时或失效/);
-	expect(prompt).toMatch(/memory_replace[\s\S]{0,40}?memory_remove|memory_remove[\s\S]{0,40}?memory_replace/);
-	// 防误删：execution 是带日期的历史日志，旧了也不删；清理对象仅限当下声称的事实
-	expect(prompt).toContain("执行流水是历史日志");
+])("%s 记忆策略：不自行改写自动内容，过时/矛盾向用户指出", (_name, prompt) => {
+	expect(prompt).toContain("过时");
+	expect(prompt).toContain("向用户指出");
+	expect(prompt).toContain("memory_replace");
+	expect(prompt).toContain("memory_remove");
 });
 
 test.each([
@@ -787,9 +793,11 @@ test.each([
 	},
 );
 
-test("DEFAULT 记忆策略分层说明：profile / knowledge / execution 与 target 路由", () => {
-	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("kind=profile");
-	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("kind=knowledge");
+// 【任务 6 策略变更】kind 分层（profile/knowledge/execution）随旧 L1 渲染退役，
+// 常驻注入改为摘要文档；target 路由保留（用户写入仍分 user/memory 两侧）。
+test("DEFAULT 记忆策略用户写入路由：target=user / target=memory，不再出现 kind 分层", () => {
+	expect(DEFAULT_MEMORY_POLICY_PROMPT).not.toContain("kind=profile");
+	expect(DEFAULT_MEMORY_POLICY_PROMPT).not.toContain("kind=knowledge");
 	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("target=user");
 	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("target=memory");
 });

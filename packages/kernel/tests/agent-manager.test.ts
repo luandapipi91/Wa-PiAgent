@@ -33,6 +33,7 @@ import { listAll as listPending, pendingFile } from "../src/pending-messages";
 import { SkillManager } from "../src/skill-manager";
 import { MemoryDao } from "../src/memory/dao";
 import { openMemoryDb } from "../src/memory/db";
+import { CurationStore } from "../src/memory/curation/store";
 import { MemoryStore } from "../src/memory-store";
 import {
 	probeModelAvailability,
@@ -2440,16 +2441,40 @@ function seedGlobalMemory(content: string): () => void {
 	};
 }
 
+/**
+ * 往真实记忆库写一条 global:profile 摘要文档，返回清理函数。
+ * 【任务 6】常驻注入切到 curation/render 后只读 memory_docs，knowledge 行不再注入；
+ * 验证注入内容的测试应种子摘要文档而非 memories 行。
+ */
+function seedGlobalProfileDoc(content: string): () => void {
+	const db = openMemoryDb(WA_PI_DIR);
+	new CurationStore(db).upsertDoc({
+		docKey: "global:profile",
+		scope: "global",
+		projectId: null,
+		content,
+		model: "test",
+		promptVersion: "test",
+	});
+	return () => {
+		try {
+			db.run("DELETE FROM memory_docs WHERE doc_key = 'global:profile'");
+		} catch {
+			// 尽力清理，失败静默
+		}
+	};
+}
+
 /** 记忆快照临时文件路径（--append-system-prompt 的入参） */
 function memorySnapshotPath(sessionId: string) {
 	return join(WA_PI_DIR, "tmp", "sysprompts", `${sessionId}-memory.md`);
 }
 
 test("系统提示词注入记忆快照（经 --append-system-prompt 独立文件）", async () => {
-	// 先向 SQLite 记忆库写入一条唯一内容，验证快照写入独立 memory 文件而非 composePrompt。
+	// 先向 SQLite 记忆库写入一份唯一内容的画像摘要文档，验证快照写入独立 memory 文件而非 composePrompt。
 	// composePrompt 静态化以最大化 LLM 缓存命中率。
 	const unique = `测试记忆-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-	const cleanup = seedGlobalMemory(unique);
+	const cleanup = seedGlobalProfileDoc(unique);
 	try {
 		const { project, session, am } = await setup();
 		await am.ensureStarted(project.id, "dev", session.id);
@@ -2463,8 +2488,9 @@ test("系统提示词注入记忆快照（经 --append-system-prompt 独立文�
 		expect(existsSync(memoryFile)).toBe(true);
 		const memoryContent = readFileSync(memoryFile, "utf8");
 		expect(memoryContent).toContain(unique);
-		// 渲染契约：RECENT 标题行只带条数（无字数/预算元数据）
-		expect(memoryContent).toContain("RECENT MEMORY [1 条]");
+		// 渲染契约（curation/render）：画像标题无元数据，末行为固定检索提示
+		expect(memoryContent).toContain("USER PROFILE (who the user is)");
+		expect(memoryContent).toContain("[需要更多记忆时用 memory_search 检索]");
 		expect(memoryContent).not.toContain("chars]");
 	} finally {
 		cleanup();
@@ -2500,7 +2526,7 @@ test("记忆注入关闭但策略注入开（默认）时：不注快照、仍�
 
 test("策略注入关闭（policyEnabled=false）时：快照仍注入、策略段整段不出现", async () => {
 	const unique = `测试记忆-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-	const cleanup = seedGlobalMemory(unique);
+	const cleanup = seedGlobalProfileDoc(unique);
 	try {
 		const { project, session, am } = await setup({
 			memoryStore: {
