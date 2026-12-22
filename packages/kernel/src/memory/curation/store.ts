@@ -562,6 +562,117 @@ export class CurationStore {
     tx();
   }
 
+  // ---- 知识行整理写入（任务 4 合并落库用）----
+
+  /** 整理守卫 / 合并用的知识行只读视图；非 knowledge 行返回 null */
+  getKnowledge(id: string): {
+    id: string;
+    title: string;
+    content: string;
+    tags: string;
+    locked: number;
+    invalidatedAt: number | null;
+    scope: string;
+    projectId: string | null;
+  } | null {
+    const r = this.db
+      .query(
+        "SELECT id, title, content, tags, IFNULL(locked, 0) AS locked, invalidated_at, scope, project_id FROM memories WHERE id = ? AND kind = 'knowledge'",
+      )
+      .get(id) as
+      | {
+          id: string;
+          title: string;
+          content: string;
+          tags: string;
+          locked: number;
+          invalidated_at: number | null;
+          scope: string;
+          project_id: string | null;
+        }
+      | null;
+    return r
+      ? {
+          id: r.id,
+          title: r.title,
+          content: r.content,
+          tags: r.tags,
+          locked: r.locked,
+          invalidatedAt: r.invalidated_at,
+          scope: r.scope,
+          projectId: r.project_id,
+        }
+      : null;
+  }
+
+  /** 活跃知识数：未归档且未失效（异常阈值 30% 的分母） */
+  countActiveKnowledge(): number {
+    const r = this.db
+      .query(
+        "SELECT COUNT(*) AS n FROM memories WHERE kind = 'knowledge' AND IFNULL(archived, 0) = 0 AND invalidated_at IS NULL",
+      )
+      .get() as { n: number };
+    return r.n;
+  }
+
+  /** 插入整理产出的新知识行（origin='auto'、locked=0、target='memory'）并同步 FTS；返回新 id */
+  insertKnowledge(input: {
+    scope: "project" | "global";
+    projectId: string | null;
+    title: string;
+    content: string;
+    tags: string[];
+    now: number;
+  }): string {
+    const id = randomUUID();
+    const tags = JSON.stringify(input.tags);
+    this.db.run(
+      `INSERT INTO memories (id, kind, target, scope, project_id, content, title, tags, source,
+                             created_at, updated_at, origin, locked)
+       VALUES (?, 'knowledge', 'memory', ?, ?, ?, ?, ?, 'agent', ?, ?, 'auto', 0)`,
+      [id, input.scope, input.projectId, input.content, input.title, tags, input.now, input.now],
+    );
+    this.db.run("INSERT INTO memories_fts (body, memory_id) VALUES (?, ?)", [
+      bigram(`${input.title} ${input.content} ${tags}`),
+      id,
+    ]);
+    return id;
+  }
+
+  /** 改写已有知识行的 title/content/tags（缺省字段保留原值）并同步 FTS */
+  rewriteKnowledge(id: string, patch: { title?: string; content?: string; tags?: string[] }, now: number): void {
+    const cur = this.getKnowledge(id);
+    if (!cur) throw new Error(`知识条目不存在：${id}`);
+    const title = patch.title ?? cur.title;
+    const content = patch.content ?? cur.content;
+    const tags = patch.tags ? JSON.stringify(patch.tags) : cur.tags;
+    this.db.run("UPDATE memories SET title = ?, content = ?, tags = ?, updated_at = ? WHERE id = ?", [
+      title,
+      content,
+      tags,
+      now,
+      id,
+    ]);
+    this.db.run("DELETE FROM memories_fts WHERE memory_id = ?", [id]);
+    this.db.run("INSERT INTO memories_fts (body, memory_id) VALUES (?, ?)", [
+      bigram(`${title} ${content} ${tags}`),
+      id,
+    ]);
+  }
+
+  /** 软失效：置 invalidated_at / invalidated_reason / updated_at（正文不动，FTS 不变） */
+  invalidateKnowledge(id: string, reason: string, now: number): void {
+    this.db.run(
+      "UPDATE memories SET invalidated_at = ?, invalidated_reason = ?, updated_at = ? WHERE id = ?",
+      [now, reason, now, id],
+    );
+  }
+
+  /** 在单个事务内执行调用方函数（嵌套调用由 SQLite savepoint 保证原子性） */
+  runInTransaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)();
+  }
+
   // ---- 来源关联（memory_sources）----
 
   getSources(memoryId: string): Array<{ type: string; id: string }> {

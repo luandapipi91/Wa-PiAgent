@@ -33,6 +33,15 @@ export interface MemoryRow {
   embedding?: Uint8Array | null;
   /** 向量对应的模型指纹；与 embedFingerprint() 不一致即视为待重新索引 */
   embedMeta?: string | null;
+  // ---- v4 生命周期列（schema v4 新增；旧查询路径未取到时缺省，可选以保证兼容）----
+  /** 来源：auto（整理器）/ user（用户手写）/ legacy（迁移存量） */
+  origin?: string;
+  /** 1 = 用户锁定，整理器不可改写/失效 */
+  locked?: number;
+  /** 失效时间戳；null = 仍活跃 */
+  invalidatedAt?: number | null;
+  /** 失效原因 */
+  invalidatedReason?: string | null;
 }
 
 export interface InsertInput {

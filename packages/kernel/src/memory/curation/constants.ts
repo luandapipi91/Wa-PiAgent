@@ -19,3 +19,12 @@ export const EXTRACT_RETRY_BACKOFF_MS = 30 * 60 * 1000;
 export const RAW_MEMORY_MAX_CHARS = 8000;
 /** 提取产物 session_summary 长度上限（字符），超出记为本次提取失败 */
 export const SESSION_SUMMARY_MAX_CHARS = 2000;
+// ---- 以下为任务 4（Phase 2 合并整理）新增的取值常量（简报/规格标注"实现者定"的初值）----
+/** 合并调用单次输出 token 上限（ops 列表比提取产物大，放宽到 4096） */
+export const CONSOLIDATION_MAX_OUTPUT_TOKENS = 4096;
+/** 异常阈值：单次合并失效数（含 merge）超过活跃知识的该比例 → held（规格"如 30%"） */
+export const CONSOLIDATION_INVALIDATE_RATIO = 0.3;
+/** 异常阈值：单次合并新增知识超过该条数 → held（规格"一次新增 > 20 条"） */
+export const CONSOLIDATION_MAX_ADD = 20;
+/** 知识条目正文上限（字符；提示词"一条 ≤ 300 字符的原子结论"的代码兑底） */
+export const KNOWLEDGE_CONTENT_MAX_CHARS = 300;
