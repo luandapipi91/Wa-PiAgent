@@ -215,7 +215,9 @@ export function parseConsolidationOutput(text: string): ParsedConsolidationOutpu
 /**
  * 确定性守卫（规格 4.4.3 第 2–6 条）：
  * ② scope：画像只写 global；项目摘要/知识的 projectId 必须在本次整理范围；
- *    add 的 projectId 与来源会话项目一致；
+ *    add 的 projectId 与来源会话项目一致；update/merge 的会话来源与目标归属一致；
+ *    merge 的 sourceIds 必须同为 project 行且同项目（跨项目污染与 global knowledge
+ *    再生都在此拦截，保证无部分落库）；
  * ③ 来源：sources 必须存在于 newExtractions 或 memory_sessions（已删会话一律拒绝）；
  *    画像只允许 interactive 来源（控制器裁定）；
  * ④ 锁定：目标 locked=1 拒绝；
@@ -309,6 +311,13 @@ export function validateConsolidationPlan(
         if (row.locked === 1) return { ok: false, error: `update 目标被用户锁定：${op.id}` };
         const err = requireSources(op.sources, `update ${op.id}`);
         if (err) return { ok: false, error: err };
+        // 来源项目一致性：跨项目会话不得通过 memory_sources 挂到别的项目的知识上
+        for (const id of op.sources) {
+          const sp = sourceProjectOf(id);
+          if (sp !== null && row.projectId !== null && sp !== row.projectId) {
+            return { ok: false, error: `update 的来源会话项目（${sp}）与目标条目项目（${row.projectId}）不一致` };
+          }
+        }
         if (op.content !== undefined && op.content.length > KNOWLEDGE_CONTENT_MAX_CHARS) {
           return { ok: false, error: `知识正文超过上限（>${KNOWLEDGE_CONTENT_MAX_CHARS} 字符）：${op.id}` };
         }
@@ -322,13 +331,31 @@ export function validateConsolidationPlan(
       }
       case "merge": {
         if (op.sourceIds.length === 0) return { ok: false, error: "merge 缺少 sourceIds" };
+        // 归属一致性：sourceIds 必须同为 project 行且 projectId 相同——
+        // 跨项目 merge 会把多项目知识事实融进首行归属（污染），global 行会再生 global knowledge，都拒绝。
+        let mergeProjectId: string | null = null;
         for (const sid of op.sourceIds) {
           const row = ctx.store.getKnowledge(sid);
           if (!row) return { ok: false, error: `merge 的 sourceId 不存在：${sid}` };
           if (row.locked === 1) return { ok: false, error: `merge 的 sourceId 被用户锁定：${sid}` };
+          if (row.scope === "global") {
+            return { ok: false, error: `merge 的 sourceId 是全局知识（全局不能出现 knowledge）：${sid}` };
+          }
+          if (mergeProjectId === null) {
+            mergeProjectId = row.projectId;
+          } else if (row.projectId !== mergeProjectId) {
+            return { ok: false, error: `merge 的 sourceIds 跨项目（${mergeProjectId} / ${row.projectId}），拒绝合并` };
+          }
         }
         const err = requireSources(op.sources, `merge「${op.title}」`);
         if (err) return { ok: false, error: err };
+        // 来源项目一致性：与守卫确定的唯一归属比对
+        for (const id of op.sources) {
+          const sp = sourceProjectOf(id);
+          if (sp !== null && mergeProjectId !== null && sp !== mergeProjectId) {
+            return { ok: false, error: `merge 的来源会话项目（${sp}）与目标归属（${mergeProjectId}）不一致` };
+          }
+        }
         if (op.content.length > KNOWLEDGE_CONTENT_MAX_CHARS) {
           return { ok: false, error: `知识正文超过上限（>${KNOWLEDGE_CONTENT_MAX_CHARS} 字符）：${op.title}` };
         }
@@ -465,12 +492,12 @@ function applyConsolidation(
           break;
         }
         case "merge": {
-          // 新行跟随首个被合并行的归属（add 才允许指定项目，merge 由既有行派生）
+          // 新行固定继承首个被合并行的 project 归属（守卫已保证 sourceIds 同项目且非 global，
+          // 全局不能出现 knowledge）；merge 不允许指定项目，归属由既有行派生。
           const first = ctx.store.getKnowledge(op.sourceIds[0])!;
-          const isGlobal = first.scope === "global";
           const newId = ctx.store.insertKnowledge({
-            scope: isGlobal ? "global" : "project",
-            projectId: isGlobal ? null : first.projectId,
+            scope: "project",
+            projectId: first.projectId,
             title: op.title,
             content: op.content,
             tags: tagsFromJson(first.tags),

@@ -39,21 +39,24 @@ function fakeRunner(reply: string): CurationModelRunner & { requests: CurationMo
   };
 }
 
-/** 手写一条 knowledge 记忆并同步 FTS（locked / 已失效可选） */
+/** 手写一条 knowledge 记忆并同步 FTS（locked / 已失效 / scope 可选） */
 function insertKnowledge(
   db: Database,
   id: string,
   content: string,
-  opts: { projectId?: string; locked?: boolean; invalidated?: boolean } = {},
+  opts: { projectId?: string; locked?: boolean; invalidated?: boolean; scope?: "project" | "global" } = {},
 ): void {
+  const scope = opts.scope ?? "project";
+  const projectId = scope === "global" ? null : (opts.projectId ?? "proj-1");
   const title = `知识${id}`;
   db.run(
     `INSERT INTO memories (id, kind, target, scope, project_id, content, title, tags, source,
                            created_at, updated_at, origin, locked, invalidated_at, invalidated_reason)
-     VALUES (?, 'knowledge', 'memory', 'project', ?, ?, ?, '["旧"]', 'agent', 100, 100, 'auto', ?, ?, ?)`,
+     VALUES (?, 'knowledge', 'memory', ?, ?, ?, ?, '["旧"]', 'agent', 100, 100, 'auto', ?, ?, ?)`,
     [
       id,
-      opts.projectId ?? "proj-1",
+      scope,
+      projectId,
       content,
       title,
       opts.locked ? 1 : 0,
@@ -477,6 +480,94 @@ test("merge：两近重复条目合并为新行，旧行失效且来源合并去
     expect(String(k1.invalidated_reason)).toContain(merged.id as string);
     const k2 = db.query(`SELECT * FROM memories WHERE id = 'k2'`).get() as Record<string, unknown>;
     expect(k2.invalidated_at).toBe(5000);
+  } finally {
+    db.close();
+  }
+});
+
+test("merge 的 sourceIds 跨项目（不同项目行）→ failed 且无落库", async () => {
+  const db = makeDb();
+  try {
+    insertKnowledge(db, "kA", "项目一知识", { projectId: "proj-1" });
+    insertKnowledge(db, "kB", "项目二知识", { projectId: "proj-2" });
+    const store = new CurationStore(db);
+    seedSession(store, "s1", "proj-1");
+    seedSession(store, "s2", "proj-2");
+    const before = dbSnapshot(db);
+    const plan = JSON.stringify({
+      profile: null,
+      project_summaries: [],
+      knowledge_ops: [
+        { op: "merge", sourceIds: ["kA", "kB"], title: "跨界合并", content: "融合内容", sources: ["s1"] },
+      ],
+    });
+    const ctx = makeCtx(db, fakeRunner(plan));
+    // proj-2 是合法项目，跨项目污染必须被守卫拒绝而不是静默跟随首行归属
+    ctx.projects.push({ projectId: "proj-2", projectName: "项目二", existingKnowledge: [], userNotes: "" });
+    const outcome = await consolidate(ctx);
+    expect(outcome.status).toBe("failed");
+    expect(outcome.error).toContain("跨项目");
+    expect(dbSnapshot(db)).toBe(before);
+  } finally {
+    db.close();
+  }
+});
+
+test("merge 的 sourceIds 含 global 知识行 → failed（全局不能出现 knowledge）", async () => {
+  const db = makeDb();
+  try {
+    // v4 迁移对存量 global 知识标 legacy 保持活跃，merge 命中它不得再生 global knowledge 行
+    insertKnowledge(db, "g1", "全局遗留知识", { scope: "global" });
+    const store = new CurationStore(db);
+    seedSession(store, "s1", "proj-1");
+    const before = dbSnapshot(db);
+    const plan = JSON.stringify({
+      profile: null,
+      project_summaries: [],
+      knowledge_ops: [
+        { op: "merge", sourceIds: ["g1"], title: "全局合并", content: "融合内容", sources: ["s1"] },
+      ],
+    });
+    const outcome = await consolidate(makeCtx(db, fakeRunner(plan)));
+    expect(outcome.status).toBe("failed");
+    expect(dbSnapshot(db)).toBe(before);
+  } finally {
+    db.close();
+  }
+});
+
+test("update / merge 引用跨项目会话来源 → failed", async () => {
+  const db = makeDb();
+  try {
+    insertKnowledge(db, "k1", "项目一知识一");
+    insertKnowledge(db, "k2", "项目一知识二");
+    insertKnowledge(db, "k3", "旁观知识三");
+    insertKnowledge(db, "k4", "旁观知识四");
+    const store = new CurationStore(db);
+    seedSession(store, "s1", "proj-1");
+    seedSession(store, "s2", "proj-2"); // proj-2 的合法会话，但目标是 proj-1 的知识
+    const mk = (kind: "update" | "merge"): string =>
+      JSON.stringify({
+        profile: null,
+        project_summaries: [],
+        knowledge_ops: [
+          kind === "update"
+            ? { op: "update", id: "k1", content: "改写", sources: ["s2"] }
+            : { op: "merge", sourceIds: ["k1", "k2"], title: "合并", content: "融合内容", sources: ["s2"] },
+        ],
+      });
+    const o1 = await consolidate(makeCtx(db, fakeRunner(mk("update"))));
+    expect(o1.status).toBe("failed");
+    expect(o1.error).toContain("不一致");
+    const o2 = await consolidate(makeCtx(db, fakeRunner(mk("merge"))));
+    expect(o2.status).toBe("failed");
+    expect(o2.error).toContain("不一致");
+    // 无落库：k1/k2 未被改写或失效
+    const k1 = db.query(`SELECT * FROM memories WHERE id = 'k1'`).get() as Record<string, unknown>;
+    expect(k1.content).toBe("项目一知识一");
+    expect(k1.invalidated_at).toBeNull();
+    const k2 = db.query(`SELECT * FROM memories WHERE id = 'k2'`).get() as Record<string, unknown>;
+    expect(k2.invalidated_at).toBeNull();
   } finally {
     db.close();
   }
