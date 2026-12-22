@@ -5,6 +5,7 @@
 // - 归档不再是 sidecar JSON，而是 DB 的 archived 标记
 // - sourceFile / rawIndex 已废弃，恒为 undefined
 import { test, expect, beforeEach, afterEach } from "bun:test";
+import { Database } from "bun:sqlite";
 import {
   mkdtempSync,
   mkdirSync,
@@ -16,6 +17,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStore } from "../src/memory-store";
 import { MemoryDao } from "../src/memory/dao";
+import { CurationStore } from "../src/memory/curation/store";
+import { searchCuratedMemory } from "../src/memory/curation/search";
 import { ensureProjectByLabel, listMemoryProjects } from "../src/memory/projects";
 import { closeAllMemoryDbs, openMemoryDb } from "../src/memory/db";
 import { KernelError } from "../src/kernel-error";
@@ -803,6 +806,78 @@ test("search 检索态滚动加载：substring 回退路径（单字查询）同
   expect(
     new Set([...page1.results, ...page2.results].map((r) => r.id)).size,
   ).toBe(total);
+});
+
+// ===== 任务 7：统一混合检索（sourceType / 会话摘要通道 / 与服务层一致）=====
+
+/** 经 CurationStore 在同一记忆库种一条原料层会话摘要 */
+function seedSessionRow(
+  db: Database,
+  opts: {
+    sessionId: string;
+    projectId: string | null;
+    summary: string;
+    status?: "pending" | "extracted";
+  },
+): void {
+  new CurationStore(db).upsertSession({
+    sessionId: opts.sessionId,
+    sourceType: "session",
+    sourceRef: "",
+    projectId: opts.projectId,
+    status: opts.status ?? "extracted",
+    rawMemory: "",
+    sessionSummary: opts.summary,
+    keywords: "",
+    extractedThrough: null,
+    usageCount: 0,
+    lastUsedAt: null,
+    model: null,
+    promptVersion: null,
+    error: null,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+}
+
+test("search 返回带 sourceType 的结果：知识 + 会话摘要双通道", async () => {
+  const store = makeStore();
+  await store.add("global", "Gitee 推送禁用 osxkeychain 凭据助手");
+  seedSessionRow(openMemoryDb(tmpDir), {
+    sessionId: "sess-ui",
+    projectId: null,
+    summary: "会话纪要：osxkeychain 调试记录",
+  });
+
+  const { results, totalMatched } = await store.search({ query: "osxkeychain" });
+  expect(results.map((r) => r.sourceType).sort()).toEqual(["knowledge", "session"]);
+  const sessionHit = results.find((r) => r.sourceType === "session")!;
+  // 旧契约兼容：会话摘要在 kind 维度映射为 execution，真身以 sourceType 区分
+  expect(sessionHit.kind).toBe("execution");
+  expect(sessionHit.scope).toBe("global");
+  expect(sessionHit.archived).toBe(false);
+  expect(totalMatched).toBe(2);
+});
+
+test("search 与 searchCuratedMemory 同查询命中一致（统一服务，无纯词法分裂）", async () => {
+  const store = makeStore();
+  await store.add("global", "跨端一致质量检查约定");
+  seedSessionRow(openMemoryDb(tmpDir), {
+    sessionId: "sess-parity",
+    projectId: null,
+    summary: "质量检查会话纪要",
+  });
+
+  const viaStore = await store.search({ query: "质量检查" });
+  const viaService = await searchCuratedMemory({
+    db: openMemoryDb(tmpDir),
+    query: "质量检查",
+    limit: 10,
+  });
+  expect(viaStore.results.map((r) => `${r.sourceType}:${r.id}`)).toEqual(
+    viaService.hits.map((h) => `${h.sourceType}:${h.id}`),
+  );
+  expect(viaStore.totalMatched).toBe(viaService.totalMatched);
 });
 
 test("search：时间窗外全部排除时 totalMatched 为 0", async () => {

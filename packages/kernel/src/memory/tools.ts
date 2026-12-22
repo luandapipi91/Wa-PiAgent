@@ -27,7 +27,6 @@ import {
   MemorySearchParamsSchema,
 } from "@wa-pi/shared";
 import type {
-  ListOpts,
   MemoryDao,
   MemoryKind,
   MemoryRow,
@@ -35,7 +34,10 @@ import type {
   MemoryTarget,
 } from "./dao";
 import { firstThreatMessage } from "./threat-patterns";
-import { searchHybrid } from "./hybrid-search";
+import { searchCuratedMemory } from "./curation/search";
+import { CurationStore } from "./curation/store";
+import { recordMemoryUsage } from "./curation/retention";
+import { deriveTitle } from "./dao";
 import { scheduleIndexPendingMemories } from "./vector-index";
 
 export interface ToolDefinition {
@@ -444,48 +446,44 @@ export function createMemoryTools(ctx: MemoryToolContext): ToolDefinition[] {
           params.kind === "execution" || params.kind === "knowledge"
             ? params.kind
             : undefined;
-        // search 与 countMatches 必须拿到同一份过滤条件，否则 totalMatched 与 results 口径不一
-        const filter: ListOpts = {
+        // 统一混合检索（知识/画像 + 会话摘要两通道）。整理后读取口径：默认检索
+        // 整理后的知识与画像 + 已提取的会话摘要，不再默认返回旧执行流水；
+        // kind=execution 显式检索历史流水仍兼容（知识通道白名单，无会话）。
+        const res = await searchCuratedMemory({
+          db: ctx.dao.db,
+          query,
           scope: readScope.scope,
+          projectId: check.projectId ?? null,
           projectScope: readScope.projectScope,
-          projectId: check.projectId ?? undefined,
-          kind,
+          limit: typeof params.limit === "number" ? params.limit : 10,
+          // 未显式关闭（undefined）时走混合检索（默认启用）；语义不可用 / 全库
+          // 零向量在统一服务内降级词法，绝不抛错。
+          semanticEnabled: ctx.semanticEnabled,
+          kinds: kind ? [kind] : ["knowledge", "profile"],
+          includeSessions: kind === undefined,
           includeArchived: params.includeArchived === true,
           since: parseTimeBound(params.since),
           until: parseTimeBound(params.until, true),
           timeField: params.timeField === "created" ? "created" : "updated",
-        };
-        const opts = {
-          ...filter,
-          limit: typeof params.limit === "number" ? params.limit : 10,
-        };
-        // 未显式关闭（undefined）时走混合检索（默认启用）；searchHybrid 自己保证
-        // 「扩展未就绪 / 模型不可用 / 语义侧任何异常」都退回纯词法结果，绝不抛错。
-        const hits =
-          ctx.semanticEnabled === false
-            ? ctx.dao.search(query, opts)
-            : await searchHybrid(ctx.dao, query, opts);
+        });
         return jsonResult({
-          results: hits.map((h) => ({
+          results: res.hits.map((h) => ({
             id: h.id,
             title: sanitize(h.title),
             snippet: sanitize(h.snippet),
-            kind: h.kind,
+            // 兼容字段：知识/画像行保留原 kind；会话摘要按旧契约映射为 execution，
+            // 真身以 sourceType（knowledge / session）区分（shared 类型已扩展）。
+            kind: h.kind ?? "execution",
+            sourceType: h.sourceType,
             scope: h.scope,
             projectId: h.projectId,
             updatedAt: new Date(h.updatedAt).toISOString(),
             score: Number(h.score.toFixed(4)),
-            archived: h.archived === 1,
+            archived: h.archived,
           })),
-          // 真实命中总数（与 results 同过滤条件，但不受 limit / CANDIDATE_LIMIT 截断）。
-          // 语义独有命中时纯词法的 countMatches 会低于本次返回条数（语义候选不是词法命中），
-          // 直接回灌会出现「results 有 N 条而 totalMatched: 0」的自相矛盾；故取口径下限：
-          // 至少不小于返回条数。语义正常但 0 召回时 results 为空，此时结果不再由词法产生，
-          // countMatches 的词法口径必须归 0——否则「results 空而 totalMatched>0」又自相矛盾。
-          totalMatched:
-            hits.length > 0
-              ? Math.max(ctx.dao.countMatches(query, filter), hits.length)
-              : 0,
+          // 真实命中总数（与 results 同过滤条件，但不受 limit / 检索候选截断；
+          // 两通道合计口径在 searchCuratedMemory 内收敛，语义独有命中不低于返回条数）
+          totalMatched: res.totalMatched,
         });
       },
     },
@@ -504,17 +502,84 @@ export function createMemoryTools(ctx: MemoryToolContext): ToolDefinition[] {
         const id = str(params.id).trim();
         if (!id)
           return jsonResult({ success: false, error: "id is required." });
+        const curation = new CurationStore(ctx.dao.db);
         const row = ctx.dao.getById(id);
-        if (!row)
+        if (row) {
+          // 归属校验：项目条目不能被别的项目 / 无项目上下文读到（与 replace/remove 的 id 路径同款）
+          const ownership = requireEntryOwnership(ctx, row);
+          if (!ownership.ok)
+            return jsonResult({ success: false, error: ownership.error });
+          // 读取记强使用（检索命中是弱使用，读取是强使用；口径有测试钉住）
+          recordMemoryUsage(ctx.dao.db, row.id, "knowledge");
+          // 失效状态：整理器软失效的知识返回失效标记与原因（模型给 agent 的原文，
+          // 与 title/content 同规则净化）
+          const lifecycle = ctx.dao.db
+            .query(
+              "SELECT invalidated_at, invalidated_reason FROM memories WHERE id = ?",
+            )
+            .get(id) as {
+            invalidated_at: number | null;
+            invalidated_reason: string | null;
+          } | null;
+          const invalidated = (lifecycle?.invalidated_at ?? null) !== null;
+          return jsonResult({
+            success: true,
+            ...toEntryJson(row),
+            sourceType: "knowledge",
+            invalidated,
+            ...(invalidated
+              ? {
+                  invalidatedReason: sanitize(
+                    lifecycle?.invalidated_reason ?? "",
+                  ),
+                }
+              : {}),
+            // 整理来源（memory_sources；legacy 迁移行可能为空数组）
+            sources: curation.getSources(id).map((s) => ({
+              type: s.type,
+              id: s.id,
+            })),
+          });
+        }
+        // 会话摘要路径：memory_sessions.session_id（整理后记忆的另一半，
+        // memory_search 的 sourceType=session 命中即由此读取全文）
+        const session = curation.getSession(id);
+        if (!session)
           return jsonResult({
             success: false,
             error: `No entry matched id '${id}'.`,
           });
-        // 归属校验：项目条目不能被别的项目 / 无项目上下文读到（与 replace/remove 的 id 路径同款）
-        const ownership = requireEntryOwnership(ctx, row);
-        if (!ownership.ok)
-          return jsonResult({ success: false, error: ownership.error });
-        return jsonResult({ success: true, ...toEntryJson(row) });
+        // 会话归属：带项目的会话不跨项目读（与知识条目 requireEntryOwnership 的
+        // 项目条目口径一致：projectId 严格相等）
+        if (session.projectId && session.projectId !== ctx.projectId) {
+          return jsonResult({
+            success: false,
+            error: `该会话属于另一个项目（projectId ${session.projectId}），不能在项目 ${ctx.projectId ?? "无"} 下读取`,
+          });
+        }
+        recordMemoryUsage(ctx.dao.db, session.sessionId, "session");
+        const summary = session.sessionSummary.trim();
+        const text = summary || session.rawMemory;
+        return jsonResult({
+          success: true,
+          id: session.sessionId,
+          // 兼容字段：会话摘要在旧 kind 契约里对应 execution 层，真身以 sourceType 区分
+          kind: "execution",
+          sourceType: "session",
+          scope: session.projectId ? "project" : "global",
+          projectId: session.projectId ?? undefined,
+          title: sanitize(deriveTitle(text) || session.sessionId),
+          content: sanitize(text),
+          sessionSummary: sanitize(summary),
+          rawMemory: sanitize(session.rawMemory),
+          status: session.status,
+          createdAt: new Date(session.createdAt).toISOString(),
+          updatedAt: new Date(session.updatedAt).toISOString(),
+          archived: false,
+          invalidated: false,
+          // 会话自身即来源，无间接来源关联
+          sources: [],
+        });
       },
     },
     {

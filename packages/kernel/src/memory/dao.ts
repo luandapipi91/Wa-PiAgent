@@ -72,9 +72,19 @@ export interface ListOpts {
    */
   projectScope?: string | null;
   kind?: MemoryKind;
+  /**
+   * 多 kind 白名单（统一混合检索用）：仅在未指定 kind 时生效，生成 kind IN (...)。
+   * 与 kind 互斥使用（kind 优先）；空数组视为未指定。
+   */
+  kinds?: MemoryKind[];
   includeArchived?: boolean;
   /** 只看归档；与 includeArchived 互斥、本字段优先 */
   archivedOnly?: boolean;
+  /**
+   * 排除已失效行（invalidated_at IS NOT NULL）：整理后读取的默认口径
+   * （失效知识不再被工具检索到）。不传 = 不加条件，列表 / 改删等既有路径不受影响。
+   */
+  excludeInvalidated?: boolean;
   /** 最多取多少行（快照 L1 用：只取预算够用的量，不把整个 scope 载入内存） */
   limit?: number;
   /** 跳过前 N 行（分页偏移；仅与 limit 同用时切片有意义） */
@@ -626,6 +636,12 @@ export class MemoryDao {
     if (opts.kind) {
       clauses.push("kind = ?");
       params.push(opts.kind);
+    } else if (opts.kinds && opts.kinds.length > 0) {
+      clauses.push(`kind IN (${opts.kinds.map(() => "?").join(",")})`);
+      params.push(...opts.kinds);
+    }
+    if (opts.excludeInvalidated) {
+      clauses.push("invalidated_at IS NULL");
     }
     if (opts.scope) {
       clauses.push("scope = ?");

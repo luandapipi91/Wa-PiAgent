@@ -26,6 +26,7 @@ import { KernelError } from "./kernel-error";
 import type { ProjectStore } from "./project-store";
 import { openMemoryDb } from "./memory/db";
 import { MemoryDao, type ListOpts, type MemoryRow } from "./memory/dao";
+import { searchCuratedMemory } from "./memory/curation/search";
 import { resolveProjectKey } from "./memory/projects";
 
 const HERMES_CONFIG_FILE = "hermes-memory-config.json";
@@ -186,9 +187,10 @@ export class MemoryStore {
   }
 
   /**
-   * 全文检索：BM25 + 时间衰减 + kind 加权综合排序（spec §5）。
+   * 全文检索：统一混合检索（知识/画像 + 会话摘要；与 agent 工具 memory_search
+   * 共用 searchCuratedMemory，去掉「UI 纯词法 / 工具混合」的分裂）。
    *
-   * scope 语义（与工具层 memory_search / spec §5 对齐）：
+   * scope 语义（与工具层 memory_search 对齐）：
    * - "global"：只搜全局条目（全局条目的 project_id 为 NULL，无需按项目过滤）
    * - "project"：限定到 projectId 对应项目；projectId 缺失或不可解析即 project.notFound，
    *   绝不降级为「不加项目过滤」，否则等于跨项目读到别的项目的记忆
@@ -197,8 +199,11 @@ export class MemoryStore {
    * projectId 只要显式给出就必须可解析：解析不到即 project.notFound。
    * 绝不能静默忽略调用方给出的过滤条件（静默忽略会返回全部项目的结果）。
    *
-   * totalMatched 与 results 共用同一份过滤条件（dao 层 matchClause 复用），
-   * 且是未截断的真实命中总数——不受 limit、也不受检索候选上限影响。
+   * 与旧纯词法实现的差异：结果元素新增 sourceType（knowledge / session，会话摘要
+   * 来自 memory_sessions，kind 兼容映射为 execution）；失效条目保持 UI 可见
+   * （列表未隐藏，检索不同步隐藏，展示兼容待任务 10 接状态 UI）。
+   * totalMatched 是两通道同过滤条件的真实命中总数（未截断），hasMore 沿用
+   * 「拉满 offset+limit 即视为可能还有下一页」的保守口径。
    */
   async search(opts: MemorySearchOpts): Promise<{
     results: MemorySearchResult[];
@@ -217,40 +222,44 @@ export class MemoryStore {
       throw new KernelError("project.notFound", { id: projectId ?? "" });
     }
 
-    // 只有显式 scope=project 才把项目当成过滤条件；未指定 scope 是跨域检索
-    const filter: ListOpts = {
-      scope,
-      projectId: scope === "project" ? projectName : null,
-      kind: opts.kind || undefined,
-      includeArchived: opts.includeArchived === true,
-      archivedOnly: opts.archivedOnly === true,
-      since: opts.since,
-      until: opts.until,
-    };
-
-    const dao = this.dao();
-    // offset 分页：一次拉 offset+limit 条再切片；dao 层打分全集物化上限 2000（bm25
-    // min/max 全局归一化，排序与翻页轮次无关），命中 ≤2000 时 hits=min(命中, want)，
-    // 拉满 want 条即视为可能还有下一页
+    // 语义开关沿用记忆配置（PUT /api/memories/config 的 semanticEnabled；
+    // 前端开关在任务 10 接线）。offset 分页：一次拉 offset+limit 条再切片，
+    // 拉满 want 条即视为可能还有下一页（hasMore 由统一服务按同口径返回）
+    const config = await this.getConfig();
     const offset = Math.max(0, opts.offset ?? 0);
     const limit = opts.limit ?? 10;
-    const want = offset + limit;
-    const hits = dao.search(opts.query, { ...filter, limit: want });
-    const results = hits
-      .slice(offset)
-      .map((h) => ({
-        id: h.id,
-        title: h.title,
-        snippet: h.snippet,
-        kind: h.kind,
-        scope: h.scope,
-        projectId: h.projectId ?? undefined,
-        updatedAt: new Date(h.updatedAt).toISOString(),
-        score: Number(h.score.toFixed(4)),
-        archived: h.archived === 1,
-      }));
+    const res = await searchCuratedMemory({
+      db: this.dao().db,
+      query: opts.query,
+      scope,
+      projectId: scope === "project" ? projectName : null,
+      kinds: opts.kind ? [opts.kind] : undefined,
+      // 显式选了某一层级（画像/知识/执行）时检索的是 memories 行，不掺会话摘要
+      includeSessions: !opts.kind,
+      includeArchived: opts.includeArchived === true,
+      archivedOnly: opts.archivedOnly === true,
+      includeInvalidated: true,
+      since: opts.since,
+      until: opts.until,
+      offset,
+      limit,
+      semanticEnabled: config.semanticEnabled,
+    });
 
-    return { results, totalMatched: dao.countMatches(opts.query, filter), hasMore: hits.length === want };
+    const results = res.hits.map((h) => ({
+      id: h.id,
+      title: h.title,
+      snippet: h.snippet,
+      kind: (h.kind ?? "execution") as MemoryKind,
+      scope: h.scope,
+      projectId: h.projectId,
+      updatedAt: new Date(h.updatedAt).toISOString(),
+      score: Number(h.score.toFixed(4)),
+      archived: h.archived,
+      sourceType: h.sourceType,
+    }));
+
+    return { results, totalMatched: res.totalMatched, hasMore: res.hasMore };
   }
 
   /**

@@ -924,35 +924,36 @@ test.skipIf(modelUnavailable)(
   },
 );
 
-// 语义通道正常但 0 召回（如条目尚未回填向量）：用户拍板语义说了算——返回空，
-// 不退词法；totalMatched 必须同步归 0，不得出现「results 空而 totalMatched>0」
-// 的词法口径回灌矛盾。
-test.skipIf(modelUnavailable)(
-  "语义零召回时 memory_search 返回空且 totalMatched 归 0",
-  async () => {
-    const db = new Database(":memory:");
-    db.run(SCHEMA_SQL);
-    loadVectorExtension(db);
-    initVectorColumn(db);
-    const localDao = new MemoryDao(db);
-    localDao.insert({
-      kind: "knowledge",
-      target: "memory",
-      scope: "project",
-      projectId: "Wa-Pi",
-      content: "发版流程需要先跑单元测试和四层测试",
-      source: "agent",
-    });
-    // 刻意不回填：语义扫描 0 条；查询词「发版流程」词法必中（旧行为会退回词法结果）
-    const res = await searchOnce(
-      createMemoryTools({ dao: localDao, projectId: "Wa-Pi" }),
-      { query: "发版流程", limit: 3 },
-    );
-    expect(res.results).toHaveLength(0);
-    expect(res.totalMatched).toBe(0);
-    db.close();
-  },
-);
+// 任务 7 统一混合检索后的契约更新：全库零向量（后台回填尚未跑 / 从未产出向量）时，
+// 语义通道必然扫 0 条，searchHybrid 的「语义说了算返回空」会把词法命中一并吞掉。
+// 统一读取面把「零向量」归为语义不可用 → 降级词法（UI/工具在未回填库上必须仍能
+// 词法命中）；「语义说了算」契约保住在 hybrid-search 层——有向量的库召回 0 仍返回
+// 空，由 memory-hybrid-search.test.ts 钉住。本用例不依赖模型是否可用，确定性成立，
+// 故不挂模型门。
+test("全库零向量时 memory_search 降级词法：词法命中照常返回", async () => {
+  const db = new Database(":memory:");
+  db.run(SCHEMA_SQL);
+  loadVectorExtension(db);
+  initVectorColumn(db);
+  const localDao = new MemoryDao(db);
+  localDao.insert({
+    kind: "knowledge",
+    target: "memory",
+    scope: "project",
+    projectId: "Wa-Pi",
+    content: "发版流程需要先跑单元测试和四层测试",
+    source: "agent",
+  });
+  // 刻意不回填：全库零向量 → 语义视为不可用，词法命中「发版流程」照常返回
+  const res = await searchOnce(
+    createMemoryTools({ dao: localDao, projectId: "Wa-Pi" }),
+    { query: "发版流程", limit: 3 },
+  );
+  expect(res.results).toHaveLength(1);
+  expect(res.results[0].snippet).toContain("发版流程");
+  expect(res.totalMatched).toBe(1);
+  db.close();
+});
 
 test.skipIf(modelUnavailable)("semanticEnabled=false 时只走词法通道", async () => {
   const { db, localDao } = await semanticFixture();
@@ -1056,4 +1057,113 @@ test("memory_add 落库的锁定条目：整理器守卫拒绝改写（端到端
 	);
 	expect(update.ok).toBe(false);
 	if (!update.ok) expect(update.error).toContain("锁定");
+});
+
+// ── 任务 7：统一混合检索——会话摘要通道 + sourceType + 默认排除旧执行流水 ──
+
+/** 经 CurationStore 在 ctx 库种一条原料层会话摘要 */
+function seedCurationSession(
+  sessionId: string,
+  opts: { projectId?: string | null; summary?: string; status?: "pending" | "extracted" } = {},
+): void {
+  new CurationStore(ctx.dao.db).upsertSession({
+    sessionId,
+    sourceType: "session",
+    sourceRef: "",
+    projectId: opts.projectId ?? "Wa-Pi",
+    status: opts.status ?? "extracted",
+    rawMemory: "用户：我们讨论了部署演练的细节",
+    sessionSummary: opts.summary ?? "",
+    keywords: "",
+    extractedThrough: null,
+    usageCount: 0,
+    lastUsedAt: null,
+    model: null,
+    promptVersion: null,
+    error: null,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+}
+
+function sessionUsage(sessionId: string): number {
+  return (
+    ctx.dao.db
+      .query("SELECT usage_count AS n FROM memory_sessions WHERE session_id = ?")
+      .get(sessionId) as { n: number }
+  ).n;
+}
+
+test("memory_search 命中会话摘要：sourceType=session、kind=execution 兼容、命中记弱使用", async () => {
+  seedCurationSession("sess-t7", { summary: "会话摘要：部署演练质量检查" });
+
+  const res = await call("memory_search", { query: "质量检查" });
+  const hit = res.results.find((r: any) => r.sourceType === "session");
+  expect(hit).toBeTruthy();
+  expect(hit.id).toBe("sess-t7");
+  // 旧契约兼容：会话摘要在 kind 维度映射为 execution，真身以 sourceType 区分
+  expect(hit.kind).toBe("execution");
+  expect(hit.scope).toBe("project");
+  expect(hit.projectId).toBe("Wa-Pi");
+  expect(hit.archived).toBe(false);
+  // 检索命中记弱使用：usage_count 0 → 1
+  expect(sessionUsage("sess-t7")).toBe(1);
+});
+
+test("memory_search 默认不再返回旧执行流水；显式 kind=execution 仍可检索", async () => {
+  await call("memory_add", { target: "memory", content: "质量检查结论存档" });
+  await call("memory_add", {
+    target: "memory",
+    content: "质量检查执行流水",
+    kind: "execution",
+  });
+
+  // 整理后读取口径：默认检索知识/画像 + 会话摘要，不返回执行流水
+  const def = await call("memory_search", { query: "质量检查" });
+  expect(def.results).toHaveLength(1);
+  expect(def.results[0].kind).toBe("knowledge");
+
+  // 时间线兼容：显式 kind=execution 只出执行流水行
+  const exec = await call("memory_search", { query: "质量检查", kind: "execution" });
+  expect(exec.results).toHaveLength(1);
+  expect(exec.results[0].kind).toBe("execution");
+});
+
+test("memory_read 读会话摘要：返回摘要与 raw memory、读取记强使用、跨项目拒绝", async () => {
+  seedCurationSession("sess-read", { summary: "会话摘要：部署演练质量检查" });
+  const res = await call("memory_read", { id: "sess-read" });
+  expect(res.success).toBe(true);
+  expect(res.sourceType).toBe("session");
+  expect(res.kind).toBe("execution");
+  expect(res.sessionSummary).toContain("部署演练");
+  expect(res.content).toContain("部署演练");
+  expect(res.rawMemory).toContain("部署演练");
+  expect(res.sources).toEqual([]);
+  // memory_read 记强使用
+  expect(sessionUsage("sess-read")).toBe(1);
+
+  // 会话归属：带项目的会话不能被别的项目上下文读到
+  ctx = { ...ctx, projectId: "Other" };
+  tools = createMemoryTools(ctx);
+  const cross = await call("memory_read", { id: "sess-read" });
+  expect(cross.success).toBe(false);
+  expect(cross.error).toContain("另一个项目");
+});
+
+test("memory_read 返回知识的失效状态与整理来源", async () => {
+  const added = await call("memory_add", { target: "memory", content: "带来源的质量检查结论" });
+  const store = new CurationStore(ctx.dao.db);
+  store.setSources(added.id, [{ type: "session", id: "sess-src" }]);
+
+  // 未失效：invalidated=false
+  const fresh = await call("memory_read", { id: added.id });
+  expect(fresh.sourceType).toBe("knowledge");
+  expect(fresh.invalidated).toBe(false);
+  expect(fresh.sources).toEqual([{ type: "session", id: "sess-src" }]);
+
+  // 软失效后：invalidated=true + 原因
+  store.invalidateKnowledge(added.id, "被新结论取代", Date.now());
+  const stale = await call("memory_read", { id: added.id });
+  expect(stale.invalidated).toBe(true);
+  expect(stale.invalidatedReason).toBe("被新结论取代");
 });

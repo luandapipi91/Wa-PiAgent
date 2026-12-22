@@ -32,6 +32,11 @@ export interface MemorySearchResult {
   updatedAt: string; // ISO
   score: number;
   archived: boolean;
+  /**
+   * 命中来源类型（统一混合检索，任务 7）：knowledge = 整理后的知识 / 画像条目；
+   * session = memory_sessions 的会话摘要。缺省视为 knowledge（旧数据兼容）。
+   */
+  sourceType?: "knowledge" | "session";
 }
 
 /** 归档的记忆（sidecar 记录） */

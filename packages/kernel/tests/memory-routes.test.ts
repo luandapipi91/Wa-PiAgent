@@ -14,6 +14,7 @@ import { HttpRouter } from "../src/http-router";
 import { registerMemoryRoutes } from "../src/routes/memory";
 import { MemoryStore } from "../src/memory-store";
 import { closeAllMemoryDbs, openMemoryDb } from "../src/memory/db";
+import { CurationStore } from "../src/memory/curation/store";
 import { listMemoryProjects } from "../src/memory/projects";
 import { ConfigStore } from "../src/config-store";
 import { ProjectStore } from "../src/project-store";
@@ -338,6 +339,47 @@ test("GET /api/memories/search：archivedOnly=true 只返回归档条目", async
 		expect(body.results[0].title).toContain("已归档");
 		expect(body.results[0].archived).toBe(true);
 		expect(body.totalMatched).toBe(1);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("GET /api/memories/search：会话摘要参与命中并带 sourceType（统一混合检索）", async () => {
+	const { server, port } = await startTestServer();
+	try {
+		await seedViaApi(port, { scope: "global", text: "sqlite 全局索引优化" });
+		// 直接往同一记忆库种一条全局会话摘要（HTTP 链路外无会话写入入口）
+		new CurationStore(openMemoryDb(tmpDir)).upsertSession({
+			sessionId: "sess-routes",
+			sourceType: "session",
+			sourceRef: "",
+			projectId: null,
+			status: "extracted",
+			rawMemory: "",
+			sessionSummary: "sqlite 会话纪要",
+			keywords: "",
+			extractedThrough: null,
+			usageCount: 0,
+			lastUsedAt: null,
+			model: null,
+			promptVersion: null,
+			error: null,
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+		});
+
+		const res = await fetch(`http://127.0.0.1:${port}/api/memories/search?q=sqlite`);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as any;
+		expect(body.type).toBe("memory:search");
+		expect(body.results.map((r: any) => r.sourceType).sort()).toEqual([
+			"knowledge",
+			"session",
+		]);
+		expect(
+			body.results.find((r: any) => r.sourceType === "session").kind,
+		).toBe("execution");
+		expect(body.totalMatched).toBe(2);
 	} finally {
 		await server.stop();
 	}
