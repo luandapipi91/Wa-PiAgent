@@ -305,3 +305,38 @@ test("钩子：deleteSession 传播失效、restoreSession 撤销失效、perman
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("钩子降级：记忆库故障时传播失败只告警，删除/恢复主流程不受阻", async () => {
+  const db = makeDb();
+  const tmpDir = mkdtempSync(join(tmpdir(), "wa-pi-hooks-degrade-"));
+  try {
+    const store = new CurationStore(db);
+    makeAutoKnowledge(store, ["sess-x"]);
+    const base = makeProjectStore(tmpDir, [{ id: "sess-x" }]);
+    const wrapped = createMemoryAwareProjectStore(base, db);
+
+    // 模拟记忆库故障：关闭连接后传播段必抛（记忆库损坏/busy/磁盘故障的等价场景）
+    db.close();
+
+    // 删除：base 侧成功，传播失败不应抛回调用方
+    await wrapped.deleteSession("sess-x");
+    const afterDelete = JSON.parse(readFileSync(join(tmpDir, "projects.json"), "utf8")) as {
+      sessions: Array<{ id: string; deletedAt?: number }>;
+    };
+    expect(afterDelete.sessions.find((s) => s.id === "sess-x")?.deletedAt).not.toBeUndefined();
+
+    // 恢复：同理不抛，且 deletedAt 清空
+    await wrapped.restoreSession("sess-x");
+    const afterRestore = JSON.parse(readFileSync(join(tmpDir, "projects.json"), "utf8")) as {
+      sessions: Array<{ id: string; deletedAt?: number }>;
+    };
+    expect(afterRestore.sessions.find((s) => s.id === "sess-x")?.deletedAt).toBeUndefined();
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // 已在用例内关闭：二次 close 忽略
+    }
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

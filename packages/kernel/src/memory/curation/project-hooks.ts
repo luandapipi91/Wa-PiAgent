@@ -22,13 +22,24 @@ export function createMemoryAwareProjectStore(base: ProjectStore, db: Database):
         return async (id: string): Promise<void> => {
           // base 失败（loadStrict 抛错）即中断：会话记录还在，知识不该被失效
           await target.deleteSession(id);
-          store.runInTransaction(() => invalidateUnsupportedKnowledge(store, [id]));
+          // 传播失败（记忆库损坏/busy_timeout 耗尽/磁盘故障）只告警不抛：会话已删成功，
+          // 异常抛回调用方会让用户重试扑空（回收站里找不到刚删的会话）。记忆降级条款：
+          // 传播缺席只是失效不即时，绝不能阻断删除/恢复主流程。
+          try {
+            store.runInTransaction(() => invalidateUnsupportedKnowledge(store, [id]));
+          } catch (err) {
+            console.warn(`[kernel] 会话删除后的知识失效传播失败（会话 ${id} 已删，不影响删除主流程）:`, err);
+          }
         };
       }
       if (prop === "restoreSession") {
         return async (id: string): Promise<void> => {
           await target.restoreSession(id);
-          store.runInTransaction(() => restoreSupportedKnowledge(store, [id]));
+          try {
+            store.runInTransaction(() => restoreSupportedKnowledge(store, [id]));
+          } catch (err) {
+            console.warn(`[kernel] 会话恢复后的知识恢复传播失败（会话 ${id} 已恢复，不影响恢复主流程）:`, err);
+          }
         };
       }
       const value = Reflect.get(target, prop, target);
