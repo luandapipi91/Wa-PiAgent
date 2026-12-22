@@ -1,4 +1,5 @@
 ## 2026-12-22
+- feat(memory): 记忆库 schema v4——memories 补 origin/locked/invalidated_at/invalidated_reason 四列，新建 memory_sources/memory_docs/memory_sessions/memory_runs/memory_revisions/memory_task_state 六张表；v3→v4 迁移把画像合并进 global:profile 文档初稿并归档原行、未归档知识标 origin=legacy、每条执行衍生 legacy 会话（待提取）、初始化内置任务状态单行；迁移前整库备份 <db>.pre-v4.bak，备份逻辑抽成可复用的 backupDb(db, suffix)
 - change(scheduler): 「继承上下文」默认值由开改为关——未显式开启的任务（含存量任务与新建任务）每次执行都是全新会话，只有手动打开「继承上次执行的上下文」的任务才继承；任务文件里已显式写 true/false 的任务不受影响，缺省任务首次打开继承时代际 +1（不接上此前按默认开跑出的旧会话）
 - chore(release): 0.13.13 物料——版本号 0.13.12→0.13.13；RELEASE_NOTES.md 与 version-history.json 首条按 v0.13.12..HEAD 的用户可感知改动写本次内容（定时任务暂停/恢复、上下文继承（默认关）与清空上下文；删除任务连带清理历史执行会话）
 - fix(test): 发版门禁偶发失败修复——后台任务接口集成测试「clear-finished 只删终态」等待真实子进程结束的上限只有 5s，托管 macOS runner 全量并行负载下超时（Release run 50964698695 门禁红、按设计未发包）；until 默认上限放宽到 15s，断言不变

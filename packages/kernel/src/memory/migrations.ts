@@ -8,11 +8,16 @@
 //
 // v2 → v3：为 memories 增加 embedding / embed_meta 两列（本地语义检索用），
 //   并把 page_size 从 4096 提升到 16384（必须在 VACUUM 时才能生效，见 migrateToV3）。
+//
+// v3 → v4：memories 补 origin / locked / invalidated_at / invalidated_reason 四列，
+//   新建 memory_sources / memory_docs / memory_sessions / memory_runs / memory_revisions / memory_task_state 六张表，
+//   并迁移存量数据（见 migrateToV4）：画像合并进 global:profile 文档初稿并归档原行、
+//   未归档知识标 origin='legacy'、每条执行衍生一条 legacy 会话（待提取原料）、初始化内置任务状态。
 // 迁移只跑一次：version 已是目标版本时直接返回。
 import type { Database } from "bun:sqlite";
 import { copyFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { SCHEMA_VERSION } from "./schema";
+import { SCHEMA_VERSION, V4_TABLES_SQL } from "./schema";
 
 /** 目标版本（注意：必须在 openMemoryDb 写 schema_version **之前** 调用本函数） */
 export function migrateMemoryDb(db: Database): void {
@@ -24,6 +29,7 @@ export function migrateMemoryDb(db: Database): void {
 
   if (current < 2) migrateProjectsToRegistry(db);
   if (current < 3) migrateToV3(db);
+  if (current < 4) migrateToV4(db);
 
   db.run(
     "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -43,7 +49,7 @@ function migrateProjectsToRegistry(db: Database): void {
 
   // 数据安全：迁移会改写 project_id（旧 basename → 登记 id），先整库备份一份，
   // 出问题时能直接换回。只备份一次；备份失败不阻断迁移（日志可见）。
-  backupBeforeV2(db);
+  backupDb(db, "pre-v2.bak");
 
   const now = Date.now();
   const insertProject = db.prepare(
@@ -73,18 +79,18 @@ function migrateProjectsToRegistry(db: Database): void {
   rebind.finalize();
 }
 
-/** v2 迁移前的整库备份：<db>.pre-v2.bak（先 checkpoint，保证备份自包含 WAL 数据） */
-function backupBeforeV2(db: Database): void {
+/** 迁移前整库备份：<db>.<suffix>（先 checkpoint，保证备份自包含 WAL 数据）。
+ *  内存库不需要（无文件可拷）；同后缀已备份过则跳过；备份失败不阻断迁移（日志可见）。 */
+function backupDb(db: Database, suffix: string): void {
   const file = db.filename;
-  if (!file || file.startsWith(":memory:") || file.startsWith("file::memory:"))
-    return;
-  const backup = `${file}.pre-v2.bak`;
+  if (!file || file.startsWith(":memory:") || file.startsWith("file::memory:")) return;
+  const backup = `${file}.${suffix}`;
   if (existsSync(backup)) return;
   try {
     db.run("PRAGMA wal_checkpoint(TRUNCATE)");
     copyFileSync(file, backup);
   } catch (err) {
-    console.error("[memory-migrate] v2 迁移前备份失败（继续迁移）:", err);
+    console.error(`[memory-migrate] ${suffix} 备份失败（继续迁移）:`, err);
   }
 }
 
@@ -103,16 +109,7 @@ function migrateToV3(db: Database): void {
   if (pageSize >= 16384) return;
 
   // VACUUM 会重建整库，先做一次自包含备份（同 v2 的做法）。
-  try {
-    const backup = `${file}.pre-v3.bak`;
-    if (!existsSync(backup)) {
-      db.run("PRAGMA wal_checkpoint(TRUNCATE)");
-      copyFileSync(file, backup);
-    }
-  } catch (err) {
-    console.error("[memory-migrate] v3 迁移前备份失败（继续迁移）:", err);
-  }
-
+  backupDb(db, "pre-v3.bak");
   // page_size 只在 VACUUM 时生效，而 WAL 下 VACUUM 不会改变页大小，
   // 必须先临时切出 WAL（生产库在 openMemoryDb 里已被设成 WAL），VACUUM 后再切回。
   // 任何一步失败都只降级记日志：记忆库必须仍能打开，只是页大小保持原值。
@@ -136,6 +133,51 @@ function migrateToV3(db: Database): void {
       }
     }
   }
+}
+
+/** v4：memories 补 origin / locked / invalidated_at / invalidated_reason 四列，
+ *  建六张新表，并把存量数据迁入新结构。幂等：补列/建表查现状，数据迁移用 INSERT OR IGNORE。 */
+function migrateToV4(db: Database): void {
+  // 数据安全：迁移会归档画像行、改写知识行，先整库备份（文件库；备份失败不阻断）。
+  backupDb(db, "pre-v4.bak");
+
+  // 补列（已有的跳过；ALTER ADD COLUMN 带 NOT NULL 必须同时给 DEFAULT，SQLite 才允许）
+  const existing = (db.query("PRAGMA table_info(memories)").all() as Array<{ name: string }>).map((c) => c.name);
+  if (!existing.includes("origin")) db.run("ALTER TABLE memories ADD COLUMN origin TEXT NOT NULL DEFAULT 'auto'");
+  if (!existing.includes("locked")) db.run("ALTER TABLE memories ADD COLUMN locked INTEGER NOT NULL DEFAULT 0");
+  if (!existing.includes("invalidated_at")) db.run("ALTER TABLE memories ADD COLUMN invalidated_at INTEGER");
+  if (!existing.includes("invalidated_reason")) db.run("ALTER TABLE memories ADD COLUMN invalidated_reason TEXT");
+
+  // 建六张新表（与全新建库共用同一份 DDL）
+  db.run(V4_TABLES_SQL);
+
+  // 未归档画像 → 合并进 global:profile 文档初稿（原文保留，多条用空行连接），原行归档留档。
+  // 无画像行则不产生空文档。
+  const profiles = db
+    .query("SELECT content FROM memories WHERE kind='profile' AND archived=0 ORDER BY created_at, id")
+    .all() as Array<{ content: string }>;
+  if (profiles.length > 0) {
+    const merged = profiles.map((p) => p.content).join("\n\n");
+    db.run(
+      "INSERT OR IGNORE INTO memory_docs(doc_key, scope, project_id, content, updated_at, revision) VALUES('global:profile', 'global', NULL, ?, ?, 1)",
+      [merged, Date.now()],
+    );
+    db.run("UPDATE memories SET archived=1 WHERE kind='profile' AND archived=0");
+  }
+
+  // 未归档知识 → 迁移而来，标 legacy（行保留为活跃知识，embedding 等不动）
+  db.run("UPDATE memories SET origin='legacy' WHERE kind='knowledge' AND archived=0");
+
+  // 每条执行衍生一条 legacy 会话（待提取原料），执行行本身保留为只读时间线
+  db.run(`
+    INSERT OR IGNORE INTO memory_sessions(session_id, source_type, source_ref, project_id, status, raw_memory, created_at, updated_at)
+    SELECT 'legacy:' || id, 'legacy_execution', id, project_id, 'pending', content, created_at, updated_at
+    FROM memories
+    WHERE kind='execution'
+  `);
+
+  // 内置任务状态单行初始化（默认开启、整理模型跟随默认）
+  db.run("INSERT OR IGNORE INTO memory_task_state(id, paused) VALUES(1, 0)");
 }
 
 /** 当前日志模式；查询失败时返回空串（交由调用方按「非 WAL」处理） */

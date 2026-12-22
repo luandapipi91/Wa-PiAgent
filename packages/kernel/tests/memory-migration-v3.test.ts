@@ -50,8 +50,8 @@ function journalMode(db: Database): string {
   return row.journal_mode;
 }
 
-test("SCHEMA_VERSION 已升到 3", () => {
-  expect(SCHEMA_VERSION).toBe("3");
+test("SCHEMA_VERSION 不低于 3（版本号随版本递进，v3 行为由本文件其余用例验证）", () => {
+  expect(Number(SCHEMA_VERSION)).toBeGreaterThanOrEqual(3);
 });
 
 test("全新库建表即含 embedding / embed_meta 列", () => {
@@ -81,7 +81,8 @@ test("存量 v2 库迁移到 v3：补列且不动数据", () => {
   expect(row.content).toBe("项目用 bun");
   expect(row.embedding).toBeNull();
   expect(row.embed_meta).toBeNull();
-  expect(schemaVersion(db)).toBe("3");
+  // 版本号驱动的迁移一路迁到当前版本（v4 起库会继续往前迁）
+  expect(schemaVersion(db)).toBe(SCHEMA_VERSION);
   db.close();
 });
 
@@ -93,7 +94,7 @@ test("迁移幂等：重复调用不报错", () => {
   db.close();
 });
 
-test("文件库迁移到 v3：WAL 形态下补列、版本号变 3、page_size 重建为 16384", () => {
+test("文件库迁移到 v3：WAL 形态下补列、版本号到当前、page_size 重建为 16384", () => {
   const dir = mkdtempSync(join(tmpdir(), "wa-pi-mem-v3-"));
   const file = join(dir, "memories.db");
   const backup = `${file}.pre-v3.bak`;
@@ -112,7 +113,7 @@ test("文件库迁移到 v3：WAL 形态下补列、版本号变 3、page_size �
     expect(cols).toContain("embed_meta");
     const row = db.query("SELECT content FROM memories WHERE id='m1'").get() as { content: string };
     expect(row.content).toBe("项目用 bun");
-    expect(schemaVersion(db)).toBe("3");
+    expect(schemaVersion(db)).toBe(SCHEMA_VERSION);
     // page_size 只在 VACUUM 时生效，必须真有重建才算迁移到位
     expect(pageSize(db)).toBe(16384);
     // 迁移只为 VACUUM 临时切出 WAL，结束后必须切回（生产依赖 WAL 的读写并发）
@@ -125,7 +126,7 @@ test("文件库迁移到 v3：WAL 形态下补列、版本号变 3、page_size �
     db.run("UPDATE schema_meta SET value = '2' WHERE key = 'schema_version'");
     rmSync(backup, { force: true });
     migrateMemoryDb(db);
-    expect(schemaVersion(db)).toBe("3");
+    expect(schemaVersion(db)).toBe(SCHEMA_VERSION);
     expect(pageSize(db)).toBe(16384);
     expect(journalMode(db)).toBe("wal");
     expect(existsSync(backup)).toBe(false);
@@ -150,14 +151,14 @@ test("生产入口 openMemoryDb：WAL 存量库迁移后 page_size 16384，重�
     const db = openMemoryDb(dir);
     expect(pageSize(db)).toBe(16384);
     expect(journalMode(db)).toBe("wal");
-    expect(schemaVersion(db)).toBe("3");
+    expect(schemaVersion(db)).toBe(SCHEMA_VERSION);
 
     // 重开（清掉连接缓存）后页大小与日志模式必须仍是迁移后的形态
     closeAllMemoryDbs();
     const reopened = openMemoryDb(dir);
     expect(pageSize(reopened)).toBe(16384);
     expect(journalMode(reopened)).toBe("wal");
-    expect(schemaVersion(reopened)).toBe("3");
+    expect(schemaVersion(reopened)).toBe(SCHEMA_VERSION);
   } finally {
     closeAllMemoryDbs();
     rmSync(dir, { recursive: true, force: true });

@@ -4,7 +4,83 @@
 // 登记 id 稳定且唯一，同一个项目可挂多条路径（改名/移动后新路径并入原项目）。
 // v3：新增 embedding / embed_meta 两列，供本地语义检索使用（见 specs/2026-09-30-memory-semantic-search.md）。
 //     embed_meta 存模型指纹（model:dtype:dim），指纹不匹配即视为「未索引」，由后台任务回填。
-export const SCHEMA_VERSION = "3";
+// v4：memories 补 origin / locked / invalidated_at / invalidated_reason 四列（生命周期治理：
+//     来源、锁定、失效标记），并新建六张表：原料层 memory_sessions、来源关联 memory_sources、
+//     摘要文档 memory_docs、运行记录 memory_runs、修订快照 memory_revisions、内置任务状态 memory_task_state。
+export const SCHEMA_VERSION = "4";
+
+// v4 六张新表。单独导出：SCHEMA_SQL（全新建库）与 migrateToV4（存量库补表）共用同一份 DDL，
+// 避免两处各写一份漂移。全部 IF NOT EXISTS，可重复执行。
+export const V4_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS memory_sources (
+  memory_id   TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  source_id   TEXT NOT NULL,
+  PRIMARY KEY (memory_id, source_type, source_id)
+);
+CREATE TABLE IF NOT EXISTS memory_docs (
+  doc_key        TEXT PRIMARY KEY,
+  scope          TEXT NOT NULL,
+  project_id     TEXT,
+  content        TEXT NOT NULL,
+  updated_at     INTEGER NOT NULL,
+  revision       INTEGER NOT NULL DEFAULT 0,
+  model          TEXT,
+  prompt_version TEXT
+);
+CREATE TABLE IF NOT EXISTS memory_sessions (
+  session_id        TEXT PRIMARY KEY,
+  source_type       TEXT NOT NULL,
+  source_ref        TEXT,
+  project_id        TEXT,
+  status            TEXT NOT NULL DEFAULT 'pending',
+  raw_memory        TEXT NOT NULL DEFAULT '',
+  session_summary   TEXT NOT NULL DEFAULT '',
+  keywords          TEXT NOT NULL DEFAULT '',
+  extracted_through TEXT,
+  usage_count       INTEGER NOT NULL DEFAULT 0,
+  last_used_at      INTEGER,
+  model             TEXT,
+  prompt_version    TEXT,
+  error             TEXT,
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_runs (
+  id                 TEXT PRIMARY KEY,
+  trigger            TEXT NOT NULL,
+  started_at         INTEGER NOT NULL,
+  finished_at        INTEGER,
+  status             TEXT NOT NULL,
+  sessions_processed INTEGER NOT NULL DEFAULT 0,
+  tokens_in          INTEGER NOT NULL DEFAULT 0,
+  tokens_out         INTEGER NOT NULL DEFAULT 0,
+  model              TEXT,
+  prompt_version     TEXT,
+  revision_id        TEXT,
+  error              TEXT
+);
+CREATE TABLE IF NOT EXISTS memory_revisions (
+  id             TEXT PRIMARY KEY,
+  created_at     INTEGER NOT NULL,
+  kind           TEXT NOT NULL,
+  run_id         TEXT,
+  model          TEXT,
+  prompt_version TEXT,
+  snapshot       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_task_state (
+  id                   INTEGER PRIMARY KEY CHECK(id = 1),
+  paused               INTEGER NOT NULL DEFAULT 0,
+  curation_model       TEXT,
+  last_scan_at         INTEGER,
+  next_scan_at         INTEGER,
+  last_success_at      INTEGER,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_error           TEXT,
+  consolidation_cursor TEXT
+);
+`;
 
 /**
  * 嵌入向量维度。
@@ -31,7 +107,11 @@ CREATE TABLE IF NOT EXISTS memories (
   archived     INTEGER NOT NULL DEFAULT 0,
   archived_at  INTEGER,
   embedding    BLOB,
-  embed_meta   TEXT
+  embed_meta   TEXT,
+  origin             TEXT NOT NULL DEFAULT 'auto',
+  locked             INTEGER NOT NULL DEFAULT 0,
+  invalidated_at     INTEGER,
+  invalidated_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_mem_layer  ON memories(archived, scope, project_id, kind, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_mem_recent ON memories(archived, updated_at DESC);
@@ -51,4 +131,5 @@ CREATE TABLE IF NOT EXISTS memory_projects (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_mem_project_path ON memory_projects(path);
 CREATE INDEX IF NOT EXISTS idx_mem_project_label ON memory_projects(label);
+${V4_TABLES_SQL}
 `;
