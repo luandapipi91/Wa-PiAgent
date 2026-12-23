@@ -1,4 +1,5 @@
 ## 2026-12-23
+- fix(memory): 整理模型调用补传 sessionId，修复 OpenCode Go/Zen 网关 400 MissingSessionID（pi-ai 仅在收到 sessionId 时注入 x-opencode-session 路由头）；新增适配器单测断言请求头，并用真实 opencode-go/deepseek-v4.1-flash 完整跑通副本（8 会话提取+合并 ok，tokens 35473/21457）
 - fix(frontend): 记忆整理点击立即运行后显示与其他自动化任务一致的「⟳ 执行中」状态（顶部蓝字 chip + 状态条「执行中…」），运行中禁用重复运行按钮；空闲态标签由「运行中」改为「已开启」避免与执行中混淆；组件测试同步，实测通过
 - fix(memory): 真实链路跑通整理——① 项目身份统一为记忆登记 id（ProjectStore 项目 id 经 cwd 映射到 memory_projects.id；修复旧会话/知识项目归属不一致导致 projectId 不在整理范围）；② 每次合并纳入上次成功游标之后全部 extracted 会话（合并失败不丢已提取内容）；③ 合并守卫对单条非法 op（串项目/锁定目标等）丢弃并告警、其余合法 op 照常落库，全部非法才失败；知识正文超 300 字符按句界截断不再整次失败；④ 单次新增阈值 20→100；⑤ schema v6 重置自动暂停态（连续失败>=3）恢复默认自动运行；实测复制本机真实库+真实 radius/deepseek-v4.1-flash 跑通：8 会话提取+合并 ok、知识 53→67、生成修订、tokens 52301/22428
 - fix(memory): 整理模型通路修复与修订历史弹窗——内置 provider 已含模型（radius/deepseek-v4.1-flash、zai-coding-cn/glm-5.4）不再被 providers.json 自定义注册覆盖（避免丢 OAuth/pi-messages/thinkingLevelMap 导致 Provider is not configured 或空输出）；自定义注册补全目录元数据与 pi-messages API；提取/合并输出上限提到 8192/16384；修订历史从详情页移入弹窗（操作栏「修订历史」按钮打开，含空态与回滚）；E2E 同步弹窗交互

@@ -186,6 +186,9 @@ export function createPiCurationModelRunner(opts: PiCurationModelRunnerOptions):
 					{
 						maxTokens: req.maxOutputTokens,
 						temperature: opts.temperature ?? DEFAULT_TEMPERATURE,
+						// OpenCode Go/Zen 网关要求请求带 x-opencode-session 路由头（pi-ai 仅在收到
+						// sessionId 时注入）；整理是一次性调用，给一个稳定会话 ID 即可。
+						sessionId: `memory-curation-${crypto.randomUUID()}`,
 						// 整理是短结构化任务：思考模型压到最低思考档，避免思考耗尽输出 token 导致空文本
 						...(model.reasoning ? { reasoning: "minimal" as const } : {}),
 					},
