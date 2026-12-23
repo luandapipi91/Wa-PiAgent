@@ -27,6 +27,7 @@ import type { ProjectStore } from "./project-store";
 import { openMemoryDb } from "./memory/db";
 import { MemoryDao, type ListOpts, type MemoryRow } from "./memory/dao";
 import { searchCuratedMemory } from "./memory/curation/search";
+import { scheduleIndexPendingMemories } from "./memory/vector-index";
 import { resolveProjectKey } from "./memory/projects";
 
 const HERMES_CONFIG_FILE = "hermes-memory-config.json";
@@ -299,7 +300,8 @@ export class MemoryStore {
         throw new KernelError("project.notFound", { id: projectId });
     }
     // UI 手动新增 = 用户显式内容：origin=user + locked=1，整理器永不改写（设计 4.4.7）
-    this.dao().insert({
+    const dao = this.dao();
+    dao.insert({
       kind: "knowledge",
       target: "memory",
       scope,
@@ -309,12 +311,17 @@ export class MemoryStore {
       origin: "user",
       locked: true,
     });
+    // 新写入条目没有向量：触发布局增量回填，避免库内已有向量时语义通道
+    // 因新条目缺席而“语义说了算”返回空，把刚添加的知识搜丢。
+    scheduleIndexPendingMemories(dao);
   }
 
   /** 编辑记忆（UI 手动编辑同样视为用户内容：改写后置 origin=user + locked=1） */
   async update(id: string, text: string): Promise<void> {
-    if (!this.dao().updateContent(id, text, { origin: "user", locked: true }))
+    const dao = this.dao();
+    if (!dao.updateContent(id, text, { origin: "user", locked: true }))
       throw new KernelError("memory.entryStale");
+    scheduleIndexPendingMemories(dao);
   }
 
   /** 归档（软删除） */

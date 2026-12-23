@@ -48,6 +48,7 @@ import { CurationStore } from "./store";
 import type { MemoryRunRecord } from "./types";
 import { resolveProjectKey } from "../projects";
 import { MemoryDao } from "../dao";
+import { scheduleIndexPendingMemories } from "../vector-index";
 import { KernelError, SYSTEM_PROJECT_CWD } from "@wa-pi/shared";
 import type { Database } from "bun:sqlite";
 import type { ProjectStore } from "../../project-store";
@@ -332,7 +333,9 @@ export class MemoryCurationService {
 	 */
 	rollback(revisionId: string): string {
 		this.store.restoreRevision(revisionId);
-		return this.store.createRevision("rollback");
+		const id = this.store.createRevision("rollback");
+		scheduleIndexPendingMemories(new MemoryDao(this.deps.db));
+		return id;
 	}
 
 	/**
@@ -546,6 +549,8 @@ export class MemoryCurationService {
 			});
 			return { ...run, status: "held", finishedAt, sessionsProcessed: processed, tokensIn: meter.tokensIn, tokensOut: meter.tokensOut, error: heldError };
 		}
+		// 合并产物（新增/改写的知识）需要增量回填向量，否则语义检索可能搜不到
+		if (revisionId !== null) scheduleIndexPendingMemories(new MemoryDao(this.deps.db));
 		// 成功：重置失败退避
 		this.store.finishRun(run.id, {
 			status: "ok",

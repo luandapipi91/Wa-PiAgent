@@ -245,7 +245,9 @@ export async function searchCuratedMemory(
 
   const knowledgeFilter: ListOpts = {
     scope: input.scope,
-    projectId: input.projectId ?? null,
+    // scope=global 时只看全局（project_id IS NULL）：UI 会同时带上当前打开项目 id，
+    // 若继续拼 project_id 条件会把全局知识全过滤掉（与 sessionClause 同口径忽略）。
+    projectId: input.scope === "global" ? null : (input.projectId ?? null),
     projectScope: input.projectScope ?? null,
     kinds: input.kinds,
     includeArchived: input.includeArchived === true,

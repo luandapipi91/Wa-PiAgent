@@ -153,6 +153,17 @@ test("知识 + 会话双通道同时命中，sourceType 区分且字段齐全", 
   db.close();
 });
 
+test("scope=global 时忽略同时传入的 projectId（当前打开项目不干扰全局检索）", async () => {
+  const db = makeDb();
+  const kId = seedKnowledge(db, { content: "全局知识锚点蓝鲸" });
+  const sId = seedSession(db, { sessionId: "sess-g", projectId: null, summary: "全局会话摘要蓝鲸" });
+  seedKnowledge(db, { projectId: "proj-1", content: "项目知识蓝鲸" });
+  const res = await search(db, { query: "蓝鲸", scope: "global", projectId: "proj-1", limit: 10 });
+  expect(res.hits.map((h) => h.sourceType).sort()).toEqual(["knowledge", "session"]);
+  expect(res.hits.find((h) => h.sourceType === "knowledge")!.id).toBe(kId);
+  expect(res.hits.find((h) => h.sourceType === "session")!.id).toBe(sId);
+});
+
 test("默认范围不跨项目：别的项目知识与会话不返回（projectScope 收窄）", async () => {
   const db = makeDb();
   seedKnowledge(db, { projectId: "proj-1", content: "本项目质量检查条目" });
