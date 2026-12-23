@@ -13,6 +13,9 @@ import { MemoryCard } from "./MemoryCard";
 import { InstructionItem } from "./InstructionItem";
 import { MemoryEmpty } from "./MemoryEmpty";
 import { DatePickerButton } from "./DatePickerButton";
+import { ProfileSummaryPanel } from "./ProfileSummaryPanel";
+import { ProjectMemoryPanel } from "./ProjectMemoryPanel";
+import { TimelinePanel } from "./TimelinePanel";
 import { KIND_I18N_KEY, PROJECT_MEMORY_KINDS } from "./kind-label";
 
 export function MemoryPage() {
@@ -61,6 +64,9 @@ export function MemoryPage() {
 		loadPage,
 		loadMore,
 		setDateRange,
+		fetchDocs,
+		fetchTimeline,
+		fetchCurationStatus,
 	} = useMemoryStore();
 
 	const currentProjectId = useProjectsStore((s) => s.currentProjectId);
@@ -103,10 +109,11 @@ export function MemoryPage() {
 		}
 	}, [selectedProjectId, currentProjectId, setSelectedProjectId]);
 
-	// 挂载时拉一次记忆配置（开关状态）；列表改由下方 listParams effect 驱动 loadPage 分页拉取
+	// 挂载时拉一次记忆配置（开关状态）与整理任务状态；列表改由下方 listParams effect 驱动 loadPage 分页拉取
 	useEffect(() => {
 		load();
-	}, [load]);
+		fetchCurationStatus();
+	}, [load, fetchCurationStatus]);
 
 	// 指令文件 Tab：进入该 Tab 或切换项目/作用域时加载。
 	// 即使 activeProjectId 为 null（无项目上下文），也调用 loadInstructions，
@@ -162,6 +169,21 @@ export function MemoryPage() {
 		search,
 		clearSearch,
 	]);
+
+	// 摘要文档（画像/项目摘要与备注）：已保存 tab 非检索态时随作用域/项目拉取；
+	// 检索态不拉（面板不渲染），归档/指令文件/时间线 tab 也不拉
+	useEffect(() => {
+		if (activeTab === "saved" && !isSearchActive) {
+			fetchDocs(activeProjectId ?? null);
+		}
+	}, [activeTab, isSearchActive, activeProjectId, fetchDocs]);
+
+	// 时间线 tab：进入/切换项目时拉取（只读原料视图）
+	useEffect(() => {
+		if (activeTab === "timeline") {
+			fetchTimeline(activeProjectId ?? null);
+		}
+	}, [activeTab, activeProjectId, fetchTimeline]);
 
 	// 非检索态列表参数：scope/tab/kind/日期窗全部下推服务端
 	const listParams = useMemo<MemoryPageParams>(
@@ -268,6 +290,8 @@ export function MemoryPage() {
 							readOnly
 							archivedBadge={hit.archived}
 							mode={hit.archived ? "archived" : "active"}
+							sourceType={hit.sourceType}
+							hitTitle={hit.title}
 							onArchive={() => archive(activeProjectId ?? "", hit.id)}
 							onRestore={() => restore(activeProjectId ?? "", hit.id)}
 							onPurge={() => purge(activeProjectId ?? "", hit.id)}
@@ -334,6 +358,11 @@ export function MemoryPage() {
 					onClick={() => setTab("archived")}
 					label={t("memory.tabArchived")}
 					count={pageCounts.archived}
+				/>
+				<TabButton
+					active={activeTab === "timeline"}
+					onClick={() => setTab("timeline")}
+					label={t("memory.tabTimeline")}
 				/>
 				<TabButton
 					active={activeTab === "instructions"}
@@ -485,6 +514,25 @@ export function MemoryPage() {
 							onChange={(e) => setSearchQuery(e.target.value)}
 							data-testid="memory-search"
 						/>
+						{/* 语义检索开关（任务 10）：混合检索 BM25+向量，开关读 semanticEnabled 配置
+						    （缺省开）；切换后 PUT config 并重跑当前检索刷新结果 */}
+						<label
+							className="flex items-center gap-1.5 shrink-0 cursor-pointer"
+							data-testid="semantic-toggle"
+							title={t("memory.semanticToggle")}
+						>
+							<span className="text-[calc(11px*var(--font-scale))] text-secondary whitespace-nowrap">
+								{t("memory.semanticToggle")}
+							</span>
+							<ToggleSwitch
+								on={config?.semanticEnabled !== false}
+								onChange={(v) => {
+									setConfigValue({ semanticEnabled: v });
+									// 内核从配置读开关；检索态下重跑当前查询刷新结果
+									if (searchResults !== null && searchParams) search(searchParams);
+								}}
+							/>
+						</label>
 						{/* 日期范围筛选（放在搜索框之后、层级 tab 之前）：from/to 持久在 store（listParams 一并下推服务端），确定/清除时 onChange 上报 */}
 						<DatePickerButton
 							from={dateFrom}
@@ -589,14 +637,22 @@ export function MemoryPage() {
 					(isSearchActive ? (
 						renderSearchResults()
 					) : (
-						pageEntries.map((m) => (
-							<MemoryCard
-								key={m.id}
-								entry={m}
-								onEdit={(text) => update(activeProjectId ?? "", m.id, text)}
-								onArchive={() => archive(activeProjectId ?? "", m.id)}
-							/>
-						))
+						<>
+							{/* 摘要面板：全局作用域→画像摘要+我的补充；项目作用域→项目摘要+项目备注 */}
+							{memoryScope === "global" ? (
+								<ProfileSummaryPanel />
+							) : activeProjectId ? (
+								<ProjectMemoryPanel projectId={activeProjectId} />
+							) : null}
+							{pageEntries.map((m) => (
+								<MemoryCard
+									key={m.id}
+									entry={m}
+									onEdit={(text) => update(activeProjectId ?? "", m.id, text)}
+									onArchive={() => archive(activeProjectId ?? "", m.id)}
+								/>
+							))}
+						</>
 					))}
 				{activeTab === "archived" &&
 					(isSearchActive ? (
@@ -620,8 +676,9 @@ export function MemoryPage() {
 							<InstructionItem key={inst.path} instruction={inst} />
 						))
 					))}
+				{activeTab === "timeline" && <TimelinePanel />}
 				{/* 非检索态列表底部：滚动哨兵 + 加载中/已加载完/空态 三态 */}
-				{!isSearchActive && activeTab !== "instructions" && (
+				{!isSearchActive && activeTab !== "instructions" && activeTab !== "timeline" && (
 					<div ref={sentinelRef} data-testid="memory-list-sentinel">
 						{loadingMore && (
 							<div
@@ -660,7 +717,8 @@ function TabButton({
 	active: boolean;
 	onClick: () => void;
 	label: string;
-	count: number;
+	/** 徽标计数；不传则不渲染（如时间线 tab 无计数口径） */
+	count?: number;
 }) {
 	return (
 		<button
@@ -674,9 +732,11 @@ function TabButton({
 			data-testid={`tab-${label}`}
 		>
 			{label}
-			<span className="text-[calc(10px*var(--font-scale))] text-tertiary ml-1">
-				{count}
-			</span>
+			{count !== undefined && (
+				<span className="text-[calc(10px*var(--font-scale))] text-tertiary ml-1">
+					{count}
+				</span>
+			)}
 		</button>
 	);
 }

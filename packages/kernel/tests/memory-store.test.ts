@@ -245,6 +245,37 @@ test("update 按 id 改文本，其他条目不受影响", async () => {
   expect(texts).not.toContain("旧内容2");
 });
 
+// ===== 控制器裁定（任务 10）：UI 手动新增/编辑 = origin=user + locked=1，整理器永不改写 =====
+
+test("add（UI 手动新增）落库 origin=user + locked=1", async () => {
+  const store = makeStore();
+  await store.add("global", "用户手写记忆");
+  const dao = new MemoryDao(openMemoryDb(tmpDir));
+  const row = dao
+    .list({ scope: "global", includeArchived: true })
+    .find((r) => r.content === "用户手写记忆")!;
+  expect(row.origin).toBe("user");
+  expect(row.locked).toBe(1);
+});
+
+test("update（UI 手动编辑）把条目标记 origin=user + locked=1（原 auto 条目编辑后也被锁定）", async () => {
+  const store = makeStore();
+  // 先种一条整理器产的 auto/未锁条目，再模拟用户在 UI 编辑它
+  seed([{ kind: "knowledge", scope: "global", content: "整理器写的知识" }]);
+  const dao = new MemoryDao(openMemoryDb(tmpDir));
+  const target = dao
+    .list({ scope: "global", includeArchived: true })
+    .find((r) => r.content === "整理器写的知识")!;
+  expect(target.origin).toBe("auto");
+
+  await store.update(target.id, "用户改过的知识");
+
+  const after = dao.getById(target.id)!;
+  expect(after.content).toBe("用户改过的知识");
+  expect(after.origin).toBe("user");
+  expect(after.locked).toBe(1);
+});
+
 test("update 不存在的 id → memory.entryStale", async () => {
   await expectKernelCode(
     () => makeStore().update("00000000-0000-0000-0000-000000000000", "x"),
@@ -434,6 +465,48 @@ test("listPage：kind 与时间窗只影响条目不影响徽标 counts", async 
   // counts 不带 kind/时间窗：等于该 scope 全量
   expect(r.counts.active).toBe(3);
   expect(r.counts.archived).toBe(0);
+});
+
+test("listPage：entries 映射列表展示扩展字段（title/tags/source/useCount/locked/invalidated）", async () => {
+  const store = makeStore();
+  const dao = new MemoryDao(openMemoryDb(tmpDir));
+  dao.insert({
+    kind: "knowledge",
+    target: "memory",
+    scope: "global",
+    content: "Bun 升级经验",
+    title: "Bun 升级经验",
+    tags: JSON.stringify(["bun", "升级"]),
+    source: "agent",
+    origin: "auto",
+  });
+  dao.db.run(
+    "UPDATE memories SET use_count = 3, last_used_at = ? WHERE content = ?",
+    [Date.now(), "Bun 升级经验"],
+  );
+
+  const page = await store.listPage({ scope: "global", tab: "active", limit: 10 });
+  const entry = page.entries.find((e) => e.text === "Bun 升级经验")!;
+  expect(entry.title).toBe("Bun 升级经验");
+  expect(entry.tags).toEqual(["bun", "升级"]);
+  expect(entry.source).toBe("agent");
+  expect(entry.useCount).toBe(3);
+  expect(entry.locked).toBe(false);
+  expect(entry.invalidated).toBe(false);
+
+  // 整理器失效一条后，列表扩展字段带出失效状态（UI「已失效」徽标的数据源）
+  dao.db.run(
+    "UPDATE memories SET invalidated_at = ?, invalidated_reason = ? WHERE content = ?",
+    [Date.now(), "superseded", "Bun 升级经验"],
+  );
+  const page2 = await store.listPage({
+    scope: "global",
+    tab: "active",
+    limit: 10,
+  });
+  expect(page2.entries.find((e) => e.text === "Bun 升级经验")!.invalidated).toBe(
+    true,
+  );
 });
 
 test("listPage：archived tab 返回带 archivedAt 的归档条目", async () => {

@@ -67,6 +67,19 @@ export interface MemoryListPageOpts {
   limit: number;
 }
 
+/** tags 列存 JSON 数组字符串；脏数据/空串安全解析为 string[] */
+function parseTagsJson(raw: string): string[] {
+  if (!raw) return [];
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v)
+      ? v.filter((x): x is string => typeof x === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export class MemoryStore {
   constructor(private opts: MemoryStoreOpts) {}
 
@@ -85,6 +98,13 @@ export class MemoryStore {
       createdAt: new Date(r.createdAt).toISOString(),
       updatedAt: new Date(r.updatedAt).toISOString(),
       projectId: r.projectId ?? undefined,
+      // 列表/卡片展示扩展（任务 10）：标题/标签/来源/使用次数/锁定/失效状态
+      title: r.title || undefined,
+      tags: parseTagsJson(r.tags),
+      source: r.source || undefined,
+      useCount: r.useCount,
+      locked: r.locked === 1,
+      invalidated: r.invalidatedAt != null,
     };
   }
 
@@ -278,6 +298,7 @@ export class MemoryStore {
       if (!projectName)
         throw new KernelError("project.notFound", { id: projectId });
     }
+    // UI 手动新增 = 用户显式内容：origin=user + locked=1，整理器永不改写（设计 4.4.7）
     this.dao().insert({
       kind: "knowledge",
       target: "memory",
@@ -285,12 +306,14 @@ export class MemoryStore {
       projectId: projectName,
       content: text,
       source: "ui",
+      origin: "user",
+      locked: true,
     });
   }
 
-  /** 编辑记忆 */
+  /** 编辑记忆（UI 手动编辑同样视为用户内容：改写后置 origin=user + locked=1） */
   async update(id: string, text: string): Promise<void> {
-    if (!this.dao().updateContent(id, text))
+    if (!this.dao().updateContent(id, text, { origin: "user", locked: true }))
       throw new KernelError("memory.entryStale");
   }
 

@@ -19,6 +19,19 @@ export interface MemoryEntry {
   sourceFile?: string;
   /** @deprecated DB 模式下无下标，恒为 undefined */
   rawIndex?: number;
+  // ---- 列表/卡片展示扩展（可选，旧路径未取到时缺省）----
+  /** 条目标题（整理器命名或首行派生）；缺省回退正文首行 */
+  title?: string;
+  /** 标签（整理器产出的 JSON 数组解析后） */
+  tags?: string[];
+  /** 写入来源：agent=整理器/工具，ui=用户界面，legacy=迁移 */
+  source?: string;
+  /** 检索命中/读取累计使用次数 */
+  useCount?: number;
+  /** 用户锁定（整理器不可改写/失效） */
+  locked?: boolean;
+  /** 已失效（被取代/过时，保留历史不物理删） */
+  invalidated?: boolean;
 }
 
 /** 检索结果条目（GET /api/memories/search，spec §5） */

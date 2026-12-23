@@ -113,6 +113,22 @@ beforeEach(() => {
 				],
 			};
 		}
+		// 任务 10：摘要文档 / 时间线 / 整理任务状态（面板数据源）
+		if (url.includes("/curation/status")) {
+			return { type: "memory:curation:status:get", status: { paused: false } };
+		}
+		if (url.includes("/docs")) {
+			return {
+				type: "memory:docs:get",
+				docs: {
+					global: { profile: "", notes: "" },
+					project: null,
+				},
+			};
+		}
+		if (url.includes("/timeline")) {
+			return { type: "memory:timeline:list", items: [], hasMore: false };
+		}
 		if (url.includes("/api/memories?")) return pageResponseFor(url);
 		return null;
 	});
@@ -483,4 +499,258 @@ test("点策略注入开关 → PUT /api/memories/config 带 policyEnabled", asy
 	const [url, body] = putMock.mock.calls.at(-1)! as [string, Record<string, unknown>];
 	expect(url).toBe("/api/memories/config");
 	expect(body.policyEnabled).toBe(false);
+});
+
+// ===== 任务 10：画像摘要 / 项目摘要与知识 / 时间线 / 语义开关 =====
+
+// 摘要文档样例（GET /api/memories/docs）：自动正文 + 用户备注两段
+const docsResponse = {
+	type: "memory:docs:get",
+	docs: {
+		global: { profile: "全局画像自动正文", notes: "用户备注甲" },
+		project: { summary: "项目摘要自动正文", notes: "项目备注乙" },
+	},
+};
+
+/** 带面板数据源的完整 mock（覆盖 beforeEach 默认实现） */
+const mockWithPanelData = (
+	config: Record<string, unknown> = { reviewEnabled: true, memoryPolicyStyle: "full" },
+) => {
+	getMock.mockImplementation(async (url: string) => {
+		if (url.includes("/config")) return { config };
+		if (url.includes("/curation/status")) {
+			return { type: "memory:curation:status:get", status: { paused: false } };
+		}
+		if (url.includes("/docs")) return docsResponse;
+		if (url.includes("/instructions")) return { instructions: [] };
+		if (url.includes("/api/memories?")) return pageResponseFor(url);
+		return null;
+	});
+};
+
+test("画像面板：渲染自动正文与我的补充，改备注保存触发 PUT docs/notes（global）", async () => {
+	mockWithPanelData();
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+
+	const panel = await screen.findByTestId("profile-summary-panel");
+	expect(panel.textContent).toContain("全局画像自动正文");
+
+	const input = screen.getByTestId("profile-notes-input") as HTMLTextAreaElement;
+	expect(input.value).toBe("用户备注甲");
+	fireEvent.change(input, { target: { value: "新补充内容" } });
+	fireEvent.click(screen.getByTestId("profile-notes-save"));
+
+	await waitFor(() => {
+		expect(putMock.mock.calls.length).toBeGreaterThan(0);
+	});
+	const [url, body] = putMock.mock.calls.at(-1)! as [
+		string,
+		Record<string, unknown>,
+	];
+	expect(url).toBe("/api/memories/docs/notes");
+	expect(body.scope).toBe("global");
+	expect(body.content).toBe("新补充内容");
+});
+
+test("项目记忆面板：项目作用域下渲染项目摘要，备注保存 PUT 带 projectId", async () => {
+	mockWithPanelData();
+	useMemoryStore.setState({ memoryScope: "project" });
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+
+	const panel = await screen.findByTestId("project-memory-panel");
+	expect(panel.textContent).toContain("项目摘要自动正文");
+
+	const input = screen.getByTestId("project-notes-input");
+	fireEvent.change(input, { target: { value: "项目新备注" } });
+	fireEvent.click(screen.getByTestId("project-notes-save"));
+
+	await waitFor(() => {
+		expect(putMock.mock.calls.length).toBeGreaterThan(0);
+	});
+	const [url, body] = putMock.mock.calls.at(-1)! as [
+		string,
+		Record<string, unknown>,
+	];
+	expect(url).toBe("/api/memories/docs/notes");
+	expect(body.scope).toBe("project");
+	expect(body.projectId).toBe("proj-1");
+	expect(body.content).toBe("项目新备注");
+});
+
+test("知识列表卡片展示来源与使用次数", async () => {
+	useMemoryStore.setState({ memoryScope: "project" });
+	getMock.mockImplementation(async (url: string) => {
+		if (url.includes("/config")) return { config: { reviewEnabled: true } };
+		if (url.includes("/curation/status")) {
+			return { type: "memory:curation:status:get", status: { paused: false } };
+		}
+		if (url.includes("/docs")) return docsResponse;
+		if (url.includes("/instructions")) return { instructions: [] };
+		if (url.includes("/api/memories?")) {
+			const entry: MemoryEntry = {
+				...makeEntry(
+					"c0000000-0000-4000-8000-000000000001",
+					"project",
+					"带来源知识正文",
+					"knowledge",
+				),
+				title: "带来源知识",
+				tags: ["bun", "升级"],
+				source: "agent",
+				useCount: 3,
+				locked: false,
+				invalidated: false,
+			};
+			return {
+				type: "memory:list:page",
+				entries: [entry],
+				hasMore: false,
+				counts: { active: 1, archived: 0 },
+			};
+		}
+		return null;
+	});
+
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+
+	const card = await screen.findByTestId(
+		"memory-card-c0000000-0000-4000-8000-000000000001",
+	);
+	// 标题/来源（agent → 整理生成）/使用次数（3）
+	expect(card.textContent).toContain("带来源知识");
+	expect(card.textContent).toContain("整理生成");
+	expect(card.textContent).toContain("使用 3 次");
+});
+
+test("语义开关：初始关（config.semanticEnabled=false），点击 PUT config semanticEnabled=true", async () => {
+	mockWithPanelData({ reviewEnabled: true, memoryPolicyStyle: "full", semanticEnabled: false });
+	putMock.mockReset();
+	putMock.mockImplementation(async () => ({}));
+
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+
+	const toggle = screen.getByTestId("semantic-toggle");
+	expect(toggle.querySelector('[data-testid="toggle-off"]')).toBeTruthy();
+	fireEvent.click(toggle.querySelector('[data-testid="toggle-off"]')!);
+
+	await waitFor(() => {
+		expect(putMock.mock.calls.length).toBeGreaterThan(0);
+	});
+	const [url, body] = putMock.mock.calls.at(-1)! as [
+		string,
+		Record<string, unknown>,
+	];
+	expect(url).toBe("/api/memories/config");
+	expect(body.semanticEnabled).toBe(true);
+});
+
+test("搜索结果卡片带来源类型徽标（会话/知识）与标题", async () => {
+	getMock.mockImplementation(async (url: string) => {
+		if (url.includes("/config")) return { config: { reviewEnabled: true } };
+		if (url.includes("/curation/status")) {
+			return { type: "memory:curation:status:get", status: { paused: false } };
+		}
+		if (url.includes("/docs")) return docsResponse;
+		if (url.includes("/instructions")) return { instructions: [] };
+		if (url.includes("/api/memories/search")) {
+			return {
+				type: "memory:search",
+				results: [
+					{
+						id: "s1",
+						title: "会话标题S",
+						snippet: "会话摘要片段",
+						kind: "execution",
+						scope: "global",
+						updatedAt: "2026-08-01T00:00:00.000Z",
+						score: 1,
+						archived: false,
+						sourceType: "session",
+					},
+					{
+						id: "k1",
+						title: "知识标题K",
+						snippet: "知识片段",
+						kind: "knowledge",
+						scope: "global",
+						updatedAt: "2026-08-01T00:00:00.000Z",
+						score: 0.9,
+						archived: false,
+					},
+				],
+				totalMatched: 2,
+				hasMore: false,
+			};
+		}
+		if (url.includes("/api/memories?")) return pageResponseFor(url);
+		return null;
+	});
+
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+
+	// 触发检索（防抖 250ms，waitFor 轮询）
+	fireEvent.change(screen.getByTestId("memory-search"), {
+		target: { value: "关键词" },
+	});
+
+	const sCard = await screen.findByTestId("memory-card-s1");
+	expect(sCard.textContent).toContain("会话标题S");
+	const sBadge = sCard.querySelector('[data-testid="memory-sourcetype-badge"]');
+	expect(sBadge?.textContent).toBe("会话");
+
+	const kCard = screen.getByTestId("memory-card-k1");
+	const kBadge = kCard.querySelector('[data-testid="memory-sourcetype-badge"]');
+	expect(kBadge?.textContent).toBe("知识");
+});
+
+test("时间线 tab：只读渲染会话摘要与旧执行，全文不出现「常驻」", async () => {
+	getMock.mockImplementation(async (url: string) => {
+		if (url.includes("/config")) return { config: { reviewEnabled: true } };
+		if (url.includes("/curation/status")) {
+			return { type: "memory:curation:status:get", status: { paused: false } };
+		}
+		if (url.includes("/docs")) return docsResponse;
+		if (url.includes("/instructions")) return { instructions: [] };
+		if (url.includes("/timeline")) {
+			return {
+				type: "memory:timeline:list",
+				items: [
+					{
+						itemType: "session",
+						id: "sess-1",
+						projectId: "proj-1",
+						summary: "会话摘要甲：修复了登录 bug",
+						status: "extracted",
+						updatedAt: 1754000000000,
+					},
+					{
+						itemType: "execution",
+						id: "exec-1",
+						projectId: "proj-1",
+						summary: "旧执行记录乙",
+						updatedAt: 1753000000000,
+					},
+				],
+				hasMore: false,
+			};
+		}
+		if (url.includes("/api/memories?")) return pageResponseFor(url);
+		return null;
+	});
+
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+
+	fireEvent.click(screen.getByTestId("tab-时间线"));
+
+	const panel = await screen.findByTestId("timeline-panel");
+	expect(panel.textContent).toContain("会话摘要甲：修复了登录 bug");
+	expect(panel.textContent).toContain("旧执行记录乙");
+	// 时间线是只读原料视图，绝不承诺「常驻进注入」
+	expect(document.body.textContent).not.toContain("常驻");
 });

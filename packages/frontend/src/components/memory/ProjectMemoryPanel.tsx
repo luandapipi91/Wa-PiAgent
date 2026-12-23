@@ -1,0 +1,85 @@
+// ProjectMemoryPanel.tsx — 项目摘要面板（任务 10）
+// 「项目摘要」= 整理器自动正文，只读；项目备注可编辑保存
+// （PUT /api/memories/docs/notes，scope=project + projectId）。
+// 活跃知识列表复用页面已有卡片列表（标题/摘要/tags/来源/使用次数/更新时间/状态
+// 由 MemoryCard 展示），归档/恢复走既有归档 tab。
+import { useState } from "react";
+import { useMemoryStore } from "../../store/memory";
+import { useTranslation } from "../../i18n/useTranslation";
+
+export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
+	const { t } = useTranslation();
+	const docs = useMemoryStore((s) => s.docs);
+	const saveNotes = useMemoryStore((s) => s.saveNotes);
+	const [draft, setDraft] = useState<string | null>(null);
+	const notes = docs?.project?.notes ?? "";
+	const notesValue = draft ?? notes;
+
+	const handleSave = () => {
+		saveNotes("project", projectId, notesValue);
+	};
+
+	return (
+		<div
+			className="mb-3 p-3.5"
+			style={{
+				background: "var(--surface)",
+				border: "1px solid var(--hairline)",
+				borderRadius: 14,
+			}}
+			data-testid="project-memory-panel"
+		>
+			<div className="flex items-center gap-2 mb-2">
+				<span className="text-[calc(11px*var(--font-scale))] font-bold text-primary">
+					{t("memory.projectPanelTitle")}
+				</span>
+			</div>
+			{/* 自动整理正文：只读 */}
+			{docs?.project?.summary ? (
+				<p className="text-[calc(12px*var(--font-scale))] leading-relaxed text-primary m-0 mb-3 whitespace-pre-wrap">
+					{docs.project.summary}
+				</p>
+			) : (
+				<p
+					className="text-[calc(11px*var(--font-scale))] text-tertiary m-0 mb-3"
+					data-testid="project-summary-empty"
+				>
+					{t("memory.projectSummaryEmpty")}
+				</p>
+			)}
+
+			<div className="flex items-center gap-2 mb-1.5">
+				<span className="text-[calc(11px*var(--font-scale))] font-bold text-primary">
+					{t("memory.notesTitle")}
+				</span>
+				<span className="text-[calc(10px*var(--font-scale))] text-tertiary">
+					{t("memory.notesHint")}
+				</span>
+			</div>
+			<textarea
+				className="w-full text-[calc(12px*var(--font-scale))] leading-relaxed p-2.5 rounded-lg resize-none outline-none"
+				style={{
+					background: "var(--canvas)",
+					border: "1px solid var(--hairline)",
+					color: "var(--text-primary)",
+					minHeight: 56,
+				}}
+				placeholder={t("memory.notesPlaceholder")}
+				value={notesValue}
+				onChange={(e) => setDraft(e.target.value)}
+				data-testid="project-notes-input"
+			/>
+			<div className="flex justify-end mt-1.5">
+				<button
+					type="button"
+					onClick={handleSave}
+					className="text-[calc(11px*var(--font-scale))] font-semibold px-3 py-1 rounded-md text-white"
+					style={{ background: "var(--accent)", border: "none" }}
+					data-testid="project-notes-save"
+				>
+					{t("memory.notesSave")}
+				</button>
+			</div>
+		</div>
+	);
+}

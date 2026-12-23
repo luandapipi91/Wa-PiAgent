@@ -10,10 +10,13 @@ import type {
   InstructionListResult,
   MemoryConfigEvent,
   MemorySearchResult,
+  MemoryDocsPayload,
+  MemoryTimelineItem,
+  MemoryCurationStatusPayload,
 } from "@wa-pi/shared";
 import { api } from "../api-client";
 
-type ActiveTab = "saved" | "archived" | "instructions";
+type ActiveTab = "saved" | "archived" | "timeline" | "instructions";
 type ScopeFilter = "all" | "global" | "project";
 /** 记忆页顶部作用域选择：global 全局记忆，project 当前选中项目记忆 */
 type MemoryScope = "global" | "project";
@@ -34,6 +37,12 @@ export interface MemorySearchParams {
 }
 
 const PAGE_SIZE = 50;
+/** 时间线单页条数（只读原料视图，翻页暂不做滚动加载） */
+const TIMELINE_PAGE_SIZE = 50;
+
+// 摘要文档/时间线通道序号器：防慢的旧响应乱序覆盖新数据
+let docsFetchSeq = 0;
+let timelineFetchSeq = 0;
 
 // 请求序号器：loadPage/loadMore 共用列表通道、search/searchMore 共用检索通道。
 // 发起时 ++seq，响应回来时 seq 不匹配即丢弃——防慢的旧响应乱序覆盖新数据
@@ -133,6 +142,16 @@ interface MemoryState {
   /** searchMore 竞态防重门 */
   searchLoadingMore: boolean;
 
+  // 摘要文档（任务 10）：全局画像/备注 + 当前项目摘要/备注
+  docs: MemoryDocsPayload | null;
+  docsLoading: boolean;
+  // 原料时间线（只读：会话摘要 + 旧 execution）
+  timelineItems: MemoryTimelineItem[];
+  timelineHasMore: boolean;
+  timelineLoading: boolean;
+  // 内置整理任务状态（任务面板数据源；本页仅拉取缓存）
+  curationStatus: MemoryCurationStatusPayload | null;
+
   // actions
   /** 拉取记忆配置（开关状态）；列表已由 loadPage 分页状态机驱动，不再走本入口 */
   load: () => void;
@@ -161,6 +180,18 @@ interface MemoryState {
   /** 追加下一页检索结果（offset=已检索数，去重合并） */
   searchMore: () => void;
   clearSearch: () => void;
+  /** 拉取摘要文档（projectId=null 只读全局段） */
+  fetchDocs: (projectId: string | null) => void;
+  /** 保存用户备注（locked 语义，整理器永不改写） */
+  saveNotes: (
+    scope: "global" | "project",
+    projectId: string | null,
+    content: string,
+  ) => void;
+  /** 拉取原料时间线第一页（只读） */
+  fetchTimeline: (projectId: string | null) => void;
+  /** 拉取内置整理任务状态 */
+  fetchCurationStatus: () => void;
 }
 
 export const useMemoryStore = create<MemoryState>((set, get) => ({
@@ -189,6 +220,13 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
   searchParams: null,
   searchHasMore: false,
   searchLoadingMore: false,
+
+  docs: null,
+  docsLoading: false,
+  timelineItems: [],
+  timelineHasMore: false,
+  timelineLoading: false,
+  curationStatus: null,
 
   // 仅拉记忆配置；列表改由 loadPage 分页状态机驱动（含 kernel 广播降级重拉），
   // 避免存在「调了 load() 等列表」的旧全量死路径
@@ -416,5 +454,69 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
       searchHasMore: false,
       searchLoadingMore: false,
     });
+  },
+
+  fetchDocs: (projectId) => {
+    const seq = ++docsFetchSeq;
+    set({ docsLoading: true });
+    const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
+    api
+      .get(`/api/memories/docs${qs}`)
+      .then((data: any) => {
+        if (seq !== docsFetchSeq) return; // 过期响应：已有更新请求接管，丢弃
+        if (data?.type === "memory:docs:get")
+          set({ docs: data.docs ?? null, docsLoading: false });
+        else set({ docsLoading: false });
+      })
+      .catch((err) => {
+        if (seq !== docsFetchSeq) return;
+        console.error("[memory] 加载摘要文档失败:", err);
+        set({ docsLoading: false });
+      });
+  },
+
+  saveNotes: (scope, projectId, content) => {
+    void api.put("/api/memories/docs/notes", {
+      scope,
+      ...(scope === "project" && projectId ? { projectId } : {}),
+      content,
+    });
+  },
+
+  fetchTimeline: (projectId) => {
+    const seq = ++timelineFetchSeq;
+    set({ timelineLoading: true });
+    const qs = new URLSearchParams();
+    if (projectId) qs.set("projectId", projectId);
+    qs.set("limit", String(TIMELINE_PAGE_SIZE));
+    api
+      .get(`/api/memories/timeline?${qs.toString()}`)
+      .then((data: any) => {
+        if (seq !== timelineFetchSeq) return;
+        if (data?.type === "memory:timeline:list")
+          set({
+            timelineItems: data.items ?? [],
+            timelineHasMore: !!data.hasMore,
+            timelineLoading: false,
+          });
+        else set({ timelineLoading: false });
+      })
+      .catch((err) => {
+        if (seq !== timelineFetchSeq) return;
+        console.error("[memory] 加载时间线失败:", err);
+        set({ timelineLoading: false });
+      });
+  },
+
+  fetchCurationStatus: () => {
+    void api
+      .get("/api/memories/curation/status")
+      .then((data: any) => {
+        if (data?.type === "memory:curation:status:get")
+          set({ curationStatus: data.status ?? null });
+      })
+      .catch((err) => {
+        console.error("[memory] 加载整理任务状态失败:", err);
+      });
   },
 }));

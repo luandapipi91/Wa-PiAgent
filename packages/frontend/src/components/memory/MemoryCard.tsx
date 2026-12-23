@@ -15,6 +15,10 @@ interface Props {
   readOnly?: boolean;
   /** 展示「已归档」小徽标（搜索结果里可能含归档条目）*/
   archivedBadge?: boolean;
+  /** 命中来源类型（统一混合检索）：knowledge 知识 / session 会话；缺省视为知识 */
+  sourceType?: "knowledge" | "session";
+  /** 检索命中标题（会话摘要/知识条目的 title），优先于 entry.title 展示 */
+  hitTitle?: string;
 }
 
 export function MemoryCard({
@@ -26,6 +30,8 @@ export function MemoryCard({
   onPurge,
   readOnly = false,
   archivedBadge = false,
+  sourceType,
+  hitTitle,
 }: Props) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -35,6 +41,23 @@ export function MemoryCard({
   // 层标签：旧数据可能没有 kind（后端历史条目），拿不到映射时退回原始值
   const kindKey = KIND_I18N_KEY[entry.kind];
   const kindLabel = kindKey ? t(kindKey) : entry.kind;
+
+  // 来源类型徽标（任务 10）：搜索命中可来自知识或会话摘要，缺省视为知识
+  const sourceTypeLabel =
+    sourceType === "session" ? t("memoryCard.sourceSession") : t("memoryCard.sourceKnowledge");
+  // 标题槽：检索命中标题优先，否则用条目自身 title（整理器命名）
+  const title = hitTitle ?? entry.title;
+  // 写入来源标签：agent/ui/legacy 有 i18n 映射，其余原样展示
+  const sourceKey: Record<string, string> = {
+    agent: "memoryCard.sourceAgent",
+    ui: "memoryCard.sourceUi",
+    legacy: "memoryCard.sourceLegacy",
+  };
+  const sourceLabel = entry.source
+    ? sourceKey[entry.source]
+      ? t(sourceKey[entry.source])
+      : entry.source
+    : null;
 
   const handleSave = () => {
     onEdit?.(draft);
@@ -78,6 +101,34 @@ export function MemoryCard({
         >
           {kindLabel}
         </span>
+        <span
+          className="text-[calc(10px*var(--font-scale))] px-1.5 py-0.5 rounded"
+          style={{
+            background: "var(--canvas)",
+            color: "var(--text-secondary)",
+          }}
+          data-testid="memory-sourcetype-badge"
+        >
+          {sourceTypeLabel}
+        </span>
+        {entry.invalidated && (
+          <span
+            className="text-[calc(10px*var(--font-scale))] px-1.5 py-0.5 rounded"
+            style={{ background: "var(--hairline-strong)", color: "var(--text-secondary)" }}
+            data-testid="memory-invalidated-badge"
+          >
+            {t("memoryCard.invalidatedBadge")}
+          </span>
+        )}
+        {entry.locked && (
+          <span
+            className="text-[calc(10px*var(--font-scale))] px-1.5 py-0.5 rounded"
+            style={{ background: "var(--hairline-strong)", color: "var(--text-secondary)" }}
+            data-testid="memory-locked-badge"
+          >
+            {t("memoryCard.lockedBadge")}
+          </span>
+        )}
         {archivedBadge && (
           <span
             className="text-[calc(10px*var(--font-scale))] px-1.5 py-0.5 rounded"
@@ -132,9 +183,50 @@ export function MemoryCard({
         </>
       ) : (
         <>
+          {title && (
+            <p
+              className="text-[calc(12px*var(--font-scale))] font-semibold text-primary m-0 mb-1"
+              data-testid="memory-entry-title"
+            >
+              {title}
+            </p>
+          )}
           <p className="text-[calc(12.5px*var(--font-scale))] leading-relaxed text-primary m-0 mb-2">
             {entry.text}
           </p>
+          {(entry.tags?.length || sourceLabel || (entry.useCount ?? 0) > 0) && (
+            <div
+              className="flex items-center flex-wrap gap-1.5 mb-2"
+              data-testid="memory-entry-meta"
+            >
+              {(entry.tags ?? []).map((tag) => (
+                <span
+                  key={tag}
+                  className="text-[calc(10px*var(--font-scale))] px-1.5 py-0.5 rounded"
+                  style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                  data-testid="memory-entry-tag"
+                >
+                  {tag}
+                </span>
+              ))}
+              {sourceLabel && (
+                <span
+                  className="text-[calc(10px*var(--font-scale))] text-tertiary"
+                  data-testid="memory-entry-source"
+                >
+                  {sourceLabel}
+                </span>
+              )}
+              {(entry.useCount ?? 0) > 0 && (
+                <span
+                  className="text-[calc(10px*var(--font-scale))] text-tertiary"
+                  data-testid="memory-entry-use-count"
+                >
+                  {t("memoryCard.useCount", { count: entry.useCount })}
+                </span>
+              )}
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2">
               <span className="text-[calc(10.5px*var(--font-scale))] text-tertiary">

@@ -183,6 +183,10 @@ interface RawRow {
   archived_at: number | null;
   embedding?: Uint8Array | null;
   embed_meta?: string | null;
+  origin?: string;
+  locked?: number;
+  invalidated_at?: number | null;
+  invalidated_reason?: string | null;
 }
 
 function toRow(r: RawRow): MemoryRow {
@@ -204,6 +208,11 @@ function toRow(r: RawRow): MemoryRow {
     archivedAt: r.archived_at,
     embedding: r.embedding ?? null,
     embedMeta: r.embed_meta ?? null,
+    // v4 生命周期列（SELECT * 路径可取到；LEXICAL_COLUMNS 投影路径缺省 undefined）
+    origin: r.origin,
+    locked: r.locked,
+    invalidatedAt: r.invalidated_at ?? null,
+    invalidatedReason: r.invalidated_reason ?? null,
   };
 }
 
@@ -300,11 +309,27 @@ export class MemoryDao {
     }).filter((r) => r.content.includes(trimmed));
   }
 
-  updateContent(id: string, content: string): boolean {
+  updateContent(
+    id: string,
+    content: string,
+    /** 可选归属标记：UI 编辑路径传 origin=user + locked，把手动编辑后的条目锁起来 */
+    opts?: { origin?: "user" | "auto" | "legacy"; locked?: boolean },
+  ): boolean {
     const now = Date.now();
+    const sets = ["content = ?", "title = ?", "updated_at = ?"];
+    const args: (string | number)[] = [content, deriveTitle(content), now];
+    if (opts?.origin) {
+      sets.push("origin = ?");
+      args.push(opts.origin);
+    }
+    if (opts?.locked !== undefined) {
+      sets.push("locked = ?");
+      args.push(opts.locked ? 1 : 0);
+    }
+    args.push(id);
     const res = this.db.run(
-      "UPDATE memories SET content = ?, title = ?, updated_at = ? WHERE id = ?",
-      [content, deriveTitle(content), now, id],
+      `UPDATE memories SET ${sets.join(", ")} WHERE id = ?`,
+      args,
     );
     if (res.changes === 0) return false;
     this.syncFts(this.getById(id)!);
