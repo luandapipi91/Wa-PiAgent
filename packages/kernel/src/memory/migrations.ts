@@ -165,8 +165,9 @@ function migrateToV4(db: Database): void {
     db.run("UPDATE memories SET archived=1 WHERE kind='profile' AND archived=0");
   }
 
-  // 未归档知识 → 迁移而来，标 legacy（行保留为活跃知识，embedding 等不动）
-  db.run("UPDATE memories SET origin='legacy' WHERE kind='knowledge' AND archived=0");
+  // 未归档知识 → 迁移而来，标 legacy（行保留为活跃知识，embedding 等不动）；
+  // 只标 auto（含 NULL）行，防御重入：整理器后续写入的 origin 不得被迁移改写
+  db.run("UPDATE memories SET origin='legacy' WHERE kind='knowledge' AND archived=0 AND IFNULL(origin,'auto')='auto'");
 
   // 每条执行衍生一条 legacy 会话（待提取原料），执行行本身保留为只读时间线
   db.run(`

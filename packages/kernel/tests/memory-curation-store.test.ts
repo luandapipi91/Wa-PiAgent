@@ -97,6 +97,8 @@ test("createRevision/restoreRevision：恢复文档与知识字段，notes 不�
     store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "画像 v2", model: "m2", promptVersion: "p2" });
     store.upsertDoc({ docKey: "global:notes", scope: "global", projectId: null, content: "用户手写备注", model: null, promptVersion: null });
     db.run("UPDATE memories SET content='被改过的知识', archived=1, updated_at=200 WHERE id='k1'");
+    // 模拟回滚前内容已被嵌入：写入假 embedding/embed_meta，回滚后必须清空（防旧内容向量残留错配）
+    db.run("UPDATE memories SET embedding=x'0011', embed_meta='{\"fingerprint\":\"stale\"}' WHERE id='k1'");
     db.run(
       `INSERT INTO memories (id, kind, target, scope, project_id, content, title, source, created_at, updated_at)
        VALUES ('k2','knowledge','memory','project','proj-1','快照后新增','新知识','agent',200,200)`,
@@ -131,6 +133,13 @@ test("createRevision/restoreRevision：恢复文档与知识字段，notes 不�
     expect(k1.content).toBe("项目用 bun 测试");
     expect(k1.archived).toBe(0);
     expect(k1.updated_at).toBe(100);
+    // 回滚恢复旧正文后向量已失效：embedding/embed_meta 被置 NULL，后台重算才会重新触发
+    const k1Emb = db.query("SELECT embedding, embed_meta FROM memories WHERE id='k1'").get() as {
+      embedding: unknown;
+      embed_meta: unknown;
+    };
+    expect(k1Emb.embedding).toBeNull();
+    expect(k1Emb.embed_meta).toBeNull();
     // 快照之后新增的行：非 locked 行被清理；locked=1 用户新建行幸存（k1 恢复 + k3 幸存 = 2）
     const n = db.query("SELECT COUNT(*) AS n FROM memories WHERE kind='knowledge'").get() as { n: number };
     expect(n.n).toBe(2);

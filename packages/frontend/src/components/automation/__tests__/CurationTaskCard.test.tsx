@@ -227,6 +227,41 @@ describe("CurationTaskCard", () => {
 		expect(banner.includes("diff 1200 行超出阈值")).toBe(true);
 	});
 
+	test("历史 held 不再展示横幅：最近一次运行 ok 时无 curation-held-banner", async () => {
+		runsData = [
+			{
+				id: "run-ok",
+				trigger: "timer",
+				startedAt: 1_700_000_100_000,
+				finishedAt: 1_700_000_160_000,
+				status: "ok",
+				sessionsProcessed: 1,
+				tokensIn: 10,
+				tokensOut: 5,
+				model: "openai/gpt-4o",
+				promptVersion: "v1",
+				revisionId: "rev-2",
+				error: null,
+			},
+			{
+				id: "run-held",
+				trigger: "timer",
+				startedAt: 1_700_000_000_000,
+				finishedAt: 1_700_000_060_000,
+				status: "held",
+				sessionsProcessed: 2,
+				tokensIn: 10,
+				tokensOut: 5,
+				model: "openai/gpt-4o",
+				promptVersion: "v1",
+				revisionId: null,
+				error: "历史暂缓原因",
+			},
+		];
+		await renderCard();
+		expect(screen.queryByTestId("curation-held-banner")).toBeNull();
+	});
+
 	test("修订列表点回滚 → POST revisions/:id/rollback", async () => {
 		revisionsData = [
 			{

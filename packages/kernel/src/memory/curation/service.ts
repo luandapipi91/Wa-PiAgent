@@ -666,7 +666,10 @@ export class MemoryCurationService {
 		extracted: ConsolidationContext["newExtractions"],
 		now: number,
 	) {
-		const { projects } = await this.deps.projectStore.load();
+		const { projects, sessions } = await this.deps.projectStore.load();
+		// 规格 4.4.3 删除传播：软删会话 id 传入合并上下文——提示词呈现删除清单（模型
+		// 被要求去掉只由该来源支撑的事实），守卫拒绝引用已删会话（已删内容不得借合并回流）
+		const deletedSessionIds = sessions.filter((s) => s.deletedAt).map((s) => s.id);
 		const touched = new Set(extracted.map((e) => e.projectId));
 		const projectsCtx = projects
 			.filter((p) => touched.has(p.id))
@@ -688,8 +691,7 @@ export class MemoryCurationService {
 				userNotes: this.store.getDoc("global:notes")?.content ?? "",
 			},
 			newExtractions: extracted,
-			// 来源删除传播由 project-hooks 即时完成（软删即失效），本轮无批量删除清单
-			deletedSessionIds: [],
+			deletedSessionIds,
 		});
 	}
 }

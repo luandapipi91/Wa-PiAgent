@@ -642,7 +642,8 @@ export function MemoryPage() {
 							{memoryScope === "global" ? (
 								<ProfileSummaryPanel />
 							) : activeProjectId ? (
-								<ProjectMemoryPanel projectId={activeProjectId} />
+								// key 强制换项目时重挂载：避免 A 项目的未保存备注草稿串到 B 项目（甚至错写入 B）
+								<ProjectMemoryPanel key={activeProjectId} projectId={activeProjectId} />
 							) : null}
 							{pageEntries.map((m) => (
 								<MemoryCard

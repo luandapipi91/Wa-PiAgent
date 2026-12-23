@@ -159,6 +159,31 @@ test("迁移幂等：重复迁移不新增行", () => {
   }
 });
 
+test("迁移防御重入：非 auto 的 origin 不被重复迁移改写回 legacy", () => {
+  const db = makeV3Db();
+  try {
+    migrateMemoryDb(db);
+    // 模拟迁移后整理器改写的知识行（origin 非 auto）与默认 auto 的新增行
+    db.run("UPDATE memories SET origin='agent' WHERE id='k1'");
+    db.run(
+      "INSERT INTO memories(id, kind, target, scope, project_id, content, title, source, created_at, updated_at) " +
+        "VALUES ('k2','knowledge','memory','project','proj-1','整理器新条目','新条目','agent',200,200)",
+    );
+    // 版本号回退到 3 → 重新进入 v4 迁移路径
+    db.run("UPDATE schema_meta SET value='3' WHERE key='schema_version'");
+    migrateMemoryDb(db);
+
+    // agent 写入的 origin 保持不变；auto（默认值）行仍被标 legacy（迁移语义不变）
+    const k1 = db.query("SELECT origin FROM memories WHERE id='k1'").get() as { origin: string };
+    expect(k1.origin).toBe("agent");
+    const k2 = db.query("SELECT origin FROM memories WHERE id='k2'").get() as { origin: string };
+    expect(k2.origin).toBe("legacy");
+    expect(schemaVersion(db)).toBe("4");
+  } finally {
+    db.close();
+  }
+});
+
 test("全新库建表即含 v4 新列与六张新表", () => {
   const db = new Database(":memory:");
   try {

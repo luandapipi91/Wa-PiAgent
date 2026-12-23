@@ -518,8 +518,11 @@ export class CurationStore {
 
       for (const k of snap.knowledge) {
         const res = this.db.run(
+          // 内容回旧版 → embedding/embed_meta 一并置 NULL（与 dao.updateContent 同策略），
+          // 否则残留旧内容的向量且指纹匹配，后台重算永不触发，语义检索持续错配
           `UPDATE memories SET content = ?, title = ?, tags = ?, locked = ?, origin = ?,
-                  invalidated_at = ?, invalidated_reason = ?, archived = ?, archived_at = ?, updated_at = ?
+                  invalidated_at = ?, invalidated_reason = ?, archived = ?, archived_at = ?, updated_at = ?,
+                  embedding = NULL, embed_meta = NULL
             WHERE id = ?`,
           [
             k.content,

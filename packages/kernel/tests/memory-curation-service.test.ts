@@ -385,6 +385,37 @@ test("IM、已删除、占位会话不进入提取候选", async () => {
   expect(extractReq[0]!.user).toContain("s-ok");
 });
 
+// ---- 8b. 软删会话删除传播（规格 4.4.3）----
+
+test("软删会话进入合并删除清单：提示词呈现，模型引用时守卫拒绝", async () => {
+  const h = await makeHarness();
+  seedSessions(h, [
+    { id: "s-del", deletedAt: BASE_NOW - 1000 },
+    { id: "s-ok" },
+  ]);
+  // 模型把已删会话当画像来源引用 → 守卫必须拒绝，运行失败不落库
+  h.fake.consolidationResponses.push(
+    JSON.stringify({
+      profile: { content: "引用已删会话的画像", sources: ["s-del"] },
+      project_summaries: [],
+      knowledge_ops: [],
+    }),
+  );
+  const r = await h.svc.runNow("manual");
+  expect(r.status).toBe("failed");
+  expect(r.error).toContain("s-del");
+
+  // 删除清单确实进入合并提示词（模型被明确要求不得再引用已删会话）
+  const consReq = h.fake.calls.filter((c) => c.system === CONSOLIDATION_PROMPT);
+  expect(consReq.length).toBe(1);
+  expect(consReq[0]!.user).toContain("本轮已被删除的会话 id");
+  expect(consReq[0]!.user).toContain('"s-del"');
+
+  // 守卫拒绝后不落库：无修订产生
+  const rev = h.db.query("SELECT COUNT(*) AS n FROM memory_revisions").get() as { n: number };
+  expect(rev.n).toBe(0);
+});
+
 // ---- 9. start/stop 幂等 ----
 
 test("start/stop 可重复调用且 stop 后清理定时器", async () => {

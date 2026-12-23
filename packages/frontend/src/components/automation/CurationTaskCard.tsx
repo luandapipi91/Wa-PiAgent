@@ -57,8 +57,8 @@ export function CurationTaskCard() {
 	const paused = status?.paused ?? false;
 	// 最近一次运行（后端按 startedAt 倒序返回）
 	const lastRun: MemoryCurationRunRecord | null = runs[0] ?? null;
-	// 最近一次 held：显示「本次改动过大已暂缓」及原因
-	const heldRun = runs.find((r) => r.status === "held") ?? null;
+	// held 横幅只看最近一次运行：历史中的 held 不再打扰当前状态
+	const heldRun = lastRun?.status === "held" ? lastRun : null;
 
 	const fail = (err: unknown, fallback: string) => {
 		const msg = formatApiError(err);

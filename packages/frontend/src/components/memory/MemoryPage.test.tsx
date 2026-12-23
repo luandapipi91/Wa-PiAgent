@@ -196,6 +196,33 @@ test("切换到项目作用域后，徽标与列表同步变为 5（项目记忆
 	});
 });
 
+test("项目备注草稿不跨项目串写：切换项目后草稿被重置", async () => {
+	useProjectsStore.setState({
+		currentProjectId: "proj-1",
+		projects: [
+			{ id: "proj-1", name: "测试项目", cwd: "/tmp/x", createdAt: 0 },
+			{ id: "proj-2", name: "另一个项目", cwd: "/tmp/y", createdAt: 0 },
+		],
+	});
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+
+	// 切到项目 proj-1，输入未保存的备注草稿
+	fireEvent.click(screen.getByTestId("memory-scope-select"));
+	fireEvent.click(screen.getByTestId("memory-scope-option-project-proj-1"));
+	const input1 = (await screen.findByTestId("project-notes-input")) as HTMLTextAreaElement;
+	fireEvent.change(input1, { target: { value: "A 项目未保存的草稿" } });
+	expect((screen.getByTestId("project-notes-input") as HTMLTextAreaElement).value).toBe(
+		"A 项目未保存的草稿",
+	);
+
+	// 切到项目 proj-2：草稿不得带过来（重挂载重置 draft，避免把 A 的内容错写进 B）
+	fireEvent.click(screen.getByTestId("memory-scope-select"));
+	fireEvent.click(screen.getByTestId("memory-scope-option-project-proj-2"));
+	const input2 = (await screen.findByTestId("project-notes-input")) as HTMLTextAreaElement;
+	expect(input2.value).toBe("");
+});
+
 test("指令文件 tab 徽标随作用域筛选联动：筛选 global 时显示 2 而非 3", async () => {
 	render(<MemoryPage />);
 	await screen.findByTestId("memory-page");

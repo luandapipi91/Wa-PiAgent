@@ -40,7 +40,7 @@ export const CONSOLIDATION_PROMPT = `你是 Wa-Pi 的记忆整理助手。请基
        { "op": "add",        "projectId": string, "title": string, "content": string, "tags": string[], "sources": string[] },
        { "op": "update",     "id": string, "title": string, "content": string, "tags": string[], "sources": string[] },
        { "op": "invalidate", "id": string, "reason": string, "replacedBy": string },
-       { "op": "merge",      "sourceIds": string[], "title": string, "content": string, "tags": string[], "sources": string[] }
+       { "op": "merge",      "sourceIds": string[], "title": string, "content": string, "sources": string[] }
      ]
    }
 2. 画像（profile）只写跨项目稳定信息：身份/角色、偏好、工作方式、长期目标；项目技术细节、一次性状态、
