@@ -42,7 +42,7 @@ export function MemoryCard({
   const kindKey = KIND_I18N_KEY[entry.kind];
   const kindLabel = kindKey ? t(kindKey) : entry.kind;
 
-  // 来源类型徽标（任务 10）：搜索命中可来自知识或会话摘要，缺省视为知识
+  // 来源类型徽标文案：仅 sourceType 传入时渲染（knowledge/session 双通道标识）
   const sourceTypeLabel =
     sourceType === "session" ? t("memoryCard.sourceSession") : t("memoryCard.sourceKnowledge");
   // 标题槽：检索命中标题优先，否则用条目自身 title（整理器命名）
@@ -101,16 +101,21 @@ export function MemoryCard({
         >
           {kindLabel}
         </span>
-        <span
-          className="text-[calc(10px*var(--font-scale))] px-1.5 py-0.5 rounded"
-          style={{
-            background: "var(--canvas)",
-            color: "var(--text-secondary)",
-          }}
-          data-testid="memory-sourcetype-badge"
-        >
-          {sourceTypeLabel}
-        </span>
+        {/* 来源类型徽标：只在检索双通道场景渲染（MemoryPage 搜索结果传 sourceType，
+            缺省归一 knowledge）；saved/archived 列表不传 → 不渲染，
+            避免 execution 条目被缺省「知识」误标 */}
+        {sourceType !== undefined && (
+          <span
+            className="text-[calc(10px*var(--font-scale))] px-1.5 py-0.5 rounded"
+            style={{
+              background: "var(--canvas)",
+              color: "var(--text-secondary)",
+            }}
+            data-testid="memory-sourcetype-badge"
+          >
+            {sourceTypeLabel}
+          </span>
+        )}
         {entry.invalidated && (
           <span
             className="text-[calc(10px*var(--font-scale))] px-1.5 py-0.5 rounded"

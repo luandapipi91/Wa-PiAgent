@@ -754,3 +754,56 @@ test("时间线 tab：只读渲染会话摘要与旧执行，全文不出现「�
 	// 时间线是只读原料视图，绝不承诺「常驻进注入」
 	expect(document.body.textContent).not.toContain("常驻");
 });
+
+test("备注保存失败：面板渲染错误提示而非静默（回归修复轮 1）", async () => {
+	getMock.mockImplementation(async (url: string) => {
+		if (url.includes("/config")) return { config: { reviewEnabled: true } };
+		if (url.includes("/curation/status")) {
+			return { type: "memory:curation:status:get", status: { paused: false } };
+		}
+		if (url.includes("/docs")) return docsResponse;
+		if (url.includes("/instructions")) return { instructions: [] };
+		if (url.includes("/api/memories?")) return pageResponseFor(url);
+		return null;
+	});
+	putMock.mockReset();
+	putMock.mockImplementation(async () => {
+		throw new Error("db busy");
+	});
+
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+	await screen.findByTestId("profile-summary-panel");
+
+	// 保存前无错误提示
+	expect(screen.queryByTestId("profile-notes-error")).toBeNull();
+
+	fireEvent.change(screen.getByTestId("profile-notes-input"), {
+		target: { value: "会失败的内容" },
+	});
+	fireEvent.click(screen.getByTestId("profile-notes-save"));
+
+	// PUT 已发出但失败 → 错误文案可见，绝不静默
+	await waitFor(() => {
+		expect(putMock.mock.calls.length).toBeGreaterThan(0);
+	});
+	expect(await screen.findByTestId("profile-notes-error")).toBeTruthy();
+	expect(screen.getByTestId("profile-notes-error").textContent).toBe(
+		"保存失败，请重试",
+	);
+});
+
+test("saved 列表卡片不渲染 sourceType 徽标（仅搜索双通道场景显示，回归修复轮 1）", async () => {
+	useMemoryStore.setState({ memoryScope: "project" });
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+	await waitFor(() => {
+		expect(useMemoryStore.getState().pageEntries.length).toBe(5);
+	});
+	// 项目 p1 被造为 execution 层——列表卡片不得被缺省「知识」误标
+	const card = document.querySelector('[data-testid^="memory-card-"]');
+	expect(card).toBeTruthy();
+	expect(
+		card!.querySelector('[data-testid="memory-sourcetype-badge"]'),
+	).toBeNull();
+});

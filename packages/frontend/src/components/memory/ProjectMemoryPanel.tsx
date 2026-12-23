@@ -11,12 +11,16 @@ export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
 	const { t } = useTranslation();
 	const docs = useMemoryStore((s) => s.docs);
 	const saveNotes = useMemoryStore((s) => s.saveNotes);
+	const fetchDocs = useMemoryStore((s) => s.fetchDocs);
+	const notesSaveState = useMemoryStore((s) => s.notesSaveState);
 	const [draft, setDraft] = useState<string | null>(null);
 	const notes = docs?.project?.notes ?? "";
 	const notesValue = draft ?? notes;
 
-	const handleSave = () => {
-		saveNotes("project", projectId, notesValue);
+	const handleSave = async () => {
+		const ok = await saveNotes("project", projectId, notesValue);
+		// 成功后回读刷新当前项目段（顺带刷新全局段，两段一并拉回）
+		if (ok) fetchDocs(projectId);
 	};
 
 	return (
@@ -69,7 +73,16 @@ export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
 				onChange={(e) => setDraft(e.target.value)}
 				data-testid="project-notes-input"
 			/>
-			<div className="flex justify-end mt-1.5">
+			<div className="flex items-center justify-end gap-2 mt-1.5">
+				{notesSaveState === "error" && (
+					<span
+						className="text-[calc(11px*var(--font-scale))]"
+						style={{ color: "var(--danger)" }}
+						data-testid="project-notes-error"
+					>
+						{t("memory.notesSaveError")}
+					</span>
+				)}
 				<button
 					type="button"
 					onClick={handleSave}

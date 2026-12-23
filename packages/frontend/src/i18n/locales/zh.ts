@@ -771,6 +771,7 @@ const zh = {
 		notesHint: "（不会被覆盖）",
 		notesPlaceholder: "补充你的偏好与纠正，整理器永不改写这里的内容...",
 		notesSave: "保存",
+		notesSaveError: "保存失败，请重试",
 		timelineEmpty: "暂无时间线记录",
 		timelineSession: "会话摘要",
 		timelineExecution: "执行记录",

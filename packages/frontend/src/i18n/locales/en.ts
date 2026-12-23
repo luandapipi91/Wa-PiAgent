@@ -793,6 +793,7 @@ const en = {
 		notesHint: "(never overwritten)",
 		notesPlaceholder: "Add your preferences and corrections; the curator never rewrites this...",
 		notesSave: "Save",
+		notesSaveError: "Save failed, please try again",
 		timelineEmpty: "No timeline records yet",
 		timelineSession: "Session",
 		timelineExecution: "Execution",

@@ -290,7 +290,7 @@ export function MemoryPage() {
 							readOnly
 							archivedBadge={hit.archived}
 							mode={hit.archived ? "archived" : "active"}
-							sourceType={hit.sourceType}
+							sourceType={hit.sourceType ?? "knowledge"}
 							hitTitle={hit.title}
 							onArchive={() => archive(activeProjectId ?? "", hit.id)}
 							onRestore={() => restore(activeProjectId ?? "", hit.id)}

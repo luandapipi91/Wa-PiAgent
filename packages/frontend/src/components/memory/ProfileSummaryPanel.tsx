@@ -9,12 +9,16 @@ export function ProfileSummaryPanel() {
 	const { t } = useTranslation();
 	const docs = useMemoryStore((s) => s.docs);
 	const saveNotes = useMemoryStore((s) => s.saveNotes);
+	const fetchDocs = useMemoryStore((s) => s.fetchDocs);
+	const notesSaveState = useMemoryStore((s) => s.notesSaveState);
 	// null = 未开始编辑（跟随 docs.notes）；编辑中用户输入优先，docs 重拉不覆盖草稿
 	const [draft, setDraft] = useState<string | null>(null);
 	const notesValue = draft ?? docs?.global.notes ?? "";
 
-	const handleSave = () => {
-		saveNotes("global", null, notesValue);
+	const handleSave = async () => {
+		const ok = await saveNotes("global", null, notesValue);
+		// 成功后回读刷新（fetchDocs(null) 只刷新全局段，不碰项目段）
+		if (ok) fetchDocs(null);
 	};
 
 	return (
@@ -67,7 +71,16 @@ export function ProfileSummaryPanel() {
 				onChange={(e) => setDraft(e.target.value)}
 				data-testid="profile-notes-input"
 			/>
-			<div className="flex justify-end mt-1.5">
+			<div className="flex items-center justify-end gap-2 mt-1.5">
+				{notesSaveState === "error" && (
+					<span
+						className="text-[calc(11px*var(--font-scale))]"
+						style={{ color: "var(--danger)" }}
+						data-testid="profile-notes-error"
+					>
+						{t("memory.notesSaveError")}
+					</span>
+				)}
 				<button
 					type="button"
 					onClick={handleSave}
