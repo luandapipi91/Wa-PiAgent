@@ -11,6 +11,7 @@ import {
 	putObjectRest,
 	accountIdFromEndpoint,
 	redact,
+	planUploads,
 } from "./publish-cua-driver";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -107,5 +108,23 @@ describe("putObjectRest / accountIdFromEndpoint / redact", () => {
 			"8aa0e20f654f0fe3f8ac5f2d6be9da2c",
 		);
 		expect(redact("Bearer cfat_secret123", "cfat_secret123")).toBe("Bearer ***");
+	});
+});
+
+describe("planUploads", () => {
+	it("上传前把文件读成内容（Buffer），不是把路径当内容传下去", () => {
+		const dir = mkdtempSync(join(tmpdir(), "cua-pub-plan-"));
+		try {
+			writeFileSync(join(dir, "a.bin"), "hello-bytes");
+			const plan = planUploads(dir, ["a.bin"], "cua-driver/t/");
+			expect(plan).toHaveLength(1);
+			expect(plan[0].key).toBe("cua-driver/t/a.bin");
+			// 关键：body 必须是文件内容。传路径字符串会让 R2 存下一串路径（历史缺陷）
+			expect(Buffer.isBuffer(plan[0].body)).toBe(true);
+			expect(plan[0].body.toString("utf8")).toBe("hello-bytes");
+			expect(plan[0].large).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

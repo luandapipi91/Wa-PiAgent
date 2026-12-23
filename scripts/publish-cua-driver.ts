@@ -17,9 +17,17 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 // 复用现有 S3 上传核心（与 publish-oss.ts 同一份）
 const { createS3Client, uploadLarge, uploadSmall, ENDPOINT, BUCKET } = require("./s3-upload.cjs") as {
-	createS3Client: (ak: string, sk: string, useProxy: boolean) => { send: (cmd: unknown) => Promise<unknown> };
-	uploadLarge: (client: unknown, key: string, file: string, onProgress?: (p: number) => void) => Promise<void>;
-	uploadSmall: (client: unknown, key: string, file: string) => Promise<void>;
+	createS3Client: (credentials: {
+		accessKeyId: string;
+		secretAccessKey: string;
+	}) => { send: (cmd: unknown) => Promise<unknown> };
+	uploadLarge: (
+		client: unknown,
+		key: string,
+		body: Buffer,
+		partSize?: number,
+	) => Promise<void>;
+	uploadSmall: (client: unknown, key: string, body: Buffer) => Promise<void>;
 	ENDPOINT: string;
 	BUCKET: string;
 };
@@ -55,6 +63,27 @@ export function buildManifest(version: string): DriverManifest {
 }
 
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
+export interface UploadPlanItem {
+	/** R2 对象 key（含前缀） */
+	key: string;
+	/** 文件内容本身——不能传路径字符串，否则 R2 上存的是一串路径 */
+	body: Buffer;
+	/** 超过分片阈值（8 MB）走 uploadLarge，否则 uploadSmall */
+	large: boolean;
+}
+
+/** 上传计划：读成内容并按大小选上传方式。 */
+export function planUploads(
+	dir: string,
+	files: readonly string[],
+	prefix: string,
+): UploadPlanItem[] {
+	return files.map((f) => {
+		const body = readFileSync(join(dir, f));
+		return { key: `${prefix}${f}`, body, large: body.length > 8 * 1024 * 1024 };
+	});
+}
 
 /**
  * 校验目录里的发布文件：SHA256SUMS 必须列出两份资产且哈希一致，.sigstore.json 齐全。
@@ -187,17 +216,19 @@ export async function main(argv: string[]): Promise<number> {
 		);
 		log(`  ✓ ${R2_KEY_PREFIX}/latest.json`);
 	} else {
-		const client = createS3Client(ak!, sk!, !noProxy);
-		for (const f of ordered) {
-			const file = join(dir, f);
-			const size = readFileSync(file).length;
-			if (size > 8 * 1024 * 1024) await uploadLarge(client, `${prefix}${f}`, file);
-			else await uploadSmall(client, `${prefix}${f}`, file);
-			log(`  ✓ ${prefix}${f}`);
+		const client = createS3Client({ accessKeyId: ak!, secretAccessKey: sk! });
+		for (const item of planUploads(dir, ordered, prefix)) {
+			if (item.large) await uploadLarge(client, item.key, item.body);
+			else await uploadSmall(client, item.key, item.body);
+			log(`  ✓ ${item.key}`);
 		}
 		const manifestFile = join(dir, "latest.json");
 		writeFileSync(manifestFile, JSON.stringify(buildManifest(version), null, 2));
-		await uploadSmall(client, `${R2_KEY_PREFIX}/latest.json`, manifestFile);
+		await uploadSmall(
+			client,
+			`${R2_KEY_PREFIX}/latest.json`,
+			readFileSync(manifestFile),
+		);
 		log(`  ✓ ${R2_KEY_PREFIX}/latest.json`);
 	}
 	console.log(`完成。公开读：${R2_PUBLIC_BASE}${R2_KEY_PREFIX}/latest.json`);
