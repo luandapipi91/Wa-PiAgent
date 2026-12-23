@@ -24,6 +24,8 @@ import {
 	promptFor,
 	locateDriver,
 	rootDirFromEnv,
+	supportsLegacyMcpFlag,
+	mcpServerArgs,
 } from "../src/cua.extension";
 
 test("parseLevelArg：三参数大小写不敏感；空/非法 → null", () => {
@@ -852,4 +854,24 @@ test("跨进程互斥：新鲜的锁文件在 → 不发请求不启动、进度
 	expect(r2.state).toBe("done");
 	expect(t2.fetches()).toBe(1);
 	expect(existsSync(installLockPath(root2))).toBe(false); // 完成后释放
+});
+
+// 0.84.1 起 `cua-driver mcp` 默认只暴露打包面（apps/computer/browser/recording）；
+// 旧工具面（list_windows/get_window_state/type_text…）要加 --legacy-mcp 才给。
+// 旧驱动不认识该参数，所以按 help 文本探测，不能无脑加。
+test("supportsLegacyMcpFlag：按 `mcp --help` 是否列出 --legacy-mcp 判定", () => {
+	expect(
+		supportsLegacyMcpFlag(
+			"Options:\n  --legacy-mcp                      Serve the full legacy tool surface\n",
+		),
+	).toBe(true);
+	expect(
+		supportsLegacyMcpFlag("Run the stdio MCP server.\nOptions:\n  --socket <string>\n"),
+	).toBe(false);
+	expect(supportsLegacyMcpFlag("")).toBe(false);
+});
+
+test("mcpServerArgs：只有支持该参数时才带上，旧驱动保持原样", () => {
+	expect(mcpServerArgs(true)).toEqual(["mcp", "--legacy-mcp"]);
+	expect(mcpServerArgs(false)).toEqual(["mcp"]);
 });

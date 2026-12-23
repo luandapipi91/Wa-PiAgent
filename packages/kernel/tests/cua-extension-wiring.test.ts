@@ -872,3 +872,48 @@ test("macOS 未授权时不注入提示词：sections 里的 wa_cua 被删掉（
 	s.fire("before_agent_start", ev, ctx);
 	expect(ev.systemPromptOptions.sections.wa_cua).toBeUndefined();
 });
+
+test("auto：Windows 后台 type_text 缺 element_token 被拦下并指路；带 token 放行", () => {
+	const s = setup({ level: "auto", driver: DRIVER });
+	try {
+		const { ctx } = fakeCtx();
+		agentStart(s.fire, ctx);
+
+		const blocked = s.fire(
+			"tool_call",
+			{
+				toolName: "mcp__cua_driver__type_text",
+				input: { pid: 1, window_id: 2, text: "x" },
+			},
+			ctx,
+		);
+		expect(blocked).toMatchObject({ block: true });
+		expect(blocked.reason).toContain("get_window_state");
+		expect(blocked.reason).toContain("element_token");
+
+		// 带了 token：放行（element_token 只在同一 MCP 会话内有效）
+		expect(
+			s.fire(
+				"tool_call",
+				{
+					toolName: "mcp__cua_driver__type_text",
+					input: {
+						pid: 1,
+						window_id: 2,
+						text: "x",
+						element_token: "s00000001:0",
+					},
+				},
+				ctx,
+			),
+		).toBeUndefined();
+
+		// 其他工具不受影响
+		expect(
+			s.fire("tool_call", { toolName: "mcp__cua_driver__click", input: {} }, ctx),
+		).toBeUndefined();
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});

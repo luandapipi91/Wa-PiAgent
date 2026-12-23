@@ -44,14 +44,87 @@ export const MCP_SERVER_NAME = "cua-driver";
 export const MCP_TOOL_PREFIX = "mcp__cua_driver__";
 /** 服务器简介：codemode 曝光下出现在 mcp_servers 提示词段与 describeNamespace 结果里 */
 export const SERVER_DESCRIPTION =
-	"在后台操作本机桌面应用：读取窗口控件树与截图、点击、输入、滚动（Cua Driver）";
+	"在后台操作本机桌面应用：读取窗口控件树与截图、点击、输入、滚动（Cua Driver）。" +
+	"严禁改变用户窗口的位置、尺寸、层级或前台状态：set_window_frame 与 bring_to_front 只在用户明确要求「把某个指定窗口挪开 / 调到前面」时对那一个窗口用一次；需要让用户看到结果时，把截图存成文件给出路径，或用标注图，绝不为了「让用户看见」去挪窗口、抢前台、最大化或还原用户已打开的窗口。";
 /** 扩展状态条 key */
 export const STATUS_KEY = "waCua";
+
+/** 本次 type_text 调用是否缺少定位信息、需要引导先取 element_token。 */
+export function shouldInjectElementToken(
+	input: Record<string, unknown>,
+): boolean {
+	if (input.element_token !== undefined) return false;
+	if (input.element_index !== undefined) return false;
+	// driver 要求 x/y 成对；只给一个不算坐标定位（否则它会直接报错）
+	if (input.x !== undefined && input.y !== undefined) return false;
+	return true;
+}
+
+/** 后台 type_text 的引导拦截：返回拦截理由（表示 block），undefined 表示放行。 */
+export function typeTextGuidanceFor(opts: {
+	level: Level;
+	platform: string;
+	toolName: string;
+	input: Record<string, unknown>;
+}): string | undefined {
+	if (opts.level !== "auto" || opts.platform !== "win32") return undefined;
+	if (opts.toolName !== `${MCP_TOOL_PREFIX}type_text`) return undefined;
+	// 缺 pid/window_id 时让 driver 自己报错（那里有更准确的提示），不在这里拦
+	if (
+		typeof opts.input.pid !== "number" ||
+		typeof opts.input.window_id !== "number"
+	)
+		return undefined;
+	if (!shouldInjectElementToken(opts.input)) return undefined;
+	return (
+		"后台 type_text 未指定 element_token：Windows 上会走 PostMessage(WM_CHAR)，" +
+		"未聚焦的窗口会把文字静默丢弃（驱动仍报已发送）。" +
+		'请先调 get_window_state（tree_format:"elements"）取目标编辑控件的 element_token，' +
+		"再带该 token 重试 type_text。"
+	);
+}
 /** 注入系统提示词的段名 */
 export const PROMPT_SECTION = "wa_cua";
 export const COMMAND_NAME = "wa-cua";
 /** 显式指定驱动路径的环境变量：设置了就只认它 */
 export const DRIVER_ENV = "WA_CUA_DRIVER";
+
+/**
+ * 0.8x 起 `cua-driver mcp` 默认只暴露打包面（apps / computer / browser / recording），
+ * 旧工具面（list_windows / get_window_state / type_text …）必须加 `--legacy-mcp`。
+ * 本扩展的白名单、提示词与拦截逻辑全部基于旧工具名，所以固定走旧面。
+ * 旧驱动不认识该参数（传了会报错），所以按 `mcp --help` 文本探测。
+ */
+export function supportsLegacyMcpFlag(helpText: string): boolean {
+	return helpText.includes("--legacy-mcp");
+}
+
+/** MCP 服务启动参数：支持时显式要求旧工具面。 */
+export function mcpServerArgs(supportsLegacy: boolean): string[] {
+	return supportsLegacy ? ["mcp", "--legacy-mcp"] : ["mcp"];
+}
+
+/** 探测结果按驱动路径缓存：applyLevel 每轮都会调用，不能每轮 spawn 一个进程。 */
+const legacyMcpProbeCache = new Map<string, boolean>();
+
+/** 探测驱动是否支持 `--legacy-mcp`（跑一次 `mcp --help`，失败按不支持处理）。 */
+function probeLegacyMcpFlag(driver: string): boolean {
+	const cached = legacyMcpProbeCache.get(driver);
+	if (cached !== undefined) return cached;
+	let supported = false;
+	try {
+		const r = spawnSync(driver, ["mcp", "--help"], {
+			encoding: "utf8",
+			timeout: 5000,
+			windowsHide: true,
+		});
+		supported = supportsLegacyMcpFlag(`${r.stdout ?? ""}${r.stderr ?? ""}`);
+	} catch {
+		supported = false;
+	}
+	legacyMcpProbeCache.set(driver, supported);
+	return supported;
+}
 
 /** 指导档可用的只读工具 */
 export const GUIDE_READ_TOOLS: readonly string[] = [
@@ -1571,7 +1644,7 @@ function applyLevel(
 				// 同名重复注册会替换先前的；只在等级变化时重注册，避免每轮重启 MCP 进程
 				pi.registerMcpServer(MCP_SERVER_NAME, {
 					command: driver,
-					args: ["mcp"],
+					args: mcpServerArgs(probeLegacyMcpFlag(driver)),
 					description: SERVER_DESCRIPTION,
 					...exposureFor(level),
 				});
@@ -1726,6 +1799,17 @@ export default function cuaExtension(
 			return restoreForCapture(
 				_event as { toolCallId?: string; input?: Record<string, unknown> },
 			);
+		}
+		// Windows 自动档：后台 type_text 缺 element_token 会静默丢字（WM_CHAR 投到 frame 被丢弃）。
+		// element_token 不能跨进程，扩展无法替模型补参数，只能拦下来引导它先取 token。
+		if (short === "type_text") {
+			const reason = typeTextGuidanceFor({
+				level,
+				platform: deps.platform,
+				toolName,
+				input: (_event as { input?: Record<string, unknown> }).input ?? {},
+			});
+			if (reason) return { block: true, reason };
 		}
 		return undefined;
 	});
