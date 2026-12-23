@@ -808,6 +808,7 @@ const en = {
 		resumeTask: "Resume task",
 		lastRunShort: "Last run",
 		running: "Running",
+		enabled: "Enabled",
 		paused: "Paused",
 		modelLabel: "Curation model",
 		followDefault: "Follow default (resolves to {{model}})",

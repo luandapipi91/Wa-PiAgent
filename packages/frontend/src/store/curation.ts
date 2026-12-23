@@ -23,6 +23,8 @@ interface CurationState {
 	loading: boolean;
 	/** 写操作进行中：暂停/模型/运行/回滚按钮防重入 */
 	acting: boolean;
+	/** 立即执行进行中（与普通自动化任务一致的「执行中」状态） */
+	running: boolean;
 	/** 拉取三项只读数据（并发）；任一失败仅记日志，不清空已有数据 */
 	fetchAll: () => Promise<void>;
 	/** 暂停/恢复（POST pause）；返回是否成功 */
@@ -44,6 +46,7 @@ export const useCurationStore = create<CurationState>((set, get) => ({
 	revisions: [],
 	loading: false,
 	acting: false,
+	running: false,
 
 	fetchAll: async () => {
 		const seq = ++fetchSeq;
@@ -108,7 +111,7 @@ export const useCurationStore = create<CurationState>((set, get) => ({
 	},
 
 	runNow: async () => {
-		set({ acting: true });
+		set({ acting: true, running: true });
 		try {
 			await api.post("/api/memories/curation/run");
 			await get().fetchAll();
@@ -117,7 +120,7 @@ export const useCurationStore = create<CurationState>((set, get) => ({
 			console.error("[curation] 立即运行失败:", err);
 			return false;
 		} finally {
-			set({ acting: false });
+			set({ acting: false, running: false });
 		}
 	},
 

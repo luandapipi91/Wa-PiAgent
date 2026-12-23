@@ -138,12 +138,12 @@ async function renderCard() {
 }
 
 describe("CurationTaskCard", () => {
-	test("默认渲染：任务名 + 内置徽标 + 开关 on + 运行中文案 + 模型下拉选项", async () => {
+	test("默认渲染：任务名 + 内置徽标 + 已开启 + 模型下拉选项", async () => {
 		const card = await renderCard();
 		expect(screen.getByText(/记忆整理/)).toBeTruthy();
 		expect(screen.getByText("内置")).toBeTruthy();
 		expect(screen.getByTestId("curation-pause-switch").getAttribute("data-on")).toBe("true");
-		expect(screen.getByTestId("curation-pause-label").textContent).toBe("运行中");
+		expect(screen.getByTestId("curation-pause-label").textContent).toBe("已开启");
 		const select = screen.getByTestId("curation-model-select") as HTMLSelectElement;
 		const options = Array.from(select.options).map((o) => o.textContent);
 		expect(options.includes("跟随默认（解析为 openai/gpt-4o）")).toBe(true);
@@ -289,11 +289,23 @@ describe("CurationTaskCard", () => {
 		});
 	});
 
-	test("立即运行按钮 → POST run", async () => {
+	test("立即运行按钮 → POST run；执行期间显示「执行中」并禁用重复运行（与其他自动化任务一致）", async () => {
+		let resolveRun: (v: any) => void = () => {};
+		apiPostMock.mockImplementationOnce((path: string) => {
+			if (path === "/api/memories/curation/run") {
+				return new Promise((resolve) => { resolveRun = resolve; });
+			}
+			return mockPostImpl(path);
+		});
 		await renderCard();
 		fireEvent.click(screen.getByTestId("curation-run-now"));
+		await screen.findByTestId("curation-running-chip");
+		expect(screen.getByTestId("curation-running-chip").textContent).toContain("执行中");
+		expect((screen.getByTestId("curation-run-now") as HTMLButtonElement).disabled).toBe(true);
+		expect(apiPostMock.mock.calls.some((c) => c[0] === "/api/memories/curation/run")).toBe(true);
+		resolveRun({ type: "memory:curation:run", run: runsData[0] });
 		await waitFor(() => {
-			expect(apiPostMock.mock.calls.some((c) => c[0] === "/api/memories/curation/run")).toBe(true);
+			expect(screen.queryByTestId("curation-running-chip")).toBeNull();
 		});
 	});
 

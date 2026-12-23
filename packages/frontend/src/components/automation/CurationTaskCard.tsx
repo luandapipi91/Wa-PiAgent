@@ -32,6 +32,7 @@ export function CurationTaskCard() {
 		revisions,
 		loading,
 		acting,
+		running,
 		fetchAll,
 		setPaused,
 		setModel,
@@ -149,7 +150,7 @@ export function CurationTaskCard() {
 						style={{ color: paused ? "var(--text-tertiary)" : "var(--accent)" }}
 						data-testid="curation-pause-label"
 					>
-						{paused ? t("curation.paused") : t("curation.running")}
+						{paused ? t("curation.paused") : t("curation.enabled")}
 					</span>
 				</span>
 				<button
@@ -159,12 +160,21 @@ export function CurationTaskCard() {
 				>
 					{t("curation.revisionsTitle")}
 				</button>
+				{running && (
+					<span
+						data-testid="curation-running-chip"
+						className="text-[10px] px-2 py-1 rounded self-center"
+						style={{ background: "rgba(59,130,246,0.1)", color: "#60a5fa" }}
+					>
+						⟳ 执行中
+					</span>
+				)}
 				<button
 					onClick={onRunNow}
-					disabled={acting}
+					disabled={acting || running}
 					data-testid="curation-run-now"
 					className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[calc(11px*var(--font-scale))] text-secondary transition-colors ${
-						acting
+						acting || running
 							? "opacity-50 cursor-not-allowed"
 							: "cursor-pointer hover:bg-surface-hover hover:text-primary"
 					}`}
@@ -248,7 +258,11 @@ export function CurationTaskCard() {
 				<span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
 					{t("curation.lastRunShort")}
 				</span>
-				{lastRun ? (
+				{running ? (
+					<span className="text-[11px] inline-flex items-center gap-1" style={{ color: "#60a5fa" }}>
+						⟳ 执行中…
+					</span>
+				) : lastRun ? (
 					<>
 						<span className="text-[11px]" style={{ color: "var(--text-primary)" }}>
 							{triggerText(lastRun)} · {statusText(lastRun)}

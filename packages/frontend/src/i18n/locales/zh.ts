@@ -786,6 +786,7 @@ const zh = {
 		resumeTask: "恢复任务",
 		lastRunShort: "上次运行",
 		running: "运行中",
+		enabled: "已开启",
 		paused: "已暂停",
 		modelLabel: "整理模型",
 		followDefault: "跟随默认（解析为 {{model}}）",

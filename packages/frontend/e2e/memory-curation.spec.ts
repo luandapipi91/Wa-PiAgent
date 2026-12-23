@@ -206,9 +206,9 @@ test.describe
 			const card = page.getByTestId("curation-task-card");
 			await expect(card).toBeVisible({ timeout: 10_000 });
 
-			// 默认开启：内置徽标 + 「运行中」+ 开关 on
+			// 默认开启：内置徽标 + 「已开启」+ 开关 on
 			await expect(card.getByTestId("curation-builtin-badge")).toHaveText("内置");
-			await expect(card.getByTestId("curation-pause-label")).toHaveText("运行中");
+			await expect(card.getByTestId("curation-pause-label")).toHaveText("已开启");
 			await expect(card.getByTestId("curation-pause-switch")).toHaveAttribute(
 				"data-on",
 				"true",
@@ -239,7 +239,7 @@ test.describe
 			}, 15_000);
 			await expect(card.getByTestId("curation-run-item").first()).toBeVisible();
 
-			// 暂停 → 已暂停（UI + API），恢复 → 运行中
+			// 暂停 → 已暂停（UI + API），恢复 → 已开启
 			await card.getByTestId("curation-pause-switch").click();
 			await expect(card.getByTestId("curation-pause-label")).toHaveText("已暂停");
 			await pollUntil(async () => {
@@ -247,7 +247,7 @@ test.describe
 				return s?.status?.paused === true ? s : null;
 			});
 			await card.getByTestId("curation-pause-switch").click();
-			await expect(card.getByTestId("curation-pause-label")).toHaveText("运行中");
+			await expect(card.getByTestId("curation-pause-label")).toHaveText("已开启");
 			await pollUntil(async () => {
 				const s = await api("GET", "/api/memories/curation/status");
 				return s?.status?.paused === false ? s : null;
