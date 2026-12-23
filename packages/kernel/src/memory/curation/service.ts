@@ -433,6 +433,10 @@ export class MemoryCurationService {
 			// 保留清扫（规格 4.4.5）：先扫再提取
 			runRetentionSweep(this.store, now);
 
+			// 先归一化项目身份：ProjectStore 项目 id → 记忆登记 id（memory_projects.id），
+			// memories/memory_sessions/memory_docs 的 project_id 全部以记忆登记 id 为准
+			await this.normalizeSessionProjectIds();
+
 			// ---- Phase 1：会话提取 ----
 			const candidates = await this.buildCandidates(now);
 			const selected = selectExtractionCandidates(candidates, now);
@@ -494,9 +498,12 @@ export class MemoryCurationService {
 				runError = `本批 ${batch.length} 个会话提取全部失败：${lastExtractError ?? "未知错误"}`;
 			}
 
-			// ---- Phase 2：合并整理（有新提取才合并；每项目+全局一次 consolidate）----
-			if (runError === null && extracted.length > 0) {
-				const outcome = await this.consolidateAll(modelId, metered, extracted, now);
+			// ---- Phase 2：合并整理 ----
+			// 合并对象 = 上次成功合并游标之后所有 status=extracted 的会话（含之前失败轮次已提取
+			// 但尚未合并成功的会话；不只本批 8 条，避免合并失败后已提取内容永久丢失）
+			const pendingExtractions = await this.collectUnconsolidatedExtractions();
+			if (runError === null && pendingExtractions.length > 0) {
+				const outcome = await this.consolidateAll(modelId, metered, pendingExtractions, now);
 				if (outcome.status === "ok") {
 					revisionId = outcome.revisionId ?? null;
 				} else if (outcome.status === "held") {
@@ -591,10 +598,92 @@ export class MemoryCurationService {
 	 *   readSessionTranscript（生产实现读旧 execution 正文）。
 	 * 退避/同游标跳过统一交给 selectExtractionCandidates。
 	 */
+	/** 项目身份映射：ProjectStore 项目 id ↔ 记忆登记 id（memory_projects.id） */
+	private async projectIdMappings(): Promise<{
+		byStoreId: Map<string, string>;
+		byRegistryId: Map<string, { name: string }>;
+	}> {
+		const { projects } = await this.deps.projectStore.load();
+		const byStoreId = new Map<string, string>();
+		const byRegistryId = new Map<string, { name: string }>();
+		for (const p of projects) {
+			if (!p.cwd) continue;
+			const rid = resolveProjectKey(this.deps.db, p.cwd, {
+				defaultWorkspaceDir: SYSTEM_PROJECT_CWD,
+			});
+			if (!rid) continue;
+			byStoreId.set(p.id, rid);
+			byRegistryId.set(rid, { name: p.name });
+		}
+		// 仅存在于记忆登记表的旧项目（已从 ProjectStore 移除/改路径）也要保留名称
+		const rows = this.deps.db
+			.query("SELECT DISTINCT id, label FROM memory_projects")
+			.all() as Array<{ id: string; label: string }>;
+		for (const r of rows) {
+			if (!byRegistryId.has(r.id)) byRegistryId.set(r.id, { name: r.label });
+		}
+		return { byStoreId, byRegistryId };
+	}
+
+	/** 把 memory_sessions 里误写成 ProjectStore 项目 id 的 project_id 归一为记忆登记 id */
+	private async normalizeSessionProjectIds(): Promise<void> {
+		const { byStoreId } = await this.projectIdMappings();
+		for (const [storeId, registryId] of byStoreId) {
+			if (storeId === registryId) continue;
+			this.deps.db.run(
+				"UPDATE memory_sessions SET project_id = ? WHERE project_id = ?",
+				[registryId, storeId],
+			);
+		}
+	}
+
+	/** 待合并的已提取会话（上次成功合并游标之后；含失败轮次遗留的 extracted 行） */
+	private async collectUnconsolidatedExtractions(): Promise<ConsolidationContext["newExtractions"]> {
+		const { sessions } = await this.deps.projectStore.load();
+		const { byStoreId, byRegistryId } = await this.projectIdMappings();
+		const cursorRaw = this.store.getTaskState().consolidationCursor;
+		const cursor = cursorRaw ? Number(cursorRaw) : null;
+		const rows = (
+			cursor !== null && Number.isFinite(cursor)
+				? this.deps.db
+					.query("SELECT * FROM memory_sessions WHERE status = 'extracted' AND updated_at > ? ORDER BY updated_at, session_id")
+					.all(cursor)
+				: this.deps.db
+					.query("SELECT * FROM memory_sessions WHERE status = 'extracted' ORDER BY updated_at, session_id")
+					.all()
+		) as Array<Record<string, any>>;
+		const out: ConsolidationContext["newExtractions"] = [];
+		for (const r of rows) {
+			const rawPid = r.project_id as string | null;
+			const pid = rawPid ? (byStoreId.get(rawPid) ?? rawPid) : null;
+			if (!pid || !byRegistryId.has(pid)) {
+				console.warn(`[memory-curation] 跳过无法归属项目的已提取会话 ${r.session_id}（project_id=${rawPid}）`);
+				continue;
+			}
+			const sess = sessions.find((s) => s.id === r.session_id);
+			const interactive =
+				r.source_type !== "legacy_execution" &&
+				sess?.source !== "scheduler" &&
+				sess?.source !== "im";
+			out.push({
+				sessionId: r.session_id,
+				sourceType: r.source_type,
+				projectId: pid,
+				projectKey: pid,
+				rawMemory: r.raw_memory ?? "",
+				sessionSummary: r.session_summary ?? "",
+				keywords: r.keywords ?? "",
+				interactive,
+			});
+		}
+		return out;
+	}
+
 	private async buildCandidates(now: number): Promise<SessionCandidate[]> {
 		const candidates: SessionCandidate[] = [];
 		const idleCutoff = now - EXTRACTION_IDLE_MS;
 		const { sessions } = await this.deps.projectStore.load();
+		const { byStoreId, byRegistryId } = await this.projectIdMappings();
 		const activeStatus = new Set(["pending", "failed", "extracted"]);
 		for (const s of sessions) {
 			if (s.deletedAt || s.placeholder) continue;
@@ -607,13 +696,15 @@ export class MemoryCurationService {
 			const content = transcript.content;
 			if (!content || content.trim().length === 0) continue;
 			if (!transcript.projectId) continue; // 无法归属 → fail-closed 不提取
+			const pid = byStoreId.get(transcript.projectId) ?? transcript.projectId;
+			if (!byRegistryId.has(pid)) continue; // 项目不可解析 → fail-closed
 			candidates.push({
 				sessionId: s.id,
 				source: transcript.source,
-				projectId: transcript.projectId,
+				projectId: pid,
 				sourceType: "session",
 				sourceRef: s.piSessionFile,
-				projectKey: transcript.projectId,
+				projectKey: pid,
 				content,
 				extractedThrough: existing?.extractedThrough ?? null,
 				existing,
@@ -623,17 +714,19 @@ export class MemoryCurationService {
 			if (rec.sourceType !== "legacy_execution") continue;
 			if (!activeStatus.has(rec.status)) continue;
 			if (!rec.projectId) continue;
+			const pid = byStoreId.get(rec.projectId) ?? rec.projectId;
+			if (!byRegistryId.has(pid)) continue;
 			const transcript = await this.deps.readSessionTranscript(rec.sessionId, rec.sourceRef);
 			if (!transcript || transcript.source === "im") continue;
 			const content = transcript.content;
 			if (!content || content.trim().length === 0) continue;
 			candidates.push({
 				sessionId: rec.sessionId,
-				source: transcript.source,
-				projectId: rec.projectId,
+				source: "scheduler",
+				projectId: pid,
 				sourceType: "legacy_execution",
 				sourceRef: rec.sourceRef,
-				projectKey: rec.projectId,
+				projectKey: pid,
 				content,
 				extractedThrough: rec.extractedThrough,
 				existing: rec,
@@ -676,19 +769,24 @@ export class MemoryCurationService {
 		extracted: ConsolidationContext["newExtractions"],
 		now: number,
 	) {
-		const { projects, sessions } = await this.deps.projectStore.load();
+		const { sessions } = await this.deps.projectStore.load();
+		const { byRegistryId } = await this.projectIdMappings();
 		// 规格 4.4.3 删除传播：软删会话 id 传入合并上下文——提示词呈现删除清单（模型
 		// 被要求去掉只由该来源支撑的事实），守卫拒绝引用已删会话（已删内容不得借合并回流）
 		const deletedSessionIds = sessions.filter((s) => s.deletedAt).map((s) => s.id);
 		const touched = new Set(extracted.map((e) => e.projectId));
-		const projectsCtx = projects
-			.filter((p) => touched.has(p.id))
-			.map((p) => ({
-				projectId: p.id,
-				projectName: p.name,
-				existingKnowledge: this.activeKnowledgeFor(p.id),
-				userNotes: this.store.getDoc(`project:${p.id}:notes`)?.content ?? "",
-			}));
+		const projectsCtx = [...touched]
+			.map((rid) => {
+				const info = byRegistryId.get(rid);
+				if (!info) return null;
+				return {
+					projectId: rid,
+					projectName: info.name,
+					existingKnowledge: this.activeKnowledgeFor(rid),
+					userNotes: this.store.getDoc(`project:${rid}:notes`)?.content ?? "",
+				};
+			})
+			.filter((x): x is NonNullable<typeof x> => x !== null);
 		return consolidate({
 			store: this.store,
 			model: metered,

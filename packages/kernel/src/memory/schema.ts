@@ -7,7 +7,7 @@
 // v4：memories 补 origin / locked / invalidated_at / invalidated_reason 四列（生命周期治理：
 //     来源、锁定、失效标记），并新建六张表：原料层 memory_sessions、来源关联 memory_sources、
 //     摘要文档 memory_docs、运行记录 memory_runs、修订快照 memory_revisions、内置任务状态 memory_task_state。
-export const SCHEMA_VERSION = "5";
+export const SCHEMA_VERSION = "6";
 
 // v4 六张新表。单独导出：SCHEMA_SQL（全新建库）与 migrateToV4（存量库补表）共用同一份 DDL，
 // 避免两处各写一份漂移。全部 IF NOT EXISTS，可重复执行。

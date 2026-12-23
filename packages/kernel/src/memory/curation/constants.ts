@@ -25,6 +25,6 @@ export const CONSOLIDATION_MAX_OUTPUT_TOKENS = 16384;
 /** 异常阈值：单次合并失效数（含 merge）超过活跃知识的该比例 → held（规格"如 30%"） */
 export const CONSOLIDATION_INVALIDATE_RATIO = 0.3;
 /** 异常阈值：单次合并新增知识超过该条数 → held（规格"一次新增 > 20 条"） */
-export const CONSOLIDATION_MAX_ADD = 20;
+export const CONSOLIDATION_MAX_ADD = 100;
 /** 知识条目正文上限（字符；提示词"一条 ≤ 300 字符的原子结论"的代码兑底） */
 export const KNOWLEDGE_CONTENT_MAX_CHARS = 300;

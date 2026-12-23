@@ -58,8 +58,8 @@ function rowCount(db: Database, table: string): number {
   return (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 }
 
-test("SCHEMA_VERSION 已升到 5", () => {
-  expect(SCHEMA_VERSION).toBe("5");
+test("SCHEMA_VERSION 已升到 6", () => {
+  expect(SCHEMA_VERSION).toBe("6");
 });
 
 test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档、知识标 legacy、执行衍生会话、任务状态初始化", () => {
@@ -67,8 +67,8 @@ test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档�
   try {
     migrateMemoryDb(db);
 
-    // 版本号到 5（v4 后 v5 恢复迁移归档的画像可见性）
-    expect(schemaVersion(db)).toBe("5");
+    // 版本号到 6（v4 迁移、v5 恢复画像可见性、v6 重置自动暂停）
+    expect(schemaVersion(db)).toBe("6");
     // 六张新表都建出来了
     const tables = tableNames(db);
     expect(tables).toContain("memory_sources");
@@ -154,7 +154,7 @@ test("迁移幂等：重复迁移不新增行", () => {
     expect(rowCount(db, "memory_docs")).toBe(before.docs);
     expect(rowCount(db, "memory_sessions")).toBe(before.sessions);
     expect(rowCount(db, "memory_task_state")).toBe(before.states);
-    expect(schemaVersion(db)).toBe("5");
+    expect(schemaVersion(db)).toBe("6");
   } finally {
     db.close();
   }
@@ -179,7 +179,7 @@ test("迁移防御重入：非 auto 的 origin 不被重复迁移改写回 legac
     expect(k1.origin).toBe("agent");
     const k2 = db.query("SELECT origin FROM memories WHERE id='k2'").get() as { origin: string };
     expect(k2.origin).toBe("legacy");
-    expect(schemaVersion(db)).toBe("5");
+    expect(schemaVersion(db)).toBe("6");
   } finally {
     db.close();
   }
@@ -221,4 +221,19 @@ test("v5：只恢复迁移归档（archived_at NULL）的画像行，用户手�
   } finally {
     db.close();
   }
+});
+
+
+test("v6：自动暂停（paused=1 且连续失败>=3）重置为运行中，手动暂停保持", () => {
+  const db = makeV3Db();
+  try {
+    migrateMemoryDb(db);
+    db.run("UPDATE memory_task_state SET paused=1, consecutive_failures=3, last_error='x' WHERE id=1");
+    db.run("UPDATE schema_meta SET value='5' WHERE key='schema_version'");
+    migrateMemoryDb(db);
+    const row = db.query("SELECT paused, consecutive_failures, last_error FROM memory_task_state WHERE id=1").get() as any;
+    expect(row.paused).toBe(0);
+    expect(row.consecutive_failures).toBe(0);
+    expect(row.last_error).toBeNull();
+  } finally { db.close(); }
 });

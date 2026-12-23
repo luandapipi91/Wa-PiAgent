@@ -31,6 +31,7 @@ export function migrateMemoryDb(db: Database): void {
   if (current < 3) migrateToV3(db);
   if (current < 4) migrateToV4(db);
   if (current < 5) migrateToV5(db);
+  if (current < 6) migrateToV6(db);
 
   db.run(
     "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -189,6 +190,14 @@ function migrateToV4(db: Database): void {
 function migrateToV5(db: Database): void {
   db.run(
     "UPDATE memories SET archived=0, archived_at=NULL WHERE kind='profile' AND archived=1 AND archived_at IS NULL",
+  );
+}
+
+/** v6：修复整理模型通路后，重置此前因连续失败被自动暂停的任务状态（仅 paused=1 且
+ *  consecutive_failures>=3 的自动暂停态；手动暂停且无连续失败的不动），恢复默认自动运行。 */
+function migrateToV6(db: Database): void {
+  db.run(
+    "UPDATE memory_task_state SET paused=0, consecutive_failures=0, last_error=NULL WHERE id=1 AND paused=1 AND consecutive_failures >= 3",
   );
 }
 

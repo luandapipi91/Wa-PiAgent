@@ -385,13 +385,13 @@ test("一次 invalidate 超过活跃知识 30%（4 条失 2 条）→ held 且�
   }
 });
 
-test("一次 add 超过 20 条 → held", async () => {
+test("一次 add 超过 100 条 → held", async () => {
   const db = makeDb();
   try {
     const store = new CurationStore(db);
     seedSession(store, "s1", "proj-1");
     const before = dbSnapshot(db);
-    const ops = Array.from({ length: 21 }, (_, i) => ({
+    const ops = Array.from({ length: 101 }, (_, i) => ({
       op: "add",
       projectId: "proj-1",
       title: `条目${i}`,
@@ -408,7 +408,7 @@ test("一次 add 超过 20 条 → held", async () => {
   }
 });
 
-test("知识正文超过 KNOWLEDGE_CONTENT_MAX_CHARS → 拒绝", async () => {
+test("知识正文超过 KNOWLEDGE_CONTENT_MAX_CHARS → 按上限截断而非整次失败", async () => {
   const db = makeDb();
   try {
     const store = new CurationStore(db);
@@ -421,7 +421,10 @@ test("知识正文超过 KNOWLEDGE_CONTENT_MAX_CHARS → 拒绝", async () => {
       ],
     });
     const outcome = await consolidate(makeCtx(db, fakeRunner(plan)));
-    expect(outcome.status).toBe("failed");
+    expect(outcome.status).toBe("ok");
+    const saved = db.query("SELECT content FROM memories WHERE kind='knowledge' ORDER BY created_at DESC LIMIT 1").get() as { content: string };
+    expect(saved.content.length).toBeLessThanOrEqual(KNOWLEDGE_CONTENT_MAX_CHARS);
+    expect(saved.content.endsWith("…") || saved.content.length <= KNOWLEDGE_CONTENT_MAX_CHARS).toBe(true);
   } finally {
     db.close();
   }

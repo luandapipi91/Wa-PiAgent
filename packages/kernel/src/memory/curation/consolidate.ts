@@ -202,6 +202,15 @@ export function parseConsolidationOutput(text: string): ParsedConsolidationOutpu
 
 // ---- 守卫 ----
 
+/** 知识正文超长时按句界截断到上限内（模型偶尔不守字数约束，截断比整次失败更稳） */
+function clipKnowledgeContent(s: string): string {
+  if (s.length <= KNOWLEDGE_CONTENT_MAX_CHARS) return s;
+  const room = KNOWLEDGE_CONTENT_MAX_CHARS - 1;
+  const slice = s.slice(0, room);
+  const cut = Math.max(slice.lastIndexOf("\n"), slice.lastIndexOf("。"), slice.lastIndexOf("；"), slice.lastIndexOf("，"));
+  return (cut > Math.floor(room * 0.5) ? slice.slice(0, cut + 1) : slice) + "…";
+}
+
 /**
  * 确定性守卫（规格 4.4.3 第 2–6 条）：
  * ② scope：画像只写 global；项目摘要/知识的 projectId 必须在本次整理范围；
@@ -274,84 +283,117 @@ export function validateConsolidationPlan(
     if (err) return { ok: false, error: err };
   }
 
-  // ③ 知识 ops 逐条守卫
+  // ③ 知识 ops 逐条守卫：单条非法 op 丢弃并记录警告（模型在跨项目/越权条目上
+  // 偶尔会串项目，整次失败会让已有合法结果也永远无法落库）；若本次输出全部被丢弃
+  // 且没有可落库的文档更新 → 仍按失败处理，绝不部分写入非法内容。
+  const originalOpCount = plan.knowledgeOps.length;
+  const rejected: string[] = [];
+  const validOps: KnowledgeOp[] = [];
   for (const op of plan.knowledgeOps) {
+    let error: string | null = null;
     switch (op.op) {
       case "add": {
         if (!projectIds.has(op.projectId)) {
-          return { ok: false, error: `add 的 projectId 不在本次整理范围：${op.projectId}` };
+          error = `add 的 projectId 不在本次整理范围：${op.projectId}`;
+          break;
         }
         const err = requireSources(op.sources, `add「${op.title}」`);
-        if (err) return { ok: false, error: err };
+        if (err) { error = err; break; }
         for (const id of op.sources) {
           const sp = sourceProjectOf(id);
           if (sp !== null && sp !== op.projectId) {
-            return { ok: false, error: `add 的 projectId（${op.projectId}）与来源会话项目（${sp}）不一致` };
+            error = `add 的 projectId（${op.projectId}）与来源会话项目（${sp}）不一致`;
+            break;
           }
         }
+        if (error) break;
         if (op.content.length > KNOWLEDGE_CONTENT_MAX_CHARS) {
-          return { ok: false, error: `知识正文超过上限（>${KNOWLEDGE_CONTENT_MAX_CHARS} 字符）：${op.title}` };
+          op.content = clipKnowledgeContent(op.content);
         }
         break;
       }
       case "update": {
         const row = ctx.store.getKnowledge(op.id);
-        if (!row) return { ok: false, error: `update 目标不存在：${op.id}` };
-        if (row.invalidatedAt !== null) return { ok: false, error: `update 目标已失效：${op.id}` };
-        if (row.locked === 1) return { ok: false, error: `update 目标被用户锁定：${op.id}` };
+        if (!row) { error = `update 目标不存在：${op.id}`; break; }
+        if (row.invalidatedAt !== null) { error = `update 目标已失效：${op.id}`; break; }
+        if (row.locked === 1) { error = `update 目标被用户锁定：${op.id}`; break; }
         const err = requireSources(op.sources, `update ${op.id}`);
-        if (err) return { ok: false, error: err };
+        if (err) { error = err; break; }
         // 来源项目一致性：跨项目会话不得通过 memory_sources 挂到别的项目的知识上
         for (const id of op.sources) {
           const sp = sourceProjectOf(id);
           if (sp !== null && row.projectId !== null && sp !== row.projectId) {
-            return { ok: false, error: `update 的来源会话项目（${sp}）与目标条目项目（${row.projectId}）不一致` };
+            error = `update 的来源会话项目（${sp}）与目标条目项目（${row.projectId}）不一致`;
+            break;
           }
         }
+        if (error) break;
         if (op.content !== undefined && op.content.length > KNOWLEDGE_CONTENT_MAX_CHARS) {
-          return { ok: false, error: `知识正文超过上限（>${KNOWLEDGE_CONTENT_MAX_CHARS} 字符）：${op.id}` };
+          op.content = clipKnowledgeContent(op.content);
         }
         break;
       }
       case "invalidate": {
         const row = ctx.store.getKnowledge(op.id);
-        if (!row) return { ok: false, error: `invalidate 目标不存在：${op.id}` };
-        if (row.locked === 1) return { ok: false, error: `invalidate 目标被用户锁定：${op.id}` };
+        if (!row) { error = `invalidate 目标不存在：${op.id}`; break; }
+        if (row.locked === 1) { error = `invalidate 目标被用户锁定：${op.id}`; break; }
         break;
       }
       case "merge": {
-        if (op.sourceIds.length === 0) return { ok: false, error: "merge 缺少 sourceIds" };
+        if (op.sourceIds.length === 0) { error = "merge 缺少 sourceIds"; break; }
         // 归属一致性：sourceIds 必须同为 project 行且 projectId 相同——
         // 跨项目 merge 会把多项目知识事实融进首行归属（污染），global 行会再生 global knowledge，都拒绝。
         let mergeProjectId: string | null = null;
         for (const sid of op.sourceIds) {
           const row = ctx.store.getKnowledge(sid);
-          if (!row) return { ok: false, error: `merge 的 sourceId 不存在：${sid}` };
-          if (row.locked === 1) return { ok: false, error: `merge 的 sourceId 被用户锁定：${sid}` };
+          if (!row) { error = `merge 的 sourceId 不存在：${sid}`; break; }
+          if (row.locked === 1) { error = `merge 的 sourceId 被用户锁定：${sid}`; break; }
           if (row.scope === "global") {
-            return { ok: false, error: `merge 的 sourceId 是全局知识（全局不能出现 knowledge）：${sid}` };
+            error = `merge 的 sourceId 是全局知识（全局不能出现 knowledge）：${sid}`;
+            break;
           }
           if (mergeProjectId === null) {
             mergeProjectId = row.projectId;
           } else if (row.projectId !== mergeProjectId) {
-            return { ok: false, error: `merge 的 sourceIds 跨项目（${mergeProjectId} / ${row.projectId}），拒绝合并` };
+            error = `merge 的 sourceIds 跨项目（${mergeProjectId} / ${row.projectId}），拒绝合并`;
+            break;
           }
         }
+        if (error) break;
         const err = requireSources(op.sources, `merge「${op.title}」`);
-        if (err) return { ok: false, error: err };
-        // 来源项目一致性：与守卫确定的唯一归属比对
+        if (err) { error = err; break; }
         for (const id of op.sources) {
           const sp = sourceProjectOf(id);
           if (sp !== null && mergeProjectId !== null && sp !== mergeProjectId) {
-            return { ok: false, error: `merge 的来源会话项目（${sp}）与目标归属（${mergeProjectId}）不一致` };
+            error = `merge 的来源会话项目（${sp}）与目标归属（${mergeProjectId}）不一致`;
+            break;
           }
         }
+        if (error) break;
         if (op.content.length > KNOWLEDGE_CONTENT_MAX_CHARS) {
-          return { ok: false, error: `知识正文超过上限（>${KNOWLEDGE_CONTENT_MAX_CHARS} 字符）：${op.title}` };
+          op.content = clipKnowledgeContent(op.content);
         }
         break;
       }
     }
+    if (error) {
+      rejected.push(error);
+      console.warn(`[memory-curation] 丢弃非法合并 op：${error}`);
+      continue;
+    }
+    validOps.push(op);
+  }
+  plan.knowledgeOps = validOps;
+  if (
+    originalOpCount > 0 &&
+    validOps.length === 0 &&
+    plan.profile === null &&
+    plan.projectSummaries.length === 0
+  ) {
+    return { ok: false, error: rejected[0] ?? "所有合并 op 均被守卫拒绝" };
+  }
+  if (rejected.length > 0) {
+    console.warn(`[memory-curation] 本次合并丢弃 ${rejected.length} 条非法 op，其余合法 op 正常落库`);
   }
 
   // ⑥ 异常阈值：失效数（含 merge）> 活跃知识 30%，或一次新增 > CONSOLIDATION_MAX_ADD → held
