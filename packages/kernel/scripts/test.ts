@@ -31,6 +31,9 @@ const INTEGRATION_TESTS = [
 	"tests/preview-inspect.integration.test.ts",
 	// 记忆迁移接线：启动完整 kernel 后断言存量 markdown 已入库（同属 WA_PI_DIR 快照类）
 	"tests/memory-migration-wiring.test.ts",
+	// 记忆整理 REST 接口集成（任务 9）：启动完整 kernel 验证 status/pause/model/删除拒绝/
+	// notes 写读/timeline/run 与只读提示词无修改接口（同属 WA_PI_DIR 快照类）
+	"tests/memory-curation-routes.integration.test.ts",
 	// 启动回填接线：启动完整 kernel 后断言未索引记忆被后台补齐向量（同属 WA_PI_DIR 快照类）
 	"tests/memory-backfill-wiring.test.ts",
 	// 启动回填离线接线：模型加载被挂住时启动不失败、词法可用，且回填不阻塞启动

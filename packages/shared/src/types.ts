@@ -72,6 +72,26 @@ import type {
 	MemorySearchResultEvent,
 	InstructionListResult,
 	MemoryConfigEvent,
+	MemoryCurationStatusGetEvent,
+	MemoryCurationPauseEvent,
+	MemoryCurationModelSetEvent,
+	MemoryCurationRunEvent,
+	MemoryCurationRunsListEvent,
+	MemoryCurationRevisionsListEvent,
+	MemoryCurationRevisionRollbackEvent,
+	MemoryDocsGetEvent,
+	MemoryNotesSetEvent,
+	MemoryTimelineListEvent,
+	MemoryCurationStatusResult,
+	MemoryCurationPauseResult,
+	MemoryCurationModelSetResult,
+	MemoryCurationRunResult,
+	MemoryCurationRunsListResult,
+	MemoryCurationRevisionsListResult,
+	MemoryCurationRevisionRollbackResult,
+	MemoryDocsGetResult,
+	MemoryNotesSetResult,
+	MemoryTimelineListResult,
 } from "./memory";
 import type { AskReply, AskStateEntry } from "./ask";
 import type {
@@ -1364,6 +1384,16 @@ export type WSClientEvent =
 	| MemoryConfigGetEvent
 	| MemoryConfigSetEvent
 	| MemorySearchEvent
+	| MemoryCurationStatusGetEvent
+	| MemoryCurationPauseEvent
+	| MemoryCurationModelSetEvent
+	| MemoryCurationRunEvent
+	| MemoryCurationRunsListEvent
+	| MemoryCurationRevisionsListEvent
+	| MemoryCurationRevisionRollbackEvent
+	| MemoryDocsGetEvent
+	| MemoryNotesSetEvent
+	| MemoryTimelineListEvent
 	| McpListEvent
 	| McpSaveEvent
 	| McpDeleteEvent
@@ -2122,6 +2152,16 @@ export type WSServerEvent =
 	| MemoryListPageResult
 	| MemoryChangedEvent
 	| MemorySearchResultEvent
+	| MemoryCurationStatusResult
+	| MemoryCurationPauseResult
+	| MemoryCurationModelSetResult
+	| MemoryCurationRunResult
+	| MemoryCurationRunsListResult
+	| MemoryCurationRevisionsListResult
+	| MemoryCurationRevisionRollbackResult
+	| MemoryDocsGetResult
+	| MemoryNotesSetResult
+	| MemoryTimelineListResult
 	| McpListResult
 	| McpChangedEvent
 	| McpProbeEvent

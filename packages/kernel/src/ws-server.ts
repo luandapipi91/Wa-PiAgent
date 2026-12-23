@@ -510,6 +510,12 @@ export interface WSServerOpts {
 	onBridgeStreamCancel?: () => void;
 	/** 会话正文搜索服务（index.ts 构造后注入；缺省时 session:search 返回 501） */
 	sessionSearch?: import("./session-search/service").SessionSearchService;
+	/**
+	 * 内置记忆整理任务服务（index.ts 构造后注入；记忆库打不开时不注册，
+	 * memory:curation:* / memory:docs / memory:notes / memory:timeline 降级 501）。
+	 * 提示词只读：本服务只暴露 getReadonlyPrompts，无任何写路径；内置任务不可删除。
+	 */
+	curationService?: import("./memory/curation/service").MemoryCurationService;
 	port?: number;
 	staticDir?: string;
 }
@@ -3485,6 +3491,111 @@ export class WSServer {
 					this.opts.agentManager.markAllDirty();
 					const config = await this.opts.memoryStore.getConfig();
 					this.broadcast({ type: "memory:config", config });
+				} catch (err) {
+					replyError(reply, err);
+				}
+				break;
+			}
+			// ===== 记忆整理（内置任务，任务 9）：提示词只 GET 暴露，无任何写接口；
+			// 服务未注册（记忆库打不开降级）时统一 501，与 session:search 同款语义 =====
+			case "memory:curation:status:get":
+			case "memory:curation:pause":
+			case "memory:curation:model:set":
+			case "memory:curation:run":
+			case "memory:curation:runs:list":
+			case "memory:curation:revisions:list":
+			case "memory:curation:revision:rollback":
+			case "memory:docs:get":
+			case "memory:notes:set":
+			case "memory:timeline:list": {
+				const cur = this.opts.curationService;
+				if (!cur) {
+					reply({
+						type: "error",
+						message: "memory curation unavailable",
+						status: 501,
+					});
+					break;
+				}
+				try {
+					switch (event.type) {
+						case "memory:curation:status:get": {
+							reply({
+								type: "memory:curation:status:get",
+								status: await cur.getStatus(),
+							});
+							break;
+						}
+						case "memory:curation:pause": {
+							await cur.setPaused(event.paused);
+							reply({ type: "memory:curation:pause", ok: true, paused: event.paused });
+							break;
+						}
+						case "memory:curation:model:set": {
+							await cur.setModel(event.model);
+							reply({
+								type: "memory:curation:model:set",
+								ok: true,
+								model: event.model,
+							});
+							break;
+						}
+						case "memory:curation:run": {
+							reply({
+								type: "memory:curation:run",
+								run: await cur.runNow("manual"),
+							});
+							break;
+						}
+						case "memory:curation:runs:list": {
+							reply({
+								type: "memory:curation:runs:list",
+								runs: await cur.listRuns(event.limit),
+							});
+							break;
+						}
+						case "memory:curation:revisions:list": {
+							reply({
+								type: "memory:curation:revisions:list",
+								revisions: await cur.listRevisions(),
+							});
+							break;
+						}
+						case "memory:curation:revision:rollback": {
+							const newId = await cur.rollback(event.revisionId);
+							reply({
+								type: "memory:curation:revision:rollback",
+								ok: true,
+								revisionId: newId,
+							});
+							break;
+						}
+						case "memory:docs:get": {
+							reply({
+								type: "memory:docs:get",
+								docs: await cur.getDocs(event.projectId || undefined),
+							});
+							break;
+						}
+						case "memory:notes:set": {
+							await cur.setNotes(
+								event.scope,
+								event.projectId || undefined,
+								event.content,
+							);
+							reply({ type: "memory:notes:set", ok: true });
+							break;
+						}
+						case "memory:timeline:list": {
+							const { items, hasMore } = await cur.listTimeline(
+								event.projectId || undefined,
+								event.limit,
+								event.offset,
+							);
+							reply({ type: "memory:timeline:list", items, hasMore });
+							break;
+						}
+					}
 				} catch (err) {
 					replyError(reply, err);
 				}

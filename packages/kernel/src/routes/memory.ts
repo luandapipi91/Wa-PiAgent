@@ -78,6 +78,85 @@ export const registerMemoryRoutes: RouteRegistrar = (
       entryId: b.entryId,
     });
   });
+  // —— 内置记忆整理任务（任务 9）：只读提示词 GET 暴露，无任何修改提示词的接口；
+  // 内置任务不可删除：DELETE 必须先于 /:id 注册（HttpRouter 按注册顺序匹配），
+  // 否则 "curation" 会被当成 entryId 落进 memory:purge —— 路由层直接 405 拒绝。 ——
+  const builtinUndeletable = () =>
+    Response.json(
+      {
+        error: "内置任务不可删除",
+        code: "memory.curation.builtinUndeletable",
+      },
+      { status: 405 },
+    );
+  r.add("DELETE", "/api/memories/curation", () => builtinUndeletable());
+  r.add("DELETE", "/api/memories/curation/:child", () => builtinUndeletable());
+
+  // 摘要文档读取面：全局画像/备注 + 项目摘要/备注（自动正文，用户备注可写）
+  r.add("GET", "/api/memories/docs", async (req) => {
+    const q = new URL(req.url).searchParams;
+    return callApi({
+      type: "memory:docs:get",
+      projectId: q.get("projectId") || undefined,
+    });
+  });
+  // 用户备注写入（locked 语义，整理器永不改写）；scope=project 时 projectId 必填
+  r.add("PUT", "/api/memories/docs/notes", async (req) => {
+    const b = await readJsonBody(req);
+    return callApi({
+      type: "memory:notes:set",
+      scope: b.scope,
+      projectId: b.projectId,
+      content: b.content,
+    });
+  });
+  // 原料时间线（memory_sessions 摘要 + 旧 execution 行，只读）
+  r.add("GET", "/api/memories/timeline", async (req) => {
+    const q = new URL(req.url).searchParams;
+    return callApi({
+      type: "memory:timeline:list",
+      projectId: q.get("projectId") || undefined,
+      limit: toOffsetParam(q.get("limit")),
+      offset: toOffsetParam(q.get("offset")),
+    });
+  });
+  // 任务状态（含只读提示词文本）
+  r.add("GET", "/api/memories/curation/status", async () =>
+    callApi({ type: "memory:curation:status:get" }),
+  );
+  // 暂停/恢复（body.paused 白名单透传）
+  r.add("POST", "/api/memories/curation/pause", async (req) => {
+    const b = await readJsonBody(req);
+    return callApi({ type: "memory:curation:pause", paused: b.paused === true });
+  });
+  // 任务级模型（null = 跟随默认）
+  r.add("PUT", "/api/memories/curation/model", async (req) => {
+    const b = await readJsonBody(req);
+    return callApi({
+      type: "memory:curation:model:set",
+      model: typeof b.model === "string" && b.model.length > 0 ? b.model : null,
+    });
+  });
+  // 立即运行一次（manual 触发，暂停时也可跑）
+  r.add("POST", "/api/memories/curation/run", async () =>
+    callApi({ type: "memory:curation:run" }),
+  );
+  // 最近运行记录
+  r.add("GET", "/api/memories/curation/runs", async (req) => {
+    const limit = Number(new URL(req.url).searchParams.get("limit") ?? "");
+    return callApi({
+      type: "memory:curation:runs:list",
+      limit: Number.isInteger(limit) && limit > 0 ? limit : 20,
+    });
+  });
+  // 修订列表
+  r.add("GET", "/api/memories/curation/revisions", async () =>
+    callApi({ type: "memory:curation:revisions:list" }),
+  );
+  // 回滚到修订（回滚本身也记一版）；不存在/损坏 → 400（callApi error 映射）
+  r.add("POST", "/api/memories/curation/revisions/:id/rollback", async (_req, p) =>
+    callApi({ type: "memory:curation:revision:rollback", revisionId: p.id }),
+  );
   // 彻底删除：entryId 含 "/"，客户端需整体 encodeURIComponent 后放入路径；projectId 走 query
   r.add("DELETE", "/api/memories/:id", async (req, p) => {
     const q = new URL(req.url).searchParams;

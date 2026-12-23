@@ -14,7 +14,7 @@
 // - 成功运行：memory_runs 一条 ok、lastSuccessAt 更新、revision 产生。
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SCHEMA_SQL } from "../src/memory/schema";
@@ -393,4 +393,56 @@ test("start/stop 可重复调用且 stop 后清理定时器", async () => {
   h.svc.start(); // 二次调用不重复注册
   h.svc.stop();
   h.svc.stop(); // 二次安全
+});
+
+// ---- 10. getStatus resolvedModel 短 TTL 缓存（任务 9：轮询不重算）----
+
+test("getStatus resolvedModel 短 TTL 缓存：TTL 内轮询不重算；setModel 清缓存；configured 非空跳过解析", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wa-pi-curation-svc-cache-"));
+  const db = new Database(":memory:");
+  db.run(SCHEMA_SQL);
+  let providerLoads = 0;
+  let now = BASE_NOW;
+  const svc = new MemoryCurationService({
+    db,
+    projectStore: new ProjectStore(join(dir, "projects.json")),
+    modelRunner: makeFakeRunner(),
+    loadProviders: async () => {
+      providerLoads++;
+      return [
+        {
+          id: "p1",
+          name: "Prov",
+          baseUrl: "https://x/v1",
+          apiKey: "k",
+          api: "openai-completions",
+          models: [{ id: "m1", contextWindow: 128000, maxTokens: 4096 }],
+        },
+      ] as never[];
+    },
+    getLastInteractiveModel: () => "li/last",
+    readSessionTranscript: async () => null,
+    now: () => now,
+  });
+  // TTL 内连续轮询：只解析一次
+  await svc.getStatus();
+  await svc.getStatus();
+  await svc.getStatus();
+  expect(providerLoads).toBe(1);
+  // 推过 TTL（默认 30s）后重新解析
+  now += 31 * 1000;
+  const st = await svc.getStatus();
+  expect(providerLoads).toBe(2);
+  expect(st.resolvedModel).toBe("li/last");
+  // 配置了模型 → 不再走解析链（loadProviders 不被调用），resolvedModel 即配置值
+  await svc.setModel("p1/m1");
+  const st2 = await svc.getStatus();
+  expect(providerLoads).toBe(2);
+  expect(st2.resolvedModel).toBe("p1/m1");
+  expect(st2.model).toBe("p1/m1");
+  // 清空模型 → setModel 清缓存：即便 TTL 内也重新解析
+  await svc.setModel(null);
+  await svc.getStatus();
+  expect(providerLoads).toBe(3);
+  rmSync(dir, { recursive: true, force: true });
 });

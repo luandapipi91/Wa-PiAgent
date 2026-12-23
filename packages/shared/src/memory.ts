@@ -205,3 +205,180 @@ export interface MemoryListPageResult {
   /** 徽标口径计数：不带 kind/时间窗的全量总数（active 与 archived 各自） */
   counts: { active: number; archived: number };
 }
+
+// ===== 记忆整理（内置任务）协议（任务 9）=====
+// 提示词只读：协议只有查看（status 内嵌只读文本），没有任何修改提示词的事件/接口；
+// 内置任务不可删除：不存在删除事件，HTTP DELETE 由路由层直接拒绝。
+
+/** 原料层会话的处理状态（与 kernel memory_sessions.status 对齐的协议镜像） */
+export type MemoryCurationSessionStatus =
+  | "pending"
+  | "extracted"
+  | "failed"
+  | "skipped"
+  | "polluted"
+  | "pruned";
+
+/** 只读提示词（内核代码常量，随版本发布；仅 GET 暴露，无任何写路径） */
+export interface MemoryCurationPrompts {
+  version: string;
+  extraction: string;
+  consolidation: string;
+}
+
+/** 内置任务状态（GET /api/memories/curation/status 的 status 字段） */
+export interface MemoryCurationStatusPayload {
+  paused: boolean;
+  /** 任务级配置模型（null = 跟随默认模型） */
+  model: string | null;
+  /** 解析后的实际模型（按 4.4.6 解析顺序；无可用 provider 时为 null） */
+  resolvedModel: string | null;
+  lastScanAt: number | null;
+  nextScanAt: number | null;
+  lastSuccessAt: number | null;
+  consecutiveFailures: number;
+  lastError: string | null;
+  prompts: MemoryCurationPrompts;
+}
+
+/** 整理运行记录（memory_runs 行的协议镜像） */
+export interface MemoryCurationRunRecord {
+  id: string;
+  trigger: "timer" | "startup" | "manual";
+  startedAt: number;
+  finishedAt: number | null;
+  status: "ok" | "failed" | "held" | "skipped";
+  sessionsProcessed: number;
+  tokensIn: number;
+  tokensOut: number;
+  model: string | null;
+  promptVersion: string | null;
+  revisionId: string | null;
+  error: string | null;
+}
+
+/** 修订元数据（不含快照正文，memory_revisions 列表） */
+export interface MemoryCurationRevisionMeta {
+  id: string;
+  createdAt: number;
+  kind: string;
+  runId: string | null;
+  model: string | null;
+  promptVersion: string | null;
+}
+
+/** 时间线条目：原料会话摘要 + 旧 execution 行（只读视图） */
+export interface MemoryTimelineItem {
+  itemType: "session" | "execution";
+  /** session=memory_sessions.session_id；execution=memories.id */
+  id: string;
+  projectId: string | null;
+  /** session=session_summary；execution=原文 content */
+  summary: string;
+  /** 仅 itemType="session"：原料处理状态 */
+  status?: MemoryCurationSessionStatus;
+  updatedAt: number;
+}
+
+/** 摘要文档读取面（GET /api/memories/docs）：自动正文 + 用户备注 */
+export interface MemoryDocsPayload {
+  global: { profile: string; notes: string };
+  /** projectId 缺失或不可解析时为 null */
+  project: { summary: string; notes: string } | null;
+}
+
+// ---- 前端 → kernel ----
+export interface MemoryCurationStatusGetEvent {
+  type: "memory:curation:status:get";
+}
+export interface MemoryCurationPauseEvent {
+  type: "memory:curation:pause";
+  paused: boolean;
+}
+export interface MemoryCurationModelSetEvent {
+  type: "memory:curation:model:set";
+  /** null = 清空配置（跟随默认模型） */
+  model: string | null;
+}
+export interface MemoryCurationRunEvent {
+  type: "memory:curation:run";
+}
+export interface MemoryCurationRunsListEvent {
+  type: "memory:curation:runs:list";
+  /** 缺省 20 */
+  limit?: number;
+}
+export interface MemoryCurationRevisionsListEvent {
+  type: "memory:curation:revisions:list";
+}
+export interface MemoryCurationRevisionRollbackEvent {
+  type: "memory:curation:revision:rollback";
+  revisionId: string;
+}
+export interface MemoryDocsGetEvent {
+  type: "memory:docs:get";
+  /** UI 侧项目 id；缺省只读全局段 */
+  projectId?: string;
+}
+export interface MemoryNotesSetEvent {
+  type: "memory:notes:set";
+  scope: "global" | "project";
+  /** scope=project 时必填（UI 侧项目 id，分发处解析为项目登记 id） */
+  projectId?: string;
+  content: string;
+}
+export interface MemoryTimelineListEvent {
+  type: "memory:timeline:list";
+  /** UI 侧项目 id；缺省跨项目 */
+  projectId?: string;
+  /** 缺省 50 */
+  limit?: number;
+  offset?: number;
+}
+
+// ---- kernel → 前端 ----
+export interface MemoryCurationStatusResult {
+  type: "memory:curation:status:get";
+  status: MemoryCurationStatusPayload;
+}
+export interface MemoryCurationPauseResult {
+  type: "memory:curation:pause";
+  ok: boolean;
+  paused: boolean;
+}
+export interface MemoryCurationModelSetResult {
+  type: "memory:curation:model:set";
+  ok: boolean;
+  model: string | null;
+}
+export interface MemoryCurationRunResult {
+  type: "memory:curation:run";
+  run: MemoryCurationRunRecord;
+}
+export interface MemoryCurationRunsListResult {
+  type: "memory:curation:runs:list";
+  runs: MemoryCurationRunRecord[];
+}
+export interface MemoryCurationRevisionsListResult {
+  type: "memory:curation:revisions:list";
+  revisions: MemoryCurationRevisionMeta[];
+}
+export interface MemoryCurationRevisionRollbackResult {
+  type: "memory:curation:revision:rollback";
+  ok: boolean;
+  /** 回滚本身也记一版：新 rollback 修订的 id */
+  revisionId: string;
+}
+export interface MemoryDocsGetResult {
+  type: "memory:docs:get";
+  docs: MemoryDocsPayload;
+}
+export interface MemoryNotesSetResult {
+  type: "memory:notes:set";
+  ok: boolean;
+}
+export interface MemoryTimelineListResult {
+  type: "memory:timeline:list";
+  items: MemoryTimelineItem[];
+  hasMore: boolean;
+}

@@ -370,6 +370,41 @@ export class CurationStore {
     this.db.run(`UPDATE memory_runs SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
   }
 
+  /** 最近运行记录（任务面板历史；started_at 倒序，limit 裁剪） */
+  listRuns(limit = 20): MemoryRunRecord[] {
+    const cap = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 20;
+    const rows = this.db
+      .query("SELECT * FROM memory_runs ORDER BY started_at DESC LIMIT ?")
+      .all(cap) as Array<{
+      id: string;
+      trigger: string;
+      started_at: number;
+      finished_at: number | null;
+      status: string;
+      sessions_processed: number;
+      tokens_in: number;
+      tokens_out: number;
+      model: string | null;
+      prompt_version: string | null;
+      revision_id: string | null;
+      error: string | null;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      trigger: r.trigger as MemoryRunRecord["trigger"],
+      startedAt: r.started_at,
+      finishedAt: r.finished_at,
+      status: r.status as MemoryRunRecord["status"],
+      sessionsProcessed: r.sessions_processed,
+      tokensIn: r.tokens_in,
+      tokensOut: r.tokens_out,
+      model: r.model,
+      promptVersion: r.prompt_version,
+      revisionId: r.revision_id,
+      error: r.error,
+    }));
+  }
+
   // ---- 修订快照（memory_revisions）----
 
   /**

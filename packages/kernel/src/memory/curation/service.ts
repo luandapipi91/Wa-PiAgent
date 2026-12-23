@@ -45,9 +45,15 @@ import { consolidate, type ConsolidationContext } from "./consolidate";
 import { runRetentionSweep } from "./retention";
 import { CurationStore } from "./store";
 import type { MemoryRunRecord } from "./types";
+import { resolveProjectKey } from "../projects";
+import { MemoryDao } from "../dao";
+import { KernelError, SYSTEM_PROJECT_CWD } from "@wa-pi/shared";
 import type { Database } from "bun:sqlite";
 import type { ProjectStore } from "../../project-store";
-import type { ModelProvider } from "@wa-pi/shared";
+import type {
+	MemoryCurationStatusPayload,
+	ModelProvider,
+} from "@wa-pi/shared";
 
 /** 内置任务固定 id：不可删除，index.ts 不暴露任何删除入口 */
 export const CURATION_TASK_ID = "memory-curation";
@@ -73,17 +79,14 @@ export interface CurationServiceDeps {
 	startupDelayMs?: number; // 默认 30s
 }
 
-export type CurationServiceStatus = {
-	paused: boolean;
-	model: string | null;
-	resolvedModel: string | null;
-	lastScanAt: number | null;
-	nextScanAt: number | null;
-	lastSuccessAt: number | null;
-	consecutiveFailures: number;
-	lastError: string | null;
-	prompts: ReturnType<typeof getReadonlyPrompts>;
-};
+export type CurationServiceStatus = MemoryCurationStatusPayload;
+
+/** 摘要文档 docKey 常量（与 render.ts / consolidate.ts 的写入侧同源） */
+const DOC_GLOBAL_PROFILE = "global:profile";
+const DOC_GLOBAL_NOTES = "global:notes";
+/** 时间线合并池上限：两类来源各取最多 N 条后内存排序分页（UI 时间线场景足够） */
+const TIMELINE_POOL_LIMIT = 500;
+const TIMELINE_DEFAULT_LIMIT = 50;
 
 const DEFAULT_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_STARTUP_DELAY_MS = 30 * 1000;
@@ -103,6 +106,10 @@ export class MemoryCurationService {
 	private running = false;
 	private startupTimer: ReturnType<typeof setTimeout> | undefined;
 	private scanTimer: ReturnType<typeof setInterval> | undefined;
+	/** resolvedModel 短缓存：任务面板轮询 status 时避免每次请求读盘重算（loadProviders /
+	 *  getLastInteractiveModel 都是同步 IO）；setModel 时清空 */
+	private resolvedCache: { value: string | null; at: number } | null = null;
+	private static readonly RESOLVED_TTL_MS = 30_000;
 
 	constructor(private readonly deps: CurationServiceDeps) {
 		this.store = new CurationStore(deps.db);
@@ -143,16 +150,30 @@ export class MemoryCurationService {
 
 	async getStatus(): Promise<CurationServiceStatus> {
 		const state = this.store.getTaskState();
-		let resolvedModel: string | null = null;
-		try {
-			resolvedModel =
-				resolveCurationModel({
-					configured: state.curationModel,
-					providers: await this.deps.loadProviders(),
-					lastInteractiveModel: this.deps.getLastInteractiveModel(),
-				}) ?? null;
-		} catch {
-			resolvedModel = null; // 无 provider/模型：显示 null，run 时失败
+		let resolvedModel: string | null;
+		if (state.curationModel) {
+			// 配置了任务级模型即直接用：不走解析链，也不读 providers（规格 4.4.6 解析顺序只针对 null）
+			resolvedModel = state.curationModel;
+		} else {
+			const now = this.nowFn();
+			if (
+				this.resolvedCache &&
+				now - this.resolvedCache.at < MemoryCurationService.RESOLVED_TTL_MS
+			) {
+				resolvedModel = this.resolvedCache.value;
+			} else {
+				try {
+					resolvedModel =
+						resolveCurationModel({
+							configured: state.curationModel,
+							providers: await this.deps.loadProviders(),
+							lastInteractiveModel: this.deps.getLastInteractiveModel(),
+						}) ?? null;
+				} catch {
+					resolvedModel = null; // 无 provider/模型：显示 null，run 时失败
+				}
+				this.resolvedCache = { value: resolvedModel, at: now };
+			}
 		}
 		return {
 			paused: state.paused,
@@ -173,6 +194,144 @@ export class MemoryCurationService {
 
 	async setModel(model: string | null): Promise<void> {
 		this.store.updateTaskState({ curationModel: model });
+		this.resolvedCache = null; // 模型配置变更：缓存立即失效
+	}
+
+	// ---- 读取面与修订回滚（任务 9：REST/WS 共用的服务层入口）----
+
+	/** UI 侧项目 id → 项目登记 id（memory_projects.id；memories/sessions/docs 的 project_id 都存它）。
+	 *  缺参或不可解析返回 null；调用方决定降级行为 */
+	private async resolveRegistryId(uiProjectId?: string): Promise<string | null> {
+		if (!uiProjectId) return null;
+		const { projects } = await this.deps.projectStore.load();
+		const cwd = projects.find((p) => p.id === uiProjectId)?.cwd ?? null;
+		if (!cwd) return null;
+		return resolveProjectKey(this.deps.db, cwd, {
+			defaultWorkspaceDir: SYSTEM_PROJECT_CWD,
+		});
+	}
+
+	/** 摘要文档读取面：全局画像/备注 + 当前项目摘要/备注（自动正文，用户备注原文返回） */
+	async getDocs(uiProjectId?: string): Promise<{
+		global: { profile: string; notes: string };
+		project: { summary: string; notes: string } | null;
+	}> {
+		const doc = (key: string): string => this.store.getDoc(key)?.content ?? "";
+		const global = {
+			profile: doc(DOC_GLOBAL_PROFILE),
+			notes: doc(DOC_GLOBAL_NOTES),
+		};
+		const rid = await this.resolveRegistryId(uiProjectId);
+		if (!rid) return { global, project: null };
+		return {
+			global,
+			project: {
+				summary: doc(`project:${rid}:summary`),
+				notes: doc(`project:${rid}:notes`),
+			},
+		};
+	}
+
+	/** 用户备注写入（用户固定备注，locked 语义由 isNotesDoc 守卫与回滚跳过共同保证：
+	 *  整理器与回滚都永不改写 notes）。scope=project 且项目不可解析 → project.notFound */
+	async setNotes(
+		scope: "global" | "project",
+		uiProjectId: string | undefined,
+		content: string,
+	): Promise<void> {
+		if (scope === "global") {
+			this.store.upsertDoc({
+				docKey: DOC_GLOBAL_NOTES,
+				scope: "global",
+				projectId: null,
+				content,
+				model: null,
+				promptVersion: null,
+			});
+			return;
+		}
+		const rid = await this.resolveRegistryId(uiProjectId);
+		if (!rid) throw new KernelError("project.notFound", { id: uiProjectId ?? "" });
+		this.store.upsertDoc({
+			docKey: `project:${rid}:notes`,
+			scope: "project",
+			projectId: rid,
+			content,
+			model: null,
+			promptVersion: null,
+		});
+	}
+
+	/**
+	 * 原料时间线（只读）：memory_sessions 摘要 + 旧 execution 行合并按 updated_at 倒序，
+	 * 内存分页。两类来源各最多拉 TIMELINE_POOL_LIMIT 条参与排序。
+	 */
+	async listTimeline(
+		uiProjectId: string | undefined,
+		limit?: number,
+		offset?: number,
+	): Promise<{ items: import("@wa-pi/shared").MemoryTimelineItem[]; hasMore: boolean }> {
+		const rid = await this.resolveRegistryId(uiProjectId);
+		const sessions = this.store
+			.listSessions({
+				...(rid ? { projectId: rid } : {}),
+				limit: TIMELINE_POOL_LIMIT,
+			})
+			.map((s) => ({
+				itemType: "session" as const,
+				id: s.sessionId,
+				projectId: s.projectId,
+				summary: s.sessionSummary,
+				status: s.status,
+				updatedAt: s.updatedAt,
+			}));
+		const executions = new MemoryDao(this.deps.db)
+			.list({
+				kind: "execution",
+				...(rid ? { projectId: rid } : {}),
+				includeArchived: true,
+				limit: TIMELINE_POOL_LIMIT,
+			})
+			.map((r) => ({
+				itemType: "execution" as const,
+				id: r.id,
+				projectId: r.projectId,
+				summary: r.content,
+				updatedAt: r.updatedAt,
+			}));
+		const merged = [...sessions, ...executions].sort(
+			(a, b) => b.updatedAt - a.updatedAt,
+		);
+		const cap =
+			typeof limit === "number" && Number.isInteger(limit) && limit > 0
+				? Math.min(limit, TIMELINE_POOL_LIMIT)
+				: TIMELINE_DEFAULT_LIMIT;
+		const from = typeof offset === "number" && Number.isInteger(offset) && offset > 0 ? offset : 0;
+		const items = merged.slice(from, from + cap);
+		return { items, hasMore: from + cap < merged.length };
+	}
+
+	/** 最近运行记录（任务面板历史；缺省 20 条） */
+	listRuns(limit?: number) {
+		return this.store.listRuns(
+			typeof limit === "number" && Number.isInteger(limit) && limit > 0
+				? limit
+				: 20,
+		);
+	}
+
+	/** 修订元数据列表（不含快照正文，created_at 倒序） */
+	listRevisions() {
+		return this.store.listRevisions();
+	}
+
+	/**
+	 * 回滚到修订快照（restoreRevision 一个事务恢复 docs/knowledge/sources，notes 永不覆盖），
+	 * 回滚本身也记一版（kind=rollback）。修订不存在/快照损坏 → Error（分发层转 400）。
+	 */
+	rollback(revisionId: string): string {
+		this.store.restoreRevision(revisionId);
+		return this.store.createRevision("rollback");
 	}
 
 	/**

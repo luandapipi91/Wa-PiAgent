@@ -1312,6 +1312,9 @@ export async function startKernel(opts?: {
 		});
 		// 启动延迟补偿扫描 + 每小时定时扫描（service 内部自带 startupDelayMs=30s 延迟）
 		curationService.start();
+		// REST/WS 分发层注入（sessionSearch 同款做法）：memory:curation:* / docs / notes /
+		// timeline 事件经 ws-server 的 opts.curationService 到达本实例
+		(server as any).opts.curationService = curationService;
 		console.log(`[kernel] 内置任务已就绪: ${curationService.name}(${curationService.id})`);
 	} catch (err) {
 		console.warn("[kernel] 记忆整理任务注册失败（不影响启动）:", err);

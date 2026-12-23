@@ -230,8 +230,8 @@ test("既有记忆路由未被改动：list / purge 仍映射原事件", async (
 
 // ===== 真实 WSServer：分发层 =====
 
-/** 起最小 WSServer（内存记忆库落在 tmpDir），返回端口与停止函数 */
-async function startTestServer() {
+/** 起最小 WSServer（内存记忆库落在 tmpDir），返回端口与停止函数；curationService 可注入 fake */
+async function startTestServer(curationService?: WSServerOpts["curationService"]) {
 	const projectFile = join(tmpDir, "projects.json");
 	writeFileSync(
 		projectFile,
@@ -258,6 +258,7 @@ async function startTestServer() {
 		dataDir,
 		agentManager: { disposeAll: async () => {}, markAllDirty: () => {} } as any,
 		channelManager: null,
+		...(curationService ? { curationService } : {}),
 		port: 0,
 	};
 	const server = new WSServer(opts);
@@ -532,6 +533,148 @@ test("PUT /api/memories/config：semanticEnabled 经分发层落盘，GET 读回
 	}
 });
 
+// ===== 记忆整理（内置任务）路由（任务 9）：HTTP → 事件映射 =====
+
+test("GET /api/memories/docs 映射 memory:docs:get（projectId 空串归一 undefined）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(new Request("http://x/api/memories/docs?projectId=p1"));
+	expect(seen).toEqual([{ type: "memory:docs:get", projectId: "p1" }]);
+	seen.length = 0;
+	await r.handle(new Request("http://x/api/memories/docs"));
+	expect(seen).toEqual([{ type: "memory:docs:get" }]);
+	expect((seen[0] as any).projectId).toBeUndefined();
+});
+
+test("PUT /api/memories/docs/notes 映射 memory:notes:set（scope/projectId/content）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	const res = await r.handle(
+		new Request("http://x/api/memories/docs/notes", {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ scope: "project", projectId: "p1", content: "用户备注" }),
+		}),
+	);
+	expect(res!.status).toBe(200);
+	expect(seen).toEqual([
+		{ type: "memory:notes:set", scope: "project", projectId: "p1", content: "用户备注" },
+	]);
+});
+
+test("GET /api/memories/timeline 映射 memory:timeline:list（limit/offset 非法回落 undefined）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(
+		new Request("http://x/api/memories/timeline?projectId=p1&limit=5&offset=10"),
+	);
+	expect(seen).toEqual([
+		{ type: "memory:timeline:list", projectId: "p1", limit: 5, offset: 10 },
+	]);
+	seen.length = 0;
+	await r.handle(
+		new Request("http://x/api/memories/timeline?projectId=&limit=abc&offset=-1"),
+	);
+	expect(seen).toEqual([{ type: "memory:timeline:list" }]);
+	expect((seen[0] as any).projectId).toBeUndefined();
+});
+
+test("GET /api/memories/curation/status 映射 memory:curation:status:get", async () => {
+	const { r, seen } = makeRecordingRouter();
+	const res = await r.handle(
+		new Request("http://x/api/memories/curation/status"),
+	);
+	expect(res!.status).toBe(200);
+	expect(seen).toEqual([{ type: "memory:curation:status:get" }]);
+});
+
+test("POST /api/memories/curation/pause 映射 memory:curation:pause（body.paused 白名单透传）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(
+		new Request("http://x/api/memories/curation/pause", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ paused: true }),
+		}),
+	);
+	expect(seen).toEqual([{ type: "memory:curation:pause", paused: true }]);
+});
+
+test("PUT /api/memories/curation/model 映射 memory:curation:model:set（model 可为 null）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(
+		new Request("http://x/api/memories/curation/model", {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ model: "prov/m1" }),
+		}),
+	);
+	expect(seen).toEqual([{ type: "memory:curation:model:set", model: "prov/m1" }]);
+	seen.length = 0;
+	await r.handle(
+		new Request("http://x/api/memories/curation/model", {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ model: null }),
+		}),
+	);
+	expect(seen).toEqual([{ type: "memory:curation:model:set", model: null }]);
+});
+
+test("POST /api/memories/curation/run 映射 memory:curation:run", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(
+		new Request("http://x/api/memories/curation/run", { method: "POST" }),
+	);
+	expect(seen).toEqual([{ type: "memory:curation:run" }]);
+});
+
+test("GET /api/memories/curation/runs 映射 memory:curation:runs:list（limit 非法回落 20）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(new Request("http://x/api/memories/curation/runs?limit=3"));
+	expect(seen).toEqual([{ type: "memory:curation:runs:list", limit: 3 }]);
+	seen.length = 0;
+	await r.handle(new Request("http://x/api/memories/curation/runs"));
+	expect(seen).toEqual([{ type: "memory:curation:runs:list", limit: 20 }]);
+});
+
+test("GET /api/memories/curation/revisions 映射 memory:curation:revisions:list", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(new Request("http://x/api/memories/curation/revisions"));
+	expect(seen).toEqual([{ type: "memory:curation:revisions:list" }]);
+});
+
+test("POST /api/memories/curation/revisions/:id/rollback 映射 memory:curation:revision:rollback", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(
+		new Request("http://x/api/memories/curation/revisions/rev-1/rollback", {
+			method: "POST",
+		}),
+	);
+	expect(seen).toEqual([
+		{ type: "memory:curation:revision:rollback", revisionId: "rev-1" },
+	]);
+});
+
+test("DELETE /api/memories/curation → 405 builtinUndeletable（先于 /:id 匹配，不进 callApi）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	const res = await r.handle(
+		new Request("http://x/api/memories/curation", { method: "DELETE" }),
+	);
+	expect(res).toBeTruthy();
+	expect(res!.status).toBe(405);
+	const body = (await res!.json()) as any;
+	expect(body.code).toBe("memory.curation.builtinUndeletable");
+	// 内置任务删除入口直接在路由层拒绝：不产生任何 WS 事件（不会误触 memory:purge）
+	expect(seen).toEqual([]);
+});
+
+test("DELETE /api/memories/curation/:child 子路径同样 405 拒绝", async () => {
+	const { r, seen } = makeRecordingRouter();
+	const res = await r.handle(
+		new Request("http://x/api/memories/curation/runs", { method: "DELETE" }),
+	);
+	expect(res!.status).toBe(405);
+	expect(seen).toEqual([]);
+});
+
 test("GET /api/memories：列表仍返回全局 + 当前项目（DB 后端）", async () => {
 	const { server, port } = await startTestServer();
 	try {
@@ -554,6 +697,169 @@ test("GET /api/memories：列表仍返回全局 + 当前项目（DB 后端）", 
 			true,
 		);
 		expect(body.archived).toEqual([]);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("未注入 curationService：curation 接口降级 501（记忆库未注册场景）", async () => {
+	const { server, port } = await startTestServer();
+	try {
+		const res = await fetch(
+			`http://127.0.0.1:${port}/api/memories/curation/status`,
+		);
+		expect(res.status).toBe(501);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("注入 fake curationService：REST 全端点分发到 service 方法并回传结果", async () => {
+	const calls: string[] = [];
+	const fake = {
+		id: "memory-curation",
+		getStatus: async () => {
+			calls.push("getStatus");
+			return {
+				paused: false,
+				model: null,
+				resolvedModel: null,
+				lastScanAt: null,
+				nextScanAt: null,
+				lastSuccessAt: null,
+				consecutiveFailures: 0,
+				lastError: null,
+				prompts: { version: "v1", extraction: "e", consolidation: "c" },
+			};
+		},
+		setPaused: async (p: boolean) => {
+			calls.push(`setPaused:${p}`);
+		},
+		setModel: async (m: string | null) => {
+			calls.push(`setModel:${m}`);
+		},
+		runNow: async (trigger: string) => {
+			calls.push(`runNow:${trigger}`);
+			return { id: "run-1", trigger, status: "skipped" };
+		},
+		listRuns: async (limit?: number) => {
+			calls.push(`listRuns:${limit}`);
+			return [];
+		},
+		listRevisions: async () => {
+			calls.push("listRevisions");
+			return [];
+		},
+		rollback: async (revisionId: string) => {
+			calls.push(`rollback:${revisionId}`);
+			return "new-rev-id";
+		},
+		getDocs: async (projectId?: string) => {
+			calls.push(`getDocs:${projectId ?? ""}`);
+			return { global: { profile: "", notes: "" }, project: null };
+		},
+		setNotes: async (
+			scope: string,
+			projectId: string | undefined,
+			content: string,
+		) => {
+			calls.push(`setNotes:${scope}:${projectId ?? ""}:${content}`);
+		},
+		listTimeline: async (projectId?: string, limit?: number, offset?: number) => {
+			calls.push(`listTimeline:${projectId ?? ""}:${limit}:${offset}`);
+			return { items: [], hasMore: false };
+		},
+	};
+	const { server, port } = await startTestServer(fake as any);
+	const base = `http://127.0.0.1:${port}/api/memories`;
+	try {
+		const json = (r: Response) => r.json();
+		const post = (path: string, body?: unknown) =>
+			fetch(`${base}${path}`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+			});
+		const put = (path: string, body: unknown) =>
+			fetch(`${base}${path}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+
+		let res = await fetch(`${base}/curation/status`);
+		expect(res.status).toBe(200);
+		let body: any = await json(res);
+		expect(body.type).toBe("memory:curation:status:get");
+		expect(body.status.paused).toBe(false);
+
+		res = await post("/curation/pause", { paused: true });
+		expect(res.status).toBe(200);
+		body = await json(res);
+		expect(body.type).toBe("memory:curation:pause");
+		expect(body.paused).toBe(true);
+
+		res = await put("/curation/model", { model: "prov/m1" });
+		expect(res.status).toBe(200);
+		body = await json(res);
+		expect(body.type).toBe("memory:curation:model:set");
+		expect(body.model).toBe("prov/m1");
+
+		res = await post("/curation/run");
+		expect(res.status).toBe(200);
+		body = await json(res);
+		expect(body.type).toBe("memory:curation:run");
+		expect(body.run.id).toBe("run-1");
+
+		res = await fetch(`${base}/curation/runs?limit=3`);
+		expect(res.status).toBe(200);
+		body = await json(res);
+		expect(body.type).toBe("memory:curation:runs:list");
+		expect(body.runs).toEqual([]);
+
+		res = await fetch(`${base}/curation/revisions`);
+		expect(res.status).toBe(200);
+		body = await json(res);
+		expect(body.type).toBe("memory:curation:revisions:list");
+		expect(body.revisions).toEqual([]);
+
+		res = await post("/curation/revisions/rev-9/rollback");
+		expect(res.status).toBe(200);
+		body = await json(res);
+		expect(body.type).toBe("memory:curation:revision:rollback");
+		expect(body.revisionId).toBe("new-rev-id");
+
+		res = await fetch(`${base}/docs?projectId=p1`);
+		expect(res.status).toBe(200);
+		body = await json(res);
+		expect(body.type).toBe("memory:docs:get");
+		expect(body.docs).toEqual({ global: { profile: "", notes: "" }, project: null });
+
+		res = await put("/docs/notes", { scope: "global", content: "备注甲" });
+		expect(res.status).toBe(200);
+		body = await json(res);
+		expect(body.type).toBe("memory:notes:set");
+		expect(body.ok).toBe(true);
+
+		res = await fetch(`${base}/timeline?projectId=p1&limit=2&offset=4`);
+		expect(res.status).toBe(200);
+		body = await json(res);
+		expect(body.type).toBe("memory:timeline:list");
+		expect(body.items).toEqual([]);
+		expect(body.hasMore).toBe(false);
+
+		expect(calls).toEqual([
+			"getStatus",
+			"setPaused:true",
+			"setModel:prov/m1",
+			"runNow:manual",
+			"listRuns:3",
+			"listRevisions",
+			"rollback:rev-9",
+			"getDocs:p1",
+			"setNotes:global::备注甲",
+			"listTimeline:p1:2:4",
+		]);
 	} finally {
 		await server.stop();
 	}
