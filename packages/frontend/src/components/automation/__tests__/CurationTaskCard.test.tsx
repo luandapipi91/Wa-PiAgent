@@ -274,6 +274,11 @@ describe("CurationTaskCard", () => {
 			},
 		];
 		await renderCard();
+		// 修订历史默认不常驻详情页：点按钮后在弹窗展示
+		expect(screen.queryByTestId("curation-revision-item")).toBeNull();
+		fireEvent.click(screen.getByTestId("curation-revisions-btn"));
+		expect(screen.getByTestId("curation-revisions-modal")).toBeTruthy();
+		expect(screen.getByTestId("curation-revision-item")).toBeTruthy();
 		fireEvent.click(screen.getByTestId("curation-rollback-rev-1"));
 		await waitFor(() => {
 			expect(

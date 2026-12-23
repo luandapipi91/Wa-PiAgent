@@ -11,6 +11,7 @@
 // 失败一律抛错，由 service 捕获记为本次运行失败（不静默降级、不写脏数据）。
 // 单测不使用本文件（service 测试注入 fake runner）。
 import { FileCredentialStore } from "../../provider-auth-store";
+import { lookupCatalogModel } from "../../pi-catalog";
 import { slugifyProviderName } from "@wa-pi/shared";
 import type { ModelProvider, ProviderModel } from "@wa-pi/shared";
 import {
@@ -37,6 +38,7 @@ interface PiModules {
 	createProvider: (input: any) => any;
 	openAICompletionsApi: () => any;
 	anthropicMessagesApi: (settings?: any) => any;
+	piMessagesApi: () => any;
 }
 
 const MODELS_IMPORT_TIMEOUT_MS = 15_000;
@@ -66,20 +68,32 @@ function parseModelId(model: string): { slug: string; modelId: string } {
 	return { slug: model.slice(0, i), modelId: model.slice(i + 1) };
 }
 
-/** shared ProviderModel → pi-ai Model（自定义 provider 注册用） */
-function toPiModels(provider: ModelProvider, slug: string): Array<Record<string, unknown>> {
-	return provider.models.map((m: ProviderModel) => ({
-		id: m.id,
-		name: m.id,
-		api: provider.api,
-		provider: slug,
-		baseUrl: provider.baseUrl,
-		input: m.supportsVision ? ["text", "image"] : ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		reasoning: m.reasoning ?? false,
-		contextWindow: m.contextWindow || 128000,
-		maxTokens: m.maxTokens || 4096,
-	}));
+/** shared ProviderModel → pi-ai Model（自定义 provider 注册用；尽量补全内置目录元数据，
+ *  否则思考模型会丢 thinkingLevelMap/compat 导致空输出或 400） */
+async function toPiModels(provider: ModelProvider, slug: string): Promise<Array<Record<string, unknown>>> {
+	return Promise.all(
+		provider.models.map(async (m: ProviderModel) => {
+			const cat = await lookupCatalogModel(m.id).catch(() => null);
+			const reasoning = typeof m.reasoning === "boolean" ? m.reasoning : (cat?.reasoning ?? false);
+			const input = m.supportsVision
+				? ["text", "image"]
+				: (cat?.input ?? ["text"]);
+			return {
+				id: m.id,
+				name: cat?.name ?? m.id,
+				api: provider.api,
+				provider: slug,
+				baseUrl: provider.baseUrl,
+				input,
+				cost: cat?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				reasoning,
+				contextWindow: cat?.contextWindow ?? (m.contextWindow || 128000),
+				maxTokens: m.maxTokens || cat?.maxTokens || 4096,
+				...(cat?.compat ? { compat: cat.compat } : {}),
+				...(cat?.thinkingLevelMap ? { thinkingLevelMap: cat.thinkingLevelMap } : {}),
+			};
+		}),
+	);
 }
 
 export function createPiCurationModelRunner(opts: PiCurationModelRunnerOptions): CurationModelRunner {
@@ -94,6 +108,7 @@ export function createPiCurationModelRunner(opts: PiCurationModelRunnerOptions):
 					const allMod: any = await import("@earendil-works/pi-ai/providers/all");
 					const openAiMod: any = await import("@earendil-works/pi-ai/api/openai-completions.lazy");
 					const anthropicMod: any = await import("@earendil-works/pi-ai/api/anthropic-messages.lazy");
+					const piMessagesMod: any = await import("@earendil-works/pi-ai/api/pi-messages.lazy");
 					const credentialStore = new FileCredentialStore(opts.authFile);
 					const models = modelsMod.createModels({ credentials: credentialStore });
 					for (const provider of allMod.builtinProviders()) models.setProvider(provider);
@@ -102,6 +117,7 @@ export function createPiCurationModelRunner(opts: PiCurationModelRunnerOptions):
 						createProvider: modelsMod.createProvider,
 						openAICompletionsApi: openAiMod.openAICompletionsApi,
 						anthropicMessagesApi: anthropicMod.anthropicMessagesApi,
+						piMessagesApi: piMessagesMod.piMessagesApi,
 					};
 				})(),
 				MODELS_IMPORT_TIMEOUT_MS,
@@ -121,34 +137,41 @@ export function createPiCurationModelRunner(opts: PiCurationModelRunnerOptions):
 
 			// 用户自定义 provider（providers.json）：slug 匹配则按当前配置幂等注册
 			// （apiKey 明文注入 resolve，优先级低于 auth.json 存储凭证——pi 协议同款）
-			const custom = (await opts.loadProviders()).find(
-				(p) => (p.slug ?? slugifyProviderName(p.name, [])) === slug,
-			);
-			if (custom) {
-				pi.models.setProvider(
-					pi.createProvider({
-						id: slug,
-						name: custom.name,
-						baseUrl: custom.baseUrl,
-						auth: {
-							apiKey: {
-								name: `${custom.name} API key`,
-								resolve: async () => ({
-									auth: { apiKey: custom.apiKey },
-									source: "wa-pi providers.json",
-								}),
-							},
-						},
-						models: toPiModels(custom, slug),
-						api:
-							custom.api === "anthropic-messages"
-								? pi.anthropicMessagesApi()
-								: pi.openAICompletionsApi(),
-					}),
+			// 只有内置 provider 没有该模型时才用 providers.json 自定义注册覆盖：
+			// radius / zai-coding-cn 等内置 provider 已带正确 API（pi-messages）与 OAuth 凭证，
+			// 覆盖会丢 auth/thinkingLevelMap 导致「Provider is not configured」或空输出。
+			let model = pi.models.getModel(slug, modelId);
+			if (!model) {
+				const custom = (await opts.loadProviders()).find(
+					(p) => (p.slug ?? slugifyProviderName(p.name, [])) === slug,
 				);
+				if (custom) {
+					pi.models.setProvider(
+						pi.createProvider({
+							id: slug,
+							name: custom.name,
+							baseUrl: custom.baseUrl,
+							auth: {
+								apiKey: {
+									name: `${custom.name} API key`,
+									resolve: async () => ({
+										auth: { apiKey: custom.apiKey },
+										source: "wa-pi providers.json",
+									}),
+								},
+							},
+							models: await toPiModels(custom, slug),
+							api:
+								custom.api === "anthropic-messages"
+									? pi.anthropicMessagesApi()
+									: custom.api === "pi-messages"
+										? pi.piMessagesApi()
+										: pi.openAICompletionsApi(),
+						}),
+					);
+					model = pi.models.getModel(slug, modelId);
+				}
 			}
-
-			const model = pi.models.getModel(slug, modelId);
 			if (!model) {
 				throw new Error(`找不到模型 ${req.model}（provider 未配置或模型不存在）`);
 			}

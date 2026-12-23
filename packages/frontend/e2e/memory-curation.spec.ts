@@ -451,21 +451,27 @@ test.describe
 		test("修订回滚：改写后的画像经 UI 回滚恢复上一版，锁定知识幸存且回滚记一版", async ({
 			page,
 		}) => {
-			// 回滚入口在自动化面板内置卡片
+			// 回滚入口在自动化面板内置卡片（侧栏点击选中后在右侧展示）
 			await page.goto("/");
 			await page.getByTestId("sidebar-tab-automation").click();
+			await page.getByTestId("automation-builtin-curation").click();
 			const card = page.getByTestId("curation-task-card");
 			await expect(card).toBeVisible({ timeout: 10_000 });
+			// 修订历史放在弹窗里：点按钮打开后才显示条目
+			await expect(card.getByTestId("curation-revision-item")).toHaveCount(0);
+			await card.getByTestId("curation-revisions-btn").click();
+			const revisionsModal = page.getByTestId("curation-revisions-modal");
+			await expect(revisionsModal).toBeVisible({ timeout: 10_000 });
 
 			// 快照种子：仅 beforeAll 那一版（运行/整理不产修订——E2E 无候选）
 			const revisions = (await api("GET", "/api/memories/curation/revisions")).revisions;
 			expect(revisions).toHaveLength(1);
 			expect(revisions[0].id).toBe(REVISION_ID);
-			await expect(card.getByTestId("curation-revision-item")).toHaveCount(1);
+			await expect(revisionsModal.getByTestId("curation-revision-item")).toHaveCount(1);
 
 			// UI 点回滚 → 修订列表刷新为 2（回滚本身记一版）→ 画像恢复 v1
-			await card.getByTestId(`curation-rollback-${REVISION_ID}`).click();
-			await expect(card.getByTestId("curation-revision-item")).toHaveCount(2, {
+			await revisionsModal.getByTestId(`curation-rollback-${REVISION_ID}`).click();
+			await expect(revisionsModal.getByTestId("curation-revision-item")).toHaveCount(2, {
 				timeout: 10_000,
 			});
 			await pollUntil(async () => {

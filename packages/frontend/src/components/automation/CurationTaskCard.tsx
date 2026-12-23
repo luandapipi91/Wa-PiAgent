@@ -7,6 +7,7 @@ import { formatApiError } from "../../util/kernel-error";
 import { resolveProviderSlug } from "@wa-pi/shared";
 import type { MemoryCurationRunRecord } from "@wa-pi/shared";
 import { Icon } from "../ui/Icon";
+import { Modal } from "../ui/Modal";
 
 /** 内置记忆整理任务在自动化侧栏的保留选中 id（不与用户任务文件名冲突） */
 export const BUILTIN_CURATION_TASK_ID = "builtin:memory-curation";
@@ -40,6 +41,7 @@ export function CurationTaskCard() {
 	const providers = useProvidersStore((s) => s.providers);
 	// 只读提示词折叠默认收起（无编辑入口）
 	const [promptsOpen, setPromptsOpen] = useState(false);
+	const [revisionsOpen, setRevisionsOpen] = useState(false);
 
 	useEffect(() => {
 		void fetchAll();
@@ -150,6 +152,13 @@ export function CurationTaskCard() {
 						{paused ? t("curation.paused") : t("curation.running")}
 					</span>
 				</span>
+				<button
+					onClick={() => setRevisionsOpen(true)}
+					data-testid="curation-revisions-btn"
+					className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[calc(11px*var(--font-scale))] text-secondary transition-colors cursor-pointer hover:bg-surface-hover hover:text-primary"
+				>
+					{t("curation.revisionsTitle")}
+				</button>
 				<button
 					onClick={onRunNow}
 					disabled={acting}
@@ -361,41 +370,70 @@ export function CurationTaskCard() {
 				)}
 			</div>
 
-			{/* 修订历史 */}
-			<div data-testid="curation-revisions-list">
-				<div className="text-[11px] mb-2" style={{ color: "var(--text-secondary)" }}>
-					{t("curation.revisionsTitle")}
-				</div>
-				{revisions.length === 0 ? (
-					<div className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-						{loading ? t("curation.loading") : t("curation.revisionsEmpty")}
-					</div>
-				) : (
-					revisions.map((rev) => (
-						<div
-							key={rev.id}
-							className="flex items-center gap-2 p-2.5 rounded-md mb-1.5 text-[11px]"
-							style={{ background: "var(--surface-hover)" }}
-							data-testid="curation-revision-item"
+			{/* 修订历史弹窗（从操作栏按钮打开，不再常驻详情页） */}
+			{revisionsOpen && (
+				<Modal
+					onClose={() => setRevisionsOpen(false)}
+					width={640}
+					data-testid="curation-revisions-modal"
+				>
+					<div
+						className="flex items-center justify-between px-4 py-3 border-b border-hairline"
+						data-testid="curation-revisions-modal-title"
+					>
+						<span className="text-sm font-semibold text-primary">
+							{t("curation.revisionsTitle")}
+						</span>
+						<button
+							onClick={() => setRevisionsOpen(false)}
+							className="text-tertiary text-xs"
+							data-testid="curation-revisions-close"
+							aria-label={t("common.close")}
 						>
-							<span style={{ color: "var(--text-secondary)" }}>
-								{new Date(rev.createdAt).toLocaleString("zh-CN")}
-							</span>
-							<span style={{ color: "var(--text-primary)" }}>{rev.kind}</span>
-							<span className="flex-1" />
-							<button
-								onClick={() => onRollback(rev.id)}
-								disabled={acting}
-								className="text-[10px] px-2 py-0.5 rounded border cursor-pointer disabled:opacity-50"
-								style={{ borderColor: "var(--hairline)", color: "var(--text-primary)", background: "transparent" }}
-								data-testid={`curation-rollback-${rev.id}`}
-							>
-								{t("curation.rollback")}
-							</button>
-						</div>
-					))
-				)}
-			</div>
+							✕
+						</button>
+					</div>
+					<div
+						className="overflow-y-auto p-4"
+						style={{ maxHeight: "70vh" }}
+						data-testid="curation-revisions-list"
+					>
+						{revisions.length === 0 ? (
+							<div className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+								{loading ? t("curation.loading") : t("curation.revisionsEmpty")}
+							</div>
+						) : (
+							revisions.map((rev) => (
+								<div
+									key={rev.id}
+									className="flex items-center gap-2 p-2.5 rounded-md mb-1.5 text-[11px]"
+									style={{ background: "var(--surface-hover)" }}
+									data-testid="curation-revision-item"
+								>
+									<span style={{ color: "var(--text-secondary)" }}>
+										{new Date(rev.createdAt).toLocaleString("zh-CN")}
+									</span>
+									<span style={{ color: "var(--text-primary)" }}>{rev.kind}</span>
+									<span className="flex-1" />
+									<button
+										onClick={() => onRollback(rev.id)}
+										disabled={acting}
+										className="text-[10px] px-2 py-0.5 rounded border cursor-pointer disabled:opacity-50"
+										style={{
+											borderColor: "var(--hairline)",
+											color: "var(--text-primary)",
+											background: "transparent",
+										}}
+										data-testid={`curation-rollback-${rev.id}`}
+									>
+										{t("curation.rollback")}
+									</button>
+								</div>
+							))
+						)}
+					</div>
+				</Modal>
+			)}
 		</div>
 	);
 }
