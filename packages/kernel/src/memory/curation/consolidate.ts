@@ -19,6 +19,7 @@ import { CONSOLIDATION_PROMPT } from "./prompts";
 import type { CurationModelResult, CurationModelRunner } from "./model";
 import type { CurationStore } from "./store";
 import type { MemoryRow } from "../dao";
+import { parseModelJsonObject } from "./json";
 
 /** 合并上下文：当前项目登记、全局画像现状、本次新增提取与被删会话清单 */
 export interface ConsolidationContext {
@@ -112,18 +113,7 @@ function optionalNonEmptyString(container: Record<string, unknown>, key: string,
  * 由 consolidate 捕获转为 { status: "failed" }，不落库。
  */
 export function parseConsolidationOutput(text: string): ParsedConsolidationOutput {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) throw new Error("模型输出为空");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    throw new Error("模型输出不是合法 JSON");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("模型输出不是 JSON 对象");
-  }
-  const o = parsed as Record<string, unknown>;
+  const o = parseModelJsonObject(text);
 
   // profile：null / 缺失 = 画像不变；content 为 null 同样表示不变（提示词允许两种写法）
   let profile: ParsedConsolidationOutput["profile"] = null;

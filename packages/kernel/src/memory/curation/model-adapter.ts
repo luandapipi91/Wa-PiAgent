@@ -13,10 +13,11 @@
 import { FileCredentialStore } from "../../provider-auth-store";
 import { slugifyProviderName } from "@wa-pi/shared";
 import type { ModelProvider, ProviderModel } from "@wa-pi/shared";
-import type {
-	CurationModelRequest,
-	CurationModelResult,
-	CurationModelRunner,
+import {
+	CurationModelCallError,
+	type CurationModelRequest,
+	type CurationModelResult,
+	type CurationModelRunner,
 } from "./model";
 
 export interface PiCurationModelRunnerOptions {
@@ -159,29 +160,53 @@ export function createPiCurationModelRunner(opts: PiCurationModelRunnerOptions):
 						systemPrompt: req.system,
 						messages: [{ role: "user", content: req.user, timestamp: Date.now() }],
 					},
-					{ maxTokens: req.maxOutputTokens, temperature: opts.temperature ?? DEFAULT_TEMPERATURE },
+					{
+						maxTokens: req.maxOutputTokens,
+						temperature: opts.temperature ?? DEFAULT_TEMPERATURE,
+						// 整理是短结构化任务：思考模型压到最低思考档，避免思考耗尽输出 token 导致空文本
+						...(model.reasoning ? { reasoning: "minimal" as const } : {}),
+					},
 				),
 				timeoutMs,
 				"整理模型调用",
 			);
 			const content = Array.isArray(message?.content) ? message.content : [];
-			const text = content
-				.filter((c: any) => c?.type === "text")
-				.map((c: any) => c.text ?? "")
-				.join("");
-			if (!text.trim()) throw new Error("整理模型返回空输出");
 			const usage = (message?.usage ?? {}) as {
 				input?: number;
 				output?: number;
 				cacheRead?: number;
 				cacheWrite?: number;
 			};
-			return {
-				text,
-				tokensIn:
-					Number(usage.input ?? 0) + Number(usage.cacheRead ?? 0) + Number(usage.cacheWrite ?? 0),
-				tokensOut: Number(usage.output ?? 0),
-			};
+			const tokensIn = Number(usage.input ?? 0) + Number(usage.cacheRead ?? 0) + Number(usage.cacheWrite ?? 0);
+			const tokensOut = Number(usage.output ?? 0);
+			const text = Array.isArray(message?.content)
+				? content
+						.filter((c: any) => c?.type === "text")
+						.map((c: any) => c.text ?? "")
+						.join("")
+				: typeof message?.content === "string"
+					? message.content
+					: "";
+			// pi-ai 的 completeSimple 在供应商侧失败时可能解析为带 errorMessage 的 AssistantMessage
+			// 而不是抛异常；这里统一转成带用量的明确错误，避免只报「返回空输出」丢根因。
+			if (message?.stopReason === "error" || message?.errorMessage) {
+				throw new CurationModelCallError(
+					`整理模型调用失败：${message?.errorMessage || message?.stopReason || "未知错误"}`,
+					tokensIn,
+					tokensOut,
+				);
+			}
+			if (!text.trim()) {
+				const hasThinking = content.some((c: any) => c?.type === "thinking" && (c.thinking || c.text));
+				const detail =
+					message?.stopReason === "length"
+						? `输出 token 上限耗尽${hasThinking ? "（模型只返回了思考内容，可换非思考模型或调大上限）" : ""}`
+						: hasThinking
+							? "模型只返回了思考内容，没有最终文本"
+							: `stopReason=${String(message?.stopReason ?? "unknown")}`;
+				throw new CurationModelCallError(`整理模型返回空输出（${detail}）`, tokensIn, tokensOut);
+			}
+			return { text, tokensIn, tokensOut };
 		},
 	};
 }

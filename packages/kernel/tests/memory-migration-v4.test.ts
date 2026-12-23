@@ -58,8 +58,8 @@ function rowCount(db: Database, table: string): number {
   return (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 }
 
-test("SCHEMA_VERSION 已升到 4", () => {
-  expect(SCHEMA_VERSION).toBe("4");
+test("SCHEMA_VERSION 已升到 5", () => {
+  expect(SCHEMA_VERSION).toBe("5");
 });
 
 test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档、知识标 legacy、执行衍生会话、任务状态初始化", () => {
@@ -67,8 +67,8 @@ test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档�
   try {
     migrateMemoryDb(db);
 
-    // 版本号到 4
-    expect(schemaVersion(db)).toBe("4");
+    // 版本号到 5（v4 后 v5 恢复迁移归档的画像可见性）
+    expect(schemaVersion(db)).toBe("5");
     // 六张新表都建出来了
     const tables = tableNames(db);
     expect(tables).toContain("memory_sources");
@@ -84,7 +84,7 @@ test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档�
     expect(cols).toContain("invalidated_at");
     expect(cols).toContain("invalidated_reason");
 
-    // 画像 → global:profile 文档初稿（内容含原文），原行归档留档
+    // 画像 → global:profile 文档初稿（内容含原文）；v5 恢复迁移归档的画像行可见（archived=0）
     const doc = db
       .query("SELECT doc_key, scope, content, revision FROM memory_docs WHERE doc_key='global:profile'")
       .get() as { doc_key: string; scope: string; content: string; revision: number };
@@ -92,8 +92,9 @@ test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档�
     expect(doc.scope).toBe("global");
     expect(doc.content).toContain("用户画像原文：偏好中文交流");
     expect(doc.revision).toBe(1);
-    const profile = db.query("SELECT archived FROM memories WHERE id='p1'").get() as { archived: number };
-    expect(profile.archived).toBe(1);
+    const profile = db.query("SELECT archived, archived_at FROM memories WHERE id='p1'").get() as { archived: number; archived_at: number | null };
+    expect(profile.archived).toBe(0);
+    expect(profile.archived_at).toBeNull();
 
     // 未归档知识标 legacy（行保留、内容不动）
     const knowledge = db
@@ -153,7 +154,7 @@ test("迁移幂等：重复迁移不新增行", () => {
     expect(rowCount(db, "memory_docs")).toBe(before.docs);
     expect(rowCount(db, "memory_sessions")).toBe(before.sessions);
     expect(rowCount(db, "memory_task_state")).toBe(before.states);
-    expect(schemaVersion(db)).toBe("4");
+    expect(schemaVersion(db)).toBe("5");
   } finally {
     db.close();
   }
@@ -178,7 +179,7 @@ test("迁移防御重入：非 auto 的 origin 不被重复迁移改写回 legac
     expect(k1.origin).toBe("agent");
     const k2 = db.query("SELECT origin FROM memories WHERE id='k2'").get() as { origin: string };
     expect(k2.origin).toBe("legacy");
-    expect(schemaVersion(db)).toBe("4");
+    expect(schemaVersion(db)).toBe("5");
   } finally {
     db.close();
   }
@@ -200,6 +201,23 @@ test("全新库建表即含 v4 新列与六张新表", () => {
     expect(tables).toContain("memory_runs");
     expect(tables).toContain("memory_revisions");
     expect(tables).toContain("memory_task_state");
+  } finally {
+    db.close();
+  }
+});
+
+
+test("v5：只恢复迁移归档（archived_at NULL）的画像行，用户手动归档画像保持归档", () => {
+  const db = makeV3Db();
+  try {
+    migrateMemoryDb(db);
+    // 模拟用户手动归档一条画像（带 archived_at）
+    db.run("UPDATE memories SET archived=1, archived_at=12345 WHERE id='p1'");
+    db.run("UPDATE schema_meta SET value='4' WHERE key='schema_version'");
+    migrateMemoryDb(db);
+    const archived = db.query("SELECT archived, archived_at FROM memories WHERE id='p1'").get() as { archived: number; archived_at: number | null };
+    expect(archived.archived).toBe(1);
+    expect(archived.archived_at).toBe(12345);
   } finally {
     db.close();
   }

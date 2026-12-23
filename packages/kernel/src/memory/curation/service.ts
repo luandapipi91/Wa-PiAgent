@@ -32,6 +32,7 @@ import {
 	EXTRACTION_IDLE_MS,
 } from "./constants";
 import {
+	CurationModelCallError,
 	resolveCurationModel,
 	type CurationModelRunner,
 } from "./model";
@@ -387,10 +388,19 @@ export class MemoryCurationService {
 		const meter = { tokensIn: 0, tokensOut: 0 };
 		const metered: CurationModelRunner = {
 			run: async (req) => {
-				const res = await this.deps.modelRunner.run(req);
-				meter.tokensIn += res.tokensIn;
-				meter.tokensOut += res.tokensOut;
-				return res;
+				try {
+					const res = await this.deps.modelRunner.run(req);
+					meter.tokensIn += res.tokensIn;
+					meter.tokensOut += res.tokensOut;
+					return res;
+				} catch (e) {
+					// 空输出/错误响应也可能已消耗 token：带用量错误同样计入本次运行
+					if (e instanceof CurationModelCallError) {
+						meter.tokensIn += e.tokensIn;
+						meter.tokensOut += e.tokensOut;
+					}
+					throw e;
+				}
 			},
 		};
 

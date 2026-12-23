@@ -30,6 +30,7 @@ export function migrateMemoryDb(db: Database): void {
   if (current < 2) migrateProjectsToRegistry(db);
   if (current < 3) migrateToV3(db);
   if (current < 4) migrateToV4(db);
+  if (current < 5) migrateToV5(db);
 
   db.run(
     "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -179,6 +180,16 @@ function migrateToV4(db: Database): void {
 
   // 内置任务状态单行初始化（默认开启、整理模型跟随默认）
   db.run("INSERT OR IGNORE INTO memory_task_state(id, paused) VALUES(1, 0)");
+}
+
+/** v5：修复 v4 迁移把画像行归档导致记忆页「已保存 0 / 归档 N」的可见性丢失。
+ *  只恢复迁移归档的画像行（archived=1 且 archived_at IS NULL），用户手动归档的
+ *  画像（archived_at 非空）保持归档；画像正文仍由 global:profile 文档注入，
+ *  历史行恢复为活跃列表仅用于查看与检索，不重复注入。 */
+function migrateToV5(db: Database): void {
+  db.run(
+    "UPDATE memories SET archived=0, archived_at=NULL WHERE kind='profile' AND archived=1 AND archived_at IS NULL",
+  );
 }
 
 /** 当前日志模式；查询失败时返回空串（交由调用方按「非 WAL」处理） */

@@ -602,3 +602,11 @@ test("合并后 restoreRevision：知识/文档/来源回到合并前", async ()
     db.close();
   }
 });
+
+test("parseConsolidationOutput 兼容代码块包裹与前后解释文字", () => {
+  const obj = { profile: null, project_summaries: [], knowledge_ops: [] };
+  const text = "整理结果：\n```json\n" + JSON.stringify(obj) + "\n```";
+  const parsed = parseConsolidationOutput(text);
+  expect(parsed.profile).toBeNull();
+  expect(parsed.knowledgeOps).toEqual([]);
+});

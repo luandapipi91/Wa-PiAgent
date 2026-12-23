@@ -457,3 +457,11 @@ test("redactSecrets：隐藏 sk-… / Bearer … / api_key=… 形态", () => {
   expect(out).toContain("正常文本不受影响");
   expect(out).toContain("foo=1");
 });
+
+test("parseExtractionOutput 兼容 Markdown 代码块与 JSON 前后解释文字", () => {
+  const body = { raw_memory: "结论", session_summary: "摘要", keywords: ["k"] };
+  const fenced = "下面是结果：\n\n```json\n" + JSON.stringify(body) + "\n```\n希望对你有帮助";
+  expect(parseExtractionOutput(fenced, { interactive: true }).rawMemory).toBe("结论");
+  const prose = "思考过程……\n" + JSON.stringify(body) + "\n以上。";
+  expect(parseExtractionOutput(prose, { interactive: false }).sessionSummary).toBe("摘要");
+});

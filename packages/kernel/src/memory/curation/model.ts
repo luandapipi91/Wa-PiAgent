@@ -24,6 +24,18 @@ export interface CurationModelResult {
   tokensOut: number;
 }
 
+/** 整理模型调用已产生 token 消耗但结果失败（空输出/错误/超时等需带用量上报） */
+export class CurationModelCallError extends Error {
+  tokensIn: number;
+  tokensOut: number;
+  constructor(message: string, tokensIn = 0, tokensOut = 0) {
+    super(message);
+    this.name = "CurationModelCallError";
+    this.tokensIn = tokensIn;
+    this.tokensOut = tokensOut;
+  }
+}
+
 /** 整理模型运行器：提取与合并共用同一接口（T8 提供真实 provider 适配器） */
 export interface CurationModelRunner {
   run(req: CurationModelRequest): Promise<CurationModelResult>;

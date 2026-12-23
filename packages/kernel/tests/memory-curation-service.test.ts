@@ -477,3 +477,22 @@ test("getStatus resolvedModel 短 TTL 缓存：TTL 内轮询不重算；setModel
   expect(providerLoads).toBe(3);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("模型调用失败但带用量：failed 会话与运行记录仍统计已消耗 token", async () => {
+  const h = await makeHarness();
+  try {
+    const { CurationModelCallError } = await import("../src/memory/curation/model");
+    seedSessions(h, [{ id: "s-err" }]);
+    h.fake.extractionResponses.push(new CurationModelCallError("整理模型返回空输出（模型只返回了思考内容）", 321, 45));
+    const run = await h.svc.runNow("manual");
+    expect(run.status).toBe("failed");
+    expect(run.tokensIn).toBe(321);
+    expect(run.tokensOut).toBe(45);
+    const row = h.db.query("SELECT tokens_in, tokens_out FROM memory_runs WHERE id=?").get(run.id) as any;
+    expect(row.tokens_in).toBe(321);
+    expect(row.tokens_out).toBe(45);
+  } finally {
+    h.db.close();
+    rmSync(h.dir, { recursive: true, force: true });
+  }
+});

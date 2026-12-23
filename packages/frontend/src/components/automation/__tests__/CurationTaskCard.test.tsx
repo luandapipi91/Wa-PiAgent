@@ -302,3 +302,43 @@ describe("CurationTaskCard", () => {
 		expect(/删除/.test(card.textContent ?? "")).toBe(false);
 	});
 });
+
+test("运行历史每条都显示处理会话数与 token 消耗（含失败运行）", async () => {
+	runsData = [
+		{
+			id: "run-ok",
+			trigger: "timer",
+			startedAt: 1_700_000_100_000,
+			finishedAt: 1_700_000_160_000,
+			status: "ok",
+			sessionsProcessed: 3,
+			tokensIn: 1234,
+			tokensOut: 567,
+			model: "openai/gpt-4o",
+			promptVersion: "v1",
+			revisionId: "rev-1",
+			error: null,
+		},
+		{
+			id: "run-fail",
+			trigger: "manual",
+			startedAt: 1_700_000_000_000,
+			finishedAt: 1_700_000_060_000,
+			status: "failed",
+			sessionsProcessed: 8,
+			tokensIn: 46175,
+			tokensOut: 11097,
+			model: "deepseek/deepseek-v4-flash",
+			promptVersion: "v1",
+			revisionId: null,
+			error: "合并输出解析失败：模型输出不是合法 JSON",
+		},
+	];
+	await renderCard();
+	const items = screen.getAllByTestId("curation-run-item");
+	expect(items).toHaveLength(2);
+	expect(items[0].textContent).toContain("处理 3 会话");
+	expect(items[0].textContent).toContain("token ↑1234 ↓567");
+	expect(items[1].textContent).toContain("处理 8 会话");
+	expect(items[1].textContent).toContain("token ↑46175 ↓11097");
+});

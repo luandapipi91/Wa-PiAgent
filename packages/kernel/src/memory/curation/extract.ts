@@ -15,6 +15,7 @@ import { CURATION_PROMPT_VERSION, EXTRACTION_PROMPT } from "./prompts";
 import type { CurationModelResult, CurationModelRunner } from "./model";
 import type { MemorySessionRecord } from "./types";
 import type { CurationStore } from "./store";
+import { parseModelJsonObject } from "./json";
 
 /** 提取候选：调用方（扫描层）从会话记录构造，existing 为该会话在 memory_sessions 的现状 */
 export interface SessionCandidate {
@@ -82,18 +83,7 @@ export function selectExtractionCandidates(all: SessionCandidate[], now: number,
  * 捕获转为 { ok:false }，不落库。profile_hints 仅本地交互会话保留，scheduler/IM 一律丢弃。
  */
 export function parseExtractionOutput(text: string, opts: { interactive: boolean }): ExtractionOutput {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) throw new Error("模型输出为空");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    throw new Error("模型输出不是合法 JSON");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("模型输出不是 JSON 对象");
-  }
-  const o = parsed as Record<string, unknown>;
+  const o = parseModelJsonObject(text);
 
   const rawMemory = o.raw_memory;
   if (typeof rawMemory !== "string" || rawMemory.trim().length === 0) {
