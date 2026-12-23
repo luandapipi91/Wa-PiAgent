@@ -5,6 +5,7 @@ import { TaskDetailView } from "./TaskDetailView";
 import { TaskEditForm } from "./TaskEditForm";
 import { ExecutionRecords } from "./ExecutionRecords";
 import { ExecutionDetailView } from "./ExecutionDetailView";
+import { CurationTaskCard } from "./CurationTaskCard";
 
 /**
  * 自动化主内容区（store 驱动，无 props）。
@@ -47,6 +48,8 @@ export function AutomationMain() {
 				</div>
 			) : (
 				<div className="flex-1 overflow-y-auto p-4">
+					{/* 内置任务卡片常驻顶部（执行详情全屏视图除外）；内置任务不可删除，卡片无删除入口 */}
+					<CurationTaskCard />
 					{view === "records" ? (
 						<ExecutionRecords />
 					) : selectedTask ? (

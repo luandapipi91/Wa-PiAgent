@@ -13,6 +13,10 @@ mock.module("../ExecutionRecords", () => ({
 mock.module("../TaskEditForm", () => ({
 	TaskEditForm: () => <div data-testid="task-edit-form" />,
 }));
+// 内置任务卡片 mock：编排测试不涉及卡片行为，避免真实卡片 fetch 引发 act 警告
+mock.module("../CurationTaskCard", () => ({
+	CurationTaskCard: () => <div data-testid="mock-curation-card" />,
+}));
 
 // 可变 store 状态：各用例按需覆写后重渲染（mock 声明前置供 state 引用）
 const setViewMock = mock();

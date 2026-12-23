@@ -20,6 +20,11 @@ function setPrompt(text: string) {
 	fireEvent.input(el);
 }
 
+// ---- mock 内置任务卡片：本文件聚焦侧栏错误修复链路，避免真实卡片 fetch 引发 act 警告 ----
+mock.module("../CurationTaskCard", () => ({
+	CurationTaskCard: () => <div data-testid="mock-curation-card" />,
+}));
+
 // ---- mock api-client：GET /api/scheduled-tasks 返回配置错误，PUT 记录调用 ----
 const putMock = mock();
 mock.module("../../../api-client", () => ({
