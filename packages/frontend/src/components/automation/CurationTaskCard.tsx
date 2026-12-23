@@ -8,6 +8,9 @@ import { SwitchButton } from "../SwitchButton";
 import { resolveProviderSlug } from "@wa-pi/shared";
 import type { MemoryCurationRunRecord } from "@wa-pi/shared";
 
+/** 内置记忆整理任务在自动化侧栏的保留选中 id（不与用户任务文件名冲突） */
+export const BUILTIN_CURATION_TASK_ID = "builtin:memory-curation";
+
 /**
  * 自动化面板内置任务卡片「记忆整理」。
  *
@@ -120,7 +123,7 @@ export function CurationTaskCard() {
 
 	return (
 		<div
-			className="rounded-lg border p-3 mb-4"
+			className="rounded-lg border p-3"
 			style={{ borderColor: "var(--hairline)", background: "var(--surface)" }}
 			data-testid="curation-task-card"
 		>

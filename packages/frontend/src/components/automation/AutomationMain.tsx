@@ -5,7 +5,7 @@ import { TaskDetailView } from "./TaskDetailView";
 import { TaskEditForm } from "./TaskEditForm";
 import { ExecutionRecords } from "./ExecutionRecords";
 import { ExecutionDetailView } from "./ExecutionDetailView";
-import { CurationTaskCard } from "./CurationTaskCard";
+import { CurationTaskCard, BUILTIN_CURATION_TASK_ID } from "./CurationTaskCard";
 
 /**
  * 自动化主内容区（store 驱动，无 props）。
@@ -20,6 +20,7 @@ export function AutomationMain() {
 	const { view, tasks, selectedTaskId, editingTask, setView, startCreate } =
 		useSchedulerStore();
 	const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? null;
+	const selectedCuration = selectedTaskId === BUILTIN_CURATION_TASK_ID;
 
 	// 主区 header 反映主区内容（edit 表单在弹窗中，不占主区标题）
 	const mainHeader =
@@ -27,9 +28,11 @@ export function AutomationMain() {
 			? "⚡ 执行详情"
 			: view === "records"
 				? "⚡ 执行记录"
-				: selectedTask
-					? `⚡ ${selectedTask.name}`
-					: tasks.length > 0
+				: selectedCuration
+					? `⚡ ${t("curation.taskName")}`
+					: selectedTask
+						? `⚡ ${selectedTask.name}`
+						: tasks.length > 0
 						? "⚡ 执行记录"
 						: "⚡ 定时任务";
 
@@ -48,10 +51,12 @@ export function AutomationMain() {
 				</div>
 			) : (
 				<div className="flex-1 overflow-y-auto p-4">
-					{/* 内置任务卡片常驻顶部（执行详情全屏视图除外）；内置任务不可删除，卡片无删除入口 */}
-					<CurationTaskCard />
 					{view === "records" ? (
 						<ExecutionRecords />
+					) : selectedCuration ? (
+						<div data-testid="curation-detail">
+							<CurationTaskCard />
+						</div>
 					) : selectedTask ? (
 						<TaskDetailView />
 					) : tasks.length > 0 ? (

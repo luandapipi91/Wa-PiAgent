@@ -113,6 +113,15 @@ describe("AutomationSidebar", () => {
 		expect(selectTaskMock).toHaveBeenCalledWith("t2");
 	});
 
+	test("左侧列表展示内置记忆整理任务，点击调用 selectTask 选中", () => {
+		render(<AutomationSidebar />);
+		const card = screen.getByTestId("automation-builtin-curation");
+		expect(card.textContent).toContain("记忆整理");
+		expect(card.textContent).toContain("内置");
+		fireEvent.click(card);
+		expect(selectTaskMock).toHaveBeenCalledWith("builtin:memory-curation");
+	});
+
 	test("点击新建按钮调用 startCreate", () => {
 		render(<AutomationSidebar />);
 		fireEvent.click(screen.getByTestId("automation-new-btn"));

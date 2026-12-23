@@ -16,6 +16,7 @@ mock.module("../TaskEditForm", () => ({
 // 内置任务卡片 mock：编排测试不涉及卡片行为，避免真实卡片 fetch 引发 act 警告
 mock.module("../CurationTaskCard", () => ({
 	CurationTaskCard: () => <div data-testid="mock-curation-card" />,
+	BUILTIN_CURATION_TASK_ID: "builtin:memory-curation",
 }));
 
 // 可变 store 状态：各用例按需覆写后重渲染（mock 声明前置供 state 引用）
@@ -58,11 +59,23 @@ test("无任务未选中：默认显示新建引导页，含「+ 新建」按钮
 	expect(startCreateMock).toHaveBeenCalled();
 });
 
-test("有任务未选中：默认显示执行记录页", () => {
+test("有任务未选中：默认显示执行记录页，内置任务卡片不常驻右侧", () => {
 	state.tasks = [{ id: "t1", name: "每日报表" }];
 	render(<AutomationMain />);
 	expect(screen.getByTestId("mock-records")).toBeTruthy();
 	expect(screen.queryByTestId("automation-empty-guide")).toBeNull();
+	expect(screen.queryByTestId("mock-curation-card")).toBeNull();
+});
+
+test("选中内置记忆整理任务：右侧显示内置任务详情，标题为记忆整理", () => {
+	state.tasks = [{ id: "t1", name: "每日报表" }];
+	state.selectedTaskId = "builtin:memory-curation";
+	render(<AutomationMain />);
+	expect(screen.getByTestId("mock-curation-card")).toBeTruthy();
+	expect(screen.queryByTestId("mock-detail")).toBeNull();
+	expect(screen.getByTestId("automation-main-header").textContent).toBe(
+		"⚡ 记忆整理",
+	);
 });
 
 test("选中任务：显示任务详情", () => {

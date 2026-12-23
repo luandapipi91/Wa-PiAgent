@@ -4,6 +4,8 @@ import { useSchedulerStore } from "../../store/scheduler";
 import { useToastStore } from "../../store/toast";
 import { formatApiError } from "../../util/kernel-error";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { useTranslation } from "../../i18n/useTranslation";
+import { BUILTIN_CURATION_TASK_ID } from "./CurationTaskCard";
 import { useClampMenu } from "../ProjectItem";
 import type {
 	ScheduledTask,
@@ -25,6 +27,7 @@ interface TaskMenuState {
  * 卡片右侧显示该任务最近一次执行状态（✓/✕/⟳，由执行记录推导）。
  */
 export function AutomationSidebar() {
+	const { t } = useTranslation();
 	const {
 		tasks,
 		taskErrors,
@@ -112,6 +115,46 @@ export function AutomationSidebar() {
 
 			{/* 任务列表 */}
 			<div className="flex-1 overflow-y-auto px-2 space-y-1.5">
+				{/* 系统内置任务：与普通任务同列展示、同样点击选中查看详情；无删除入口、无右键菜单 */}
+				<div
+					onClick={() => selectTask(BUILTIN_CURATION_TASK_ID)}
+					className="rounded-md p-2.5 cursor-pointer transition-colors border"
+					style={{
+						background:
+							selectedTaskId === BUILTIN_CURATION_TASK_ID
+								? "var(--accent-soft)"
+								: "var(--surface-hover)",
+						borderColor:
+							selectedTaskId === BUILTIN_CURATION_TASK_ID
+								? "var(--accent)"
+								: "transparent",
+					}}
+					data-testid="automation-builtin-curation"
+				>
+					<div className="flex items-center justify-between mb-1">
+						<span
+							className="text-xs font-medium truncate"
+							style={{ color: "var(--text-primary)" }}
+						>
+							🧠 {t("curation.taskName")}
+						</span>
+						<span
+							className="text-[10px] px-1.5 py-0.5 rounded shrink-0"
+							style={{
+								background: "var(--fill-muted)",
+								color: "var(--text-secondary)",
+							}}
+							data-testid="curation-sidebar-builtin-badge"
+						>
+							{t("curation.builtinBadge")}
+						</span>
+					</div>
+					<div className="flex items-center justify-between">
+						<span className="text-[10px]" style={{ color: "var(--accent)" }}>
+							⚙ {t("curation.sidebarSubtitle")}
+						</span>
+					</div>
+				</div>
 				{tasks.map((task) => (
 					<TaskCard
 						key={task.id}

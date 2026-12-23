@@ -197,6 +197,12 @@ test.describe
 		}) => {
 			await page.goto("/");
 			await page.getByTestId("sidebar-tab-automation").click();
+			// 内置任务与普通任务同列在左侧列表；未选中时不常驻右侧详情区
+			const sidebarCard = page.getByTestId("automation-builtin-curation");
+			await expect(sidebarCard).toBeVisible({ timeout: 10_000 });
+			await expect(sidebarCard).toContainText("记忆整理");
+			await expect(page.getByTestId("curation-task-card")).toHaveCount(0);
+			await sidebarCard.click();
 			const card = page.getByTestId("curation-task-card");
 			await expect(card).toBeVisible({ timeout: 10_000 });
 

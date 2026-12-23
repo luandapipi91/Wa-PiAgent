@@ -780,6 +780,7 @@ const zh = {
 	curation: {
 		taskName: "记忆整理",
 		builtinBadge: "内置",
+		sidebarSubtitle: "系统内置 · 自动整理",
 		running: "运行中",
 		paused: "已暂停",
 		modelLabel: "整理模型",

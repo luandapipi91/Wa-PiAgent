@@ -802,6 +802,7 @@ const en = {
 	curation: {
 		taskName: "Memory Curation",
 		builtinBadge: "Built-in",
+		sidebarSubtitle: "System built-in · auto curated",
 		running: "Running",
 		paused: "Paused",
 		modelLabel: "Curation model",
