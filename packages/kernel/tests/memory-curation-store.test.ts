@@ -272,3 +272,47 @@ test("currentSnapshot：返回当前库整理态（只含 docs），且不写修
     db.close();
   }
 });
+
+test("upsertDoc 记录 created_at / source_fingerprint：首次写入 created_at=updated_at；再次写入刷新 updated_at 与指纹，created_at 不变", () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    const r1 = store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "v1", model: "m", promptVersion: "p1", sourceFingerprint: "fp-1" });
+    expect(r1.createdAt).toBe(r1.updatedAt);
+    expect(r1.sourceFingerprint).toBe("fp-1");
+    const r2 = store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "v2", model: "m", promptVersion: "p2", sourceFingerprint: "fp-2" });
+    expect(r2.createdAt).toBe(r1.createdAt);
+    expect(r2.updatedAt).toBeGreaterThanOrEqual(r1.updatedAt);
+    expect(r2.sourceFingerprint).toBe("fp-2");
+    // 不带指纹的 upsert（用户备注）指纹为 null
+    const note = store.upsertDoc({ docKey: "global:notes", scope: "global", projectId: null, content: "备注", model: null, promptVersion: null });
+    expect(note.sourceFingerprint).toBeNull();
+  } finally {
+    db.close();
+  }
+});
+
+test("回滚恢复快照里的 created_at 与 source_fingerprint；旧快照缺这两列时回退 updated_at / null", () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "v1", model: null, promptVersion: null, sourceFingerprint: "fp-old" });
+    const snapId = store.createRevision("consolidation");
+    store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "v2", model: null, promptVersion: null, sourceFingerprint: "fp-new" });
+    store.restoreRevision(snapId);
+    const restored = store.getDoc("global:profile")!;
+    expect(restored.content).toBe("v1");
+    expect(restored.sourceFingerprint).toBe("fp-old");
+    expect(restored.createdAt).toBeGreaterThan(0);
+    // 旧格式快照（无 created_at / source_fingerprint 字段）
+    db.run("DELETE FROM memory_docs");
+    db.run("INSERT INTO memory_revisions (id, created_at, kind, snapshot) VALUES ('old-snap', 1, 'consolidation', ?)", [JSON.stringify({ docs: [{ doc_key: "global:profile", scope: "global", project_id: null, content: "旧", updated_at: 123, revision: 1, model: null, prompt_version: null }] })]);
+    db.run("DELETE FROM memory_revisions WHERE id != 'old-snap'");
+    store.restoreRevision("old-snap");
+    const legacy = store.getDoc("global:profile")!;
+    expect(legacy.createdAt).toBe(123);
+    expect(legacy.sourceFingerprint).toBeNull();
+  } finally {
+    db.close();
+  }
+});

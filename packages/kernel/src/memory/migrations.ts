@@ -34,6 +34,7 @@ export function migrateMemoryDb(db: Database): void {
   if (current < 6) migrateToV6(db);
   if (current < 7) migrateToV7(db);
   if (current < 8) migrateToV8(db);
+  if (current < 9) migrateToV9(db);
 
   db.run(
     "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -262,6 +263,15 @@ function migrateToV8(db: Database): void {
      "     ON CONFLICT(id) DO UPDATE SET regenerate_docs = excluded.regenerate_docs, consolidation_cursor = NULL",
     [merged],
   );
+}
+
+/** v9：memory_docs 补 created_at（摘要首次生成时间，存量回填 updated_at）与 source_fingerprint
+ *  （该组原料条目的指纹——判断记忆有没有变动）。指纹为 NULL 的存量摘要下次整理会重新生成一次。 */
+function migrateToV9(db: Database): void {
+  const cols = (db.query("PRAGMA table_info(memory_docs)").all() as Array<{ name: string }>).map((c) => c.name);
+  if (!cols.includes("created_at")) db.run("ALTER TABLE memory_docs ADD COLUMN created_at INTEGER");
+  if (!cols.includes("source_fingerprint")) db.run("ALTER TABLE memory_docs ADD COLUMN source_fingerprint TEXT");
+  db.run("UPDATE memory_docs SET created_at = updated_at WHERE created_at IS NULL");
 }
 
 /** 当前日志模式；查询失败时返回空串（交由调用方按「非 WAL」处理） */

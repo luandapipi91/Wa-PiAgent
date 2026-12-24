@@ -22,6 +22,9 @@ export interface RevisionSnapshot {
     project_id: string | null;
     content: string;
     updated_at: number;
+    /** v9 新列；旧快照缺省（回滚时回退 updated_at / null） */
+    created_at?: number | null;
+    source_fingerprint?: string | null;
     revision: number;
     model: string | null;
     prompt_version: string | null;
@@ -68,6 +71,8 @@ interface RawDocRow {
   project_id: string | null;
   content: string;
   updated_at: number;
+  created_at: number | null;
+  source_fingerprint: string | null;
   revision: number;
   model: string | null;
   prompt_version: string | null;
@@ -80,6 +85,8 @@ function toDoc(r: RawDocRow): MemoryDocRecord {
     projectId: r.project_id,
     content: r.content,
     updatedAt: r.updated_at,
+    createdAt: r.created_at ?? null,
+    sourceFingerprint: r.source_fingerprint ?? null,
     revision: r.revision,
     model: r.model,
     promptVersion: r.prompt_version,
@@ -130,7 +137,7 @@ export class CurationStore {
     return rows.map(toDoc);
   }
 
-  /** 新增或更新文档；revision 在原值上 +1（首写为 1），updated_at 取当前时间 */
+  /** 新增或更新文档；revision 在原值上 +1（首写为 1），updated_at 取当前时间，created_at 仅首写时落值（重生成不变） */
   upsertDoc(input: {
     docKey: string;
     scope: "global" | "project";
@@ -138,15 +145,19 @@ export class CurationStore {
     content: string;
     model: string | null;
     promptVersion: string | null;
+    /** 原料指纹（自动摘要传），缺省 null */
+    sourceFingerprint?: string | null;
   }): MemoryDocRecord {
+    const now = Date.now();
     this.db.run(
-      `INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision, model, prompt_version)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+      `INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, created_at, source_fingerprint, revision, model, prompt_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
        ON CONFLICT(doc_key) DO UPDATE SET
          scope = excluded.scope,
          project_id = excluded.project_id,
          content = excluded.content,
          updated_at = excluded.updated_at,
+         source_fingerprint = excluded.source_fingerprint,
          revision = memory_docs.revision + 1,
          model = excluded.model,
          prompt_version = excluded.prompt_version`,
@@ -155,7 +166,9 @@ export class CurationStore {
         input.scope,
         input.projectId,
         input.content,
-        Date.now(),
+        now,
+        now,
+        input.sourceFingerprint ?? null,
         input.model,
         input.promptVersion,
       ],
@@ -394,9 +407,20 @@ export class CurationStore {
       for (const d of snap.docs) {
         if (isNotesDoc(d.doc_key)) continue;
         this.db.run(
-          `INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision, model, prompt_version)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [d.doc_key, d.scope, d.project_id ?? null, d.content, d.updated_at, d.revision, d.model ?? null, d.prompt_version ?? null],
+          `INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, created_at, source_fingerprint, revision, model, prompt_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            d.doc_key,
+            d.scope,
+            d.project_id ?? null,
+            d.content,
+            d.updated_at,
+            d.created_at ?? d.updated_at,
+            d.source_fingerprint ?? null,
+            d.revision,
+            d.model ?? null,
+            d.prompt_version ?? null,
+          ],
         );
       }
     });

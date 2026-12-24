@@ -58,9 +58,9 @@ function rowCount(db: Database, table: string): number {
   return (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 }
 
-test("SCHEMA_VERSION 已升到 8", () => {
-  // v7：memory_sessions.profile_hints + memory_runs.detail；v8：memory_task_state.regenerate_docs + 删除摘要补救
-  expect(SCHEMA_VERSION).toBe("8");
+test("SCHEMA_VERSION 已升到 9", () => {
+  // v7：memory_sessions.profile_hints + memory_runs.detail；v8：memory_task_state.regenerate_docs + 删除摘要补救；v9：memory_docs.created_at + source_fingerprint
+  expect(SCHEMA_VERSION).toBe("9");
 });
 
 test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档、知识标 legacy、执行衍生会话、任务状态初始化", () => {
@@ -69,7 +69,7 @@ test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档�
     migrateMemoryDb(db);
 
     // 版本号到 6（v4 迁移、v5 恢复画像可见性、v6 重置自动暂停）
-    expect(schemaVersion(db)).toBe("8");
+    expect(schemaVersion(db)).toBe("9");
     // 六张新表都建出来了
     const tables = tableNames(db);
     expect(tables).toContain("memory_sources");
@@ -155,7 +155,7 @@ test("迁移幂等：重复迁移不新增行", () => {
     expect(rowCount(db, "memory_docs")).toBe(before.docs);
     expect(rowCount(db, "memory_sessions")).toBe(before.sessions);
     expect(rowCount(db, "memory_task_state")).toBe(before.states);
-    expect(schemaVersion(db)).toBe("8");
+    expect(schemaVersion(db)).toBe("9");
   } finally {
     db.close();
   }
@@ -180,7 +180,7 @@ test("迁移防御重入：非 auto 的 origin 不被重复迁移改写回 legac
     expect(k1.origin).toBe("agent");
     const k2 = db.query("SELECT origin FROM memories WHERE id='k2'").get() as { origin: string };
     expect(k2.origin).toBe("legacy");
-    expect(schemaVersion(db)).toBe("8");
+    expect(schemaVersion(db)).toBe("9");
   } finally {
     db.close();
   }
@@ -251,7 +251,7 @@ test("v6 存量库迁移到 v7/v8：三列补齐、数据保留、重复迁移�
     db.run("INSERT INTO memory_runs (id, trigger, started_at, status) VALUES ('r1', 'timer', 1, 'ok')");
     db.run("INSERT INTO schema_meta(key, value) VALUES('schema_version', '6')");
     migrateMemoryDb(db);
-    expect(schemaVersion(db)).toBe("8");
+    expect(schemaVersion(db)).toBe("9");
     const runCols = (db.query("PRAGMA table_info(memory_runs)").all() as Array<{ name: string }>).map((c) => c.name);
     const sessCols = (db.query("PRAGMA table_info(memory_sessions)").all() as Array<{ name: string }>).map((c) => c.name);
     expect(runCols).toContain("detail");
@@ -261,7 +261,7 @@ test("v6 存量库迁移到 v7/v8：三列补齐、数据保留、重复迁移�
     expect(run.detail).toBeNull();
     // 幂等
     migrateMemoryDb(db);
-    expect(schemaVersion(db)).toBe("8");
+    expect(schemaVersion(db)).toBe("9");
     expect((db.query("PRAGMA table_info(memory_runs)").all() as unknown[]).filter((c: any) => c.name === "detail")).toHaveLength(1);
   } finally {
     db.close();
@@ -282,7 +282,7 @@ test("v7 已消费但缺 regenerate_docs 的库 → v8：补列、版本 8、重
   const db = makeConsumedV7Db();
   try {
     migrateMemoryDb(db);
-    expect(schemaVersion(db)).toBe("8");
+    expect(schemaVersion(db)).toBe("9");
     const cols = (db.query("PRAGMA table_info(memory_task_state)").all() as Array<{ name: string }>).map((c) => c.name);
     expect(cols).toContain("regenerate_docs");
     const row = db.query("SELECT regenerate_docs, consolidation_cursor FROM memory_task_state WHERE id = 1").get() as { regenerate_docs: string; consolidation_cursor: string };
@@ -329,6 +329,30 @@ test("v8 补救不影响已回滚找回的文档：manual 快照有、现在也�
     const row = db.query("SELECT regenerate_docs, consolidation_cursor FROM memory_task_state WHERE id = 1").get() as { regenerate_docs: string; consolidation_cursor: string };
     expect(JSON.parse(row.regenerate_docs)).toEqual([]);
     expect(row.consolidation_cursor).toBe("123");
+  } finally {
+    db.close();
+  }
+});
+
+test("v8 存量库迁移到 v9：memory_docs 补 created_at（回填 updated_at）与 source_fingerprint（NULL），版本 9，重复迁移幂等", () => {
+  const db = new Database(":memory:");
+  db.run(SCHEMA_SQL);
+  // 模拟 v8 存量库：去掉 v9 两列并写入版本 8 + 一行存量文档
+  db.exec("ALTER TABLE memory_docs DROP COLUMN created_at");
+  db.exec("ALTER TABLE memory_docs DROP COLUMN source_fingerprint");
+  db.run("INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision) VALUES ('global:profile', 'global', NULL, '存量画像', 1700000000000, 1)");
+  db.run("INSERT INTO schema_meta(key, value) VALUES('schema_version', '8')");
+  try {
+    migrateMemoryDb(db);
+    expect(schemaVersion(db)).toBe("9");
+    const cols = (db.query("PRAGMA table_info(memory_docs)").all() as Array<{ name: string }>).map((c) => c.name);
+    expect(cols).toContain("created_at");
+    expect(cols).toContain("source_fingerprint");
+    const row = db.query("SELECT created_at, source_fingerprint FROM memory_docs WHERE doc_key = 'global:profile'").get() as { created_at: number | null; source_fingerprint: string | null };
+    expect(row.created_at).toBe(1700000000000);
+    expect(row.source_fingerprint).toBeNull();
+    migrateMemoryDb(db);
+    expect(schemaVersion(db)).toBe("9");
   } finally {
     db.close();
   }

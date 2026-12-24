@@ -4,11 +4,12 @@
 // 登记 id 稳定且唯一，同一个项目可挂多条路径（改名/移动后新路径并入原项目）。
 // v3：新增 embedding / embed_meta 两列，供本地语义检索使用（见 specs/2026-09-30-memory-semantic-search.md）。
 //     embed_meta 存模型指纹（model:dtype:dim），指纹不匹配即视为「未索引」，由后台任务回填。
-// v7：memory_sessions 补 profile_hints、memory_runs 补 detail；v8：memory_task_state 补 regenerate_docs（删摘要待重生成标记）。
+// v7：memory_sessions 补 profile_hints、memory_runs 补 detail；v8：memory_task_state 补 regenerate_docs（删摘要待重生成标记）；
+// v9：memory_docs 补 created_at（摘要首次生成时间）与 source_fingerprint（原料指纹，判断记忆有没有变动）。
 // v4：memories 补 origin / locked / invalidated_at / invalidated_reason 四列（生命周期治理：
 //     来源、锁定、失效标记），并新建六张表：原料层 memory_sessions、来源关联 memory_sources、
 //     摘要文档 memory_docs、运行记录 memory_runs、修订快照 memory_revisions、内置任务状态 memory_task_state。
-export const SCHEMA_VERSION = "8";
+export const SCHEMA_VERSION = "9";
 
 // v4 六张新表。单独导出：SCHEMA_SQL（全新建库）与 migrateToV4（存量库补表）共用同一份 DDL，
 // 避免两处各写一份漂移。全部 IF NOT EXISTS，可重复执行。
@@ -25,6 +26,8 @@ CREATE TABLE IF NOT EXISTS memory_docs (
   project_id     TEXT,
   content        TEXT NOT NULL,
   updated_at     INTEGER NOT NULL,
+  created_at     INTEGER,
+  source_fingerprint TEXT,
   revision       INTEGER NOT NULL DEFAULT 0,
   model          TEXT,
   prompt_version TEXT

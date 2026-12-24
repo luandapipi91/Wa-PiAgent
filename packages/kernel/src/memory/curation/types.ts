@@ -8,6 +8,10 @@ export interface MemoryDocRecord {
   projectId: string | null;
   content: string;
   updatedAt: number;
+  /** 首次生成时间（之后重生成不变；迁移前的存量文档回填为 updated_at） */
+  createdAt: number | null;
+  /** 原料指纹：该组全部有效条目的 id+created_at+updated_at 哈希（无指纹的旧文档/用户备注为 null） */
+  sourceFingerprint: string | null;
   revision: number;
   model: string | null;
   promptVersion: string | null;
