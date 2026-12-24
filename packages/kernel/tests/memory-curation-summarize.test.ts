@@ -37,3 +37,148 @@ test("常量：窗口默认 7、上限 30、原料预算比例 0.25、缺省上�
 	expect(SUMMARY_INPUT_BUDGET_RATIO).toBe(0.25);
 	expect(DEFAULT_CONTEXT_WINDOW).toBe(128_000);
 });
+
+// ── 任务 3：summarize.ts 单组摘要 ──
+import {
+	summarizeEntries,
+	summaryBudgetChars,
+	formatEntryTime,
+	buildSummaryUserPrompt,
+	cleanSummaryText,
+	type SummaryEntry,
+} from "../src/memory/curation/summarize";
+import type { CurationModelRunner } from "../src/memory/curation/model";
+
+function fakeRunner(reply: string | (() => string)) {
+	const requests: any[] = [];
+	const runner: CurationModelRunner = {
+		async run(req) {
+			requests.push(req);
+			const text = typeof reply === "function" ? reply() : reply;
+			return { text, tokensIn: 10, tokensOut: 20 };
+		},
+	};
+	return { runner, requests };
+}
+
+test("summarizeEntries ok：user 含每条正文、每条的本地时间串且倒序，after 为模型文本，before = current", async () => {
+	const { runner, requests } = fakeRunner("新摘要正文");
+	const entries: SummaryEntry[] = [
+		{ id: "a", kind: "profile", title: "条目一", content: "偏好中文回复", createdAt: 1_000 },
+		{ id: "b", kind: "knowledge", title: "条目二", content: "部署走 Actions", createdAt: 2_000 },
+	];
+	const out = await summarizeEntries({
+		docKey: "global:profile",
+		scope: "global",
+		label: "全局",
+		entries,
+		current: "当前重点：旧摘要",
+		model: runner,
+		modelId: "test/model",
+		promptVersion: "test",
+		contextWindow: 128_000,
+	});
+	expect(out.status).toBe("ok");
+	expect(out.entryCount).toBe(2);
+	expect(out.before).toBe("当前重点：旧摘要");
+	expect(out.after).toBe("新摘要正文");
+	expect(out.clipped).toBe(false);
+	expect(out.droppedCount).toBe(0);
+	expect(requests[0].system).toBe(SUMMARY_PROMPT);
+	const user = requests[0].user;
+	expect(user).toContain(formatEntryTime(2_000));
+	expect(user).toContain(formatEntryTime(1_000));
+	expect(user.indexOf(formatEntryTime(2_000))).toBeLessThan(user.indexOf(formatEntryTime(1_000)));
+	expect(user).toContain("条目一");
+	expect(user).toContain("条目二");
+	expect(user).toContain("偏好中文回复");
+	expect(user).toContain("部署走 Actions");
+	expect(user).toContain("当前重点：旧摘要");
+});
+
+test("超限截断：模型回 1300 字 → after ≤ 1200 且以 … 结尾，clipped true", async () => {
+	const segments = Array.from({ length: 13 }, (_, i) => {
+		const n = i + 1;
+		return `第${n}段` + "啊".repeat(100 - `第${n}段`.length - 1) + "。";
+	});
+	const reply = segments.join("");
+	expect(reply.length).toBe(1300);
+	const { runner } = fakeRunner(reply);
+	const out = await summarizeEntries({
+		docKey: "global:profile",
+		scope: "global",
+		label: "全局",
+		entries: [{ id: "a", kind: "profile", title: "t", content: "c", createdAt: 1_000 }],
+		current: "",
+		model: runner,
+		modelId: "test/model",
+		promptVersion: "test",
+		contextWindow: 128_000,
+	});
+	expect(out.status).toBe("ok");
+	expect(out.after.length).toBeLessThanOrEqual(1200);
+	expect(out.after.endsWith("…")).toBe(true);
+	expect(out.after).toContain("第11段");
+	expect(out.clipped).toBe(true);
+});
+
+test("非纯文本输出：```json 包裹 + 前后解释 → cleanSummaryText 取中间正文", () => {
+	expect(cleanSummaryText('好的，摘要如下：\n```json\n{"x":1}\n```\n以上。')).toBe('{"x":1}');
+	expect(cleanSummaryText("```md\n正文\n```")).toBe("正文");
+	expect(cleanSummaryText("  纯文本  ")).toBe("纯文本");
+});
+
+test("倒序 + 丢最旧：3 条各 25 000 字、预算 60 000 → text 顺序为 e3、e2（最新在前）、e1 整条不出现，droppedCount 1", () => {
+	const body = (s: string) => s + "字".repeat(25_000 - s.length);
+	const entries: SummaryEntry[] = [
+		{ id: "1", kind: "knowledge", title: "e1标题", content: body("e1正文"), createdAt: 1 },
+		{ id: "2", kind: "knowledge", title: "e2标题", content: body("e2正文"), createdAt: 2 },
+		{ id: "3", kind: "knowledge", title: "e3标题", content: body("e3正文"), createdAt: 3 },
+	];
+	const { text, droppedCount } = buildSummaryUserPrompt({
+		label: "项目一",
+		current: "",
+		entries,
+		budgetChars: 60_000,
+	});
+	expect(droppedCount).toBe(1);
+	expect(text.indexOf("e3正文")).toBeGreaterThanOrEqual(0);
+	expect(text.indexOf("e3正文")).toBeLessThan(text.indexOf("e2正文"));
+	expect(text).not.toContain("e1正文");
+	expect(text).not.toContain("e1标题");
+});
+
+test("formatEntryTime：本地时区 年-月-日 时:分:秒，个位补零，与 Date 本地 getter 一致", () => {
+	const ms = new Date(2026, 11, 24, 9, 5, 7).getTime(); // 本地 2026-12-24 09:05:07
+	expect(formatEntryTime(ms)).toBe("2026-12-24 09:05:07");
+	expect(formatEntryTime(0)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+});
+
+test("summaryBudgetChars：128k → 32000；32k → 8000；0 或负数 → 按 128000 算", () => {
+	expect(summaryBudgetChars(128_000)).toBe(32_000);
+	expect(summaryBudgetChars(32_000)).toBe(8_000);
+	expect(summaryBudgetChars(0)).toBe(32_000);
+	expect(summaryBudgetChars(-5)).toBe(32_000);
+});
+
+test("模型调用失败 → status failed，error 含原因，不抛", async () => {
+	const runner: CurationModelRunner = {
+		async run() {
+			throw new Error("boom");
+		},
+	};
+	const out = await summarizeEntries({
+		docKey: "project:p1:summary",
+		scope: "project",
+		label: "项目一",
+		entries: [{ id: "a", kind: "knowledge", title: "t", content: "c", createdAt: 1_000 }],
+		current: "旧",
+		model: runner,
+		modelId: "test/model",
+		promptVersion: "test",
+		contextWindow: 128_000,
+	});
+	expect(out.status).toBe("failed");
+	expect(out.error).toContain("boom");
+	expect(out.before).toBe("旧");
+});
