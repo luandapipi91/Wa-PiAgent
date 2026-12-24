@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 // 保存原始 env：startKernel 会改 process.env（WA_PI_DIR / 代理），不恢复会污染同 worker
@@ -41,6 +42,7 @@ writeFileSync(
 process.env.WA_PI_DIR = TMP_ROOT;
 
 const { startKernel } = await import("../src/index");
+const { CURATION_PROMPT_VERSION } = await import("../src/memory/curation/prompts");
 
 /** 取空闲端口，避免与运行中的 wa-pi（9776）冲突 */
 function getFreePort(): Promise<number> {
@@ -191,6 +193,9 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	expect(tl.hasMore).toBe(false);
 
 	// ⑦ run + runs：种 2 条窗口内 profile 条目 → 无可用模型 → 本次运行 failed，detail.failed[0].docKey = global:profile
+	const IT_ENTRY_NOW = Date.now();
+	const IT_E1_TS = IT_ENTRY_NOW - 1000;
+	const IT_E2_TS = IT_ENTRY_NOW - 500;
 	{
 		const wdb = new DatabaseSync(join(TMP_ROOT, "memories.db"));
 		wdb.exec("PRAGMA busy_timeout = 5000");
@@ -198,9 +203,8 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 			`INSERT INTO memories (id, kind, target, scope, project_id, content, title, tags, source, created_at, updated_at, origin, locked)
 			 VALUES (?, 'profile', 'user', 'global', NULL, ?, ?, '[]', 'agent', ?, ?, 'auto', 0)`,
 		);
-		const now = Date.now();
-		ins.run("it-e1", "集成测试零散画像一", "画像一", now - 1000, now - 1000);
-		ins.run("it-e2", "集成测试零散画像二", "画像二", now - 500, now - 500);
+		ins.run("it-e1", "集成测试零散画像一", "画像一", IT_E1_TS, IT_E1_TS);
+		ins.run("it-e2", "集成测试零散画像二", "画像二", IT_E2_TS, IT_E2_TS);
 		wdb.close();
 	}
 	const runRes = await post(`${base}/curation/run`);
@@ -222,6 +226,7 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	expect(Array.isArray(runs.runs[0].detail.summaries)).toBe(true);
 	expect(Array.isArray(runs.runs[0].detail.failed)).toBe(true);
 	expect(Array.isArray(runs.runs[0].detail.windowEmpty)).toBe(true);
+	expect(Array.isArray(runs.runs[0].detail.skipped)).toBe(true);
 
 	// ⑦' 指定生成组：group=global 只跑全局组（无可用模型 → failed 仍只含 global:profile）；
 	//     group=project+projectId 只跑该项目组（暂无条目/旧摘要 → ok 无产出）；不存在项目 → 400
@@ -241,6 +246,34 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 
 	const runGhostRes = await post(`${base}/curation/run`, { group: "project", projectId: "ghost-project" });
 	expect(runGhostRes.status).toBe(400);
+
+	// ⑦'' 无变动跳过：种一份原料指纹与当前条目一致的 global:profile 摘要 → group=global 运行 ok、跳过不调模型
+	{
+		const fp = createHash("sha256")
+			.update([`it-e1:${IT_E1_TS}:${IT_E1_TS}`, `it-e2:${IT_E2_TS}:${IT_E2_TS}`].sort().join("\n"))
+			.digest("hex");
+		const wdb = new DatabaseSync(join(TMP_ROOT, "memories.db"));
+		wdb.exec("PRAGMA busy_timeout = 5000");
+		wdb.prepare(
+			`INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, created_at, source_fingerprint, revision, prompt_version)
+			 VALUES ('global:profile', 'global', NULL, ?, ?, ?, ?, 1, ?)
+			 ON CONFLICT(doc_key) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at, created_at = excluded.created_at, source_fingerprint = excluded.source_fingerprint, prompt_version = excluded.prompt_version`,
+		).run("集成测试预置摘要", IT_E1_TS, IT_E1_TS, fp, CURATION_PROMPT_VERSION);
+		wdb.close();
+	}
+	const skipRes = await post(`${base}/curation/run`, { group: "global" });
+	expect(skipRes.status).toBe(200);
+	const skipBody = (await skipRes.json()) as any;
+	expect(skipBody.run.status).toBe("ok");
+	expect(skipBody.run.detail.summaries).toEqual([]);
+	expect(skipBody.run.detail.failed).toEqual([]);
+	expect(skipBody.run.detail.skipped.map((s: any) => s.docKey)).toEqual(["global:profile"]);
+	expect(skipBody.run.detail.skipped[0].label).toBe("全局");
+	expect(skipBody.run.tokensIn).toBe(0);
+	const docsSeeded = (await (await fetch(`${base}/docs`)).json()) as any;
+	expect(docsSeeded.docs.global.profile).toBe("集成测试预置摘要");
+	expect(docsSeeded.docs.global.profileCreatedAt).toBe(IT_E1_TS);
+	expect(docsSeeded.docs.global.profileUpdatedAt).toBe(IT_E1_TS);
 
 	// ⑧ revisions 列表（分页：total/offset/limit）+ 回滚不存在 id → 400（修订不存在）
 	const revsRes = await fetch(`${base}/curation/revisions`);
@@ -274,16 +307,20 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	// 2026-12-23：删除自动摘要并安排重新生成 → 文档清空、记一版 manual（删前快照）→ 回滚找回；非法 scope 400
 	// 画像文档没有写接口：用第二个 WAL 连接直接写一行（E2E spec 同款做法）
 	const IT_PROFILE = "IT画像：删除前正文（锚点词天琴座）。";
+	const IT_CREATED = 1700000001000;
+	const IT_UPDATED = 1700000002000;
 	{
 		const wdb = new DatabaseSync(join(TMP_ROOT, "memories.db"));
 		wdb.exec("PRAGMA busy_timeout = 5000");
 		wdb.prepare(
-			"INSERT OR REPLACE INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision) VALUES ('global:profile', 'global', NULL, ?, ?, 1)",
-		).run(IT_PROFILE, Date.now());
+			"INSERT OR REPLACE INTO memory_docs (doc_key, scope, project_id, content, updated_at, created_at, revision) VALUES ('global:profile', 'global', NULL, ?, ?, ?, 1)",
+		).run(IT_PROFILE, IT_UPDATED, IT_CREATED);
 		wdb.close();
 	}
 	const docsBefore = (await (await fetch(`${base}/docs`)).json()) as any;
 	expect(docsBefore.docs.global.profile).toBe(IT_PROFILE);
+	expect(docsBefore.docs.global.profileCreatedAt).toBe(IT_CREATED);
+	expect(docsBefore.docs.global.profileUpdatedAt).toBe(IT_UPDATED);
 	const reset = await post(`${base}/docs/reset`, { scope: "global" });
 	expect(reset.status).toBe(200);
 	const resetBody = (await reset.json()) as any;
@@ -291,6 +328,8 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	expect(resetBody.docKey).toBe("global:profile");
 	const docsAfterReset = (await (await fetch(`${base}/docs`)).json()) as any;
 	expect(docsAfterReset.docs.global.profile).toBe("");
+	expect(docsAfterReset.docs.global.profileCreatedAt).toBeNull();
+	expect(docsAfterReset.docs.global.profileUpdatedAt).toBeNull();
 	expect(docsAfterReset.docs.global.notes).toBe(docsBefore.docs.global.notes); // 备注不受影响
 	const revsAfter = (await (await fetch(`${base}/curation/revisions`)).json()) as any;
 	expect(revsAfter.revisions[0].kind).toBe("manual");
@@ -298,6 +337,8 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	expect(rb2.status).toBe(200);
 	const docsRestored = (await (await fetch(`${base}/docs`)).json()) as any;
 	expect(docsRestored.docs.global.profile).toBe(docsBefore.docs.global.profile);
+	expect(docsRestored.docs.global.profileCreatedAt).toBe(IT_CREATED);
+	expect(docsRestored.docs.global.profileUpdatedAt).toBe(IT_UPDATED);
 	const badReset = await post(`${base}/docs/reset`, { scope: "notes" });
 	expect(badReset.status).toBe(400);
 

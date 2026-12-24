@@ -139,13 +139,13 @@ test.describe
 			const now = Date.now();
 			// ① 全局画像 v1 + 项目摘要（无写接口，直接种库）
 			db.prepare(
-				`INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision, model, prompt_version)
-				 VALUES ('global:profile', 'global', NULL, ?, ?, 0, NULL, NULL)`,
-			).run(PROFILE_V1, now);
+				`INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, created_at, revision, model, prompt_version)
+				 VALUES ('global:profile', 'global', NULL, ?, ?, ?, 0, NULL, NULL)`,
+			).run(PROFILE_V1, now, now);
 			db.prepare(
-				`INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision, model, prompt_version)
-				 VALUES (?, 'project', ?, ?, ?, 0, NULL, NULL)`,
-			).run(`project:${registryId}:summary`, registryId, PROJECT_SUMMARY, now);
+				`INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, created_at, revision, model, prompt_version)
+				 VALUES (?, 'project', ?, ?, ?, ?, 0, NULL, NULL)`,
+			).run(`project:${registryId}:summary`, registryId, PROJECT_SUMMARY, now, now);
 			// ② 项目备注经 API 写入（locked 语义读面）
 			await api("PUT", "/api/memories/docs/notes", {
 				scope: "project",
@@ -196,6 +196,7 @@ test.describe
 					}],
 					failed: [{ docKey: "project:e2e-p2:summary", label: "E2E项目二", error: "模型调用失败（锚点词飞马座）" }],
 					windowEmpty: ["project:e2e-p3:summary"],
+					skipped: [{ docKey: "project:e2e-proj-1:summary", label: "e2e-project" }],
 				}),
 			);
 		// ⑤ 时间线原料：两条会话摘要（全局 1 + 项目 1，status=extracted 可被检索）
@@ -338,6 +339,11 @@ test.describe
 			await expect(panel).toBeVisible({ timeout: 10_000 });
 			await expect(panel).toContainText(PROFILE_V2);
 			await expect(page.getByTestId("profile-summary-empty")).toHaveCount(0);
+			// 摘要创建/更新时间展示（memory:docs 带 profileCreatedAt/profileUpdatedAt）
+			const profileTimes = page.getByTestId("profile-summary-times");
+			await expect(profileTimes).toBeVisible();
+			await expect(profileTimes).toContainText("创建于");
+			await expect(profileTimes).toContainText("更新于");
 
 			// 用户备注（我的补充）写入 → API 回读一致
 			await page.getByTestId("profile-notes-input").fill(NOTES_GLOBAL);
@@ -408,6 +414,11 @@ test.describe
 			await expect(projectPanel).toContainText("项目近期记忆");
 			await expect(projectPanel).toContainText(PROJECT_SUMMARY);
 			await expect(projectPanel).toContainText(NOTES_PROJECT);
+			// 项目摘要创建/更新时间展示
+			const projectTimes = page.getByTestId("project-summary-times");
+			await expect(projectTimes).toBeVisible();
+			await expect(projectTimes).toContainText("创建于");
+			await expect(projectTimes).toContainText("更新于");
 
 			// 时间线 tab：只列旧 execution 零散记录（历史 memory_sessions 不再进入时间线），无任何编辑控件
 			await page.getByTestId("tab-时间线").click();
@@ -543,6 +554,11 @@ test.describe
 			await expect(runDetail).toContainText(RUN_DETAIL_PROFILE_AFTER);
 			await expect(runDetail).toContainText("飞马座");
 			await expect(runDetail).toContainText("窗口内无条目");
+			// 2026-12-24：无变动跳过的组单独一段（label 列表）
+			const skippedSection = runDetail.getByTestId("curation-run-detail-skipped");
+			await expect(skippedSection).toBeVisible();
+			await expect(runDetail).toContainText("无变动，跳过");
+			await expect(skippedSection).toContainText("e2e-project");
 			await runDetail.getByRole("button", { name: "关闭" }).click();
 			await expect(runDetail).toHaveCount(0);
 
