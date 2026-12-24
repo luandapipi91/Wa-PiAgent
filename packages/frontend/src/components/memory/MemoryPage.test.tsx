@@ -552,6 +552,38 @@ test("点策略注入开关 → PUT /api/memories/config 带 policyEnabled", asy
 	expect(body.policyEnabled).toBe(false);
 });
 
+test("更多菜单含摘要窗口输入：默认显示 7；改为 14 失焦 → PUT config 含 summaryWindowDays: 14；清空/非数字不发请求", async () => {
+	putMock.mockReset();
+	putMock.mockImplementation(async () => ({}));
+	mockWithPanelData();
+	useMemoryStore.setState({ config: null });
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+	fireEvent.click(screen.getByTestId("memory-more-menu"));
+	await screen.findByTestId("memory-more-popup");
+	const input = screen.getByTestId("memory-summary-window-input") as HTMLInputElement;
+	expect(input.value).toBe("7");
+
+	fireEvent.change(input, { target: { value: "14" } });
+	fireEvent.blur(input);
+	await waitFor(() => {
+		expect(putMock.mock.calls.length).toBeGreaterThan(0);
+	});
+	const [url, body] = putMock.mock.calls.at(-1)! as [string, Record<string, unknown>];
+	expect(url).toBe("/api/memories/config");
+	expect(body.summaryWindowDays).toBe(14);
+
+	// 清空/非数字 → 不发请求，输入重置回当前值
+	const before = putMock.mock.calls.length;
+	fireEvent.change(input, { target: { value: "" } });
+	fireEvent.blur(input);
+	fireEvent.change(input, { target: { value: "abc" } });
+	fireEvent.blur(input);
+	fireEvent.change(input, { target: { value: "99" } });
+	fireEvent.blur(input);
+	expect(putMock.mock.calls.length).toBe(before);
+});
+
 // ===== 任务 10：画像摘要 / 项目摘要与知识 / 时间线 / 语义开关 =====
 
 // 摘要文档样例（GET /api/memories/docs）：自动正文 + 用户备注两段
@@ -585,6 +617,7 @@ test("画像面板：渲染自动正文与我的补充，改备注保存触发 P
 	await screen.findByTestId("memory-page");
 
 	const panel = await screen.findByTestId("profile-summary-panel");
+	expect(panel.textContent).toContain("全局近期记忆");
 	expect(panel.textContent).toContain("全局画像自动正文");
 
 	const input = screen.getByTestId("profile-notes-input") as HTMLTextAreaElement;
@@ -611,6 +644,7 @@ test("项目记忆面板：项目作用域下渲染项目摘要，备注保存 P
 	await screen.findByTestId("memory-page");
 
 	const panel = await screen.findByTestId("project-memory-panel");
+	expect(panel.textContent).toContain("项目近期记忆");
 	expect(panel.textContent).toContain("项目摘要自动正文");
 
 	const input = screen.getByTestId("project-notes-input");

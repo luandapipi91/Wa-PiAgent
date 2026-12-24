@@ -25,7 +25,7 @@ export const BUILTIN_CURATION_TASK_ID = "builtin:memory-curation";
  * - 立即执行 → POST /api/memories/curation/run
  * - 暂停/恢复 → POST /api/memories/curation/pause
  * - 整理模型下拉（模型必选，已移除「跟随默认」空选项）→ PUT /api/memories/curation/model
- * - 只读提示词折叠展示（extraction/consolidation，无任何编辑控件）
+ * - 只读提示词折叠展示（summary 摘要提示词，无任何编辑控件）
  * - 运行历史每次显示处理会话数与 token 消耗
  */
 export function CurationTaskCard() {
@@ -357,31 +357,17 @@ export function CurationTaskCard() {
 					{promptsOpen ? "▾" : "▸"} {t("curation.promptsTitle")}（{t("curation.promptVersion", { version: status?.prompts.version ?? "-" })}）
 				</button>
 				{promptsOpen && (
-					<div className="space-y-3">
-						<div>
-							<div className="text-[10px] mb-1" style={{ color: "var(--text-tertiary)" }}>
-								{t("curation.promptExtraction")}
-							</div>
-							<pre
-								className="text-[11px] rounded-md p-2 overflow-auto whitespace-pre-wrap leading-relaxed"
-								style={{ background: "var(--surface)", color: "var(--text-primary)", maxHeight: 180 }}
-								data-testid="curation-prompt-extraction"
-							>
-								{status?.prompts.extraction ?? ""}
-							</pre>
+					<div>
+						<div className="text-[10px] mb-1" style={{ color: "var(--text-tertiary)" }}>
+							{t("curation.promptSummary")}
 						</div>
-						<div>
-							<div className="text-[10px] mb-1" style={{ color: "var(--text-tertiary)" }}>
-								{t("curation.promptConsolidation")}
-							</div>
-							<pre
-								className="text-[11px] rounded-md p-2 overflow-auto whitespace-pre-wrap leading-relaxed"
-								style={{ background: "var(--surface)", color: "var(--text-primary)", maxHeight: 180 }}
-								data-testid="curation-prompt-consolidation"
-							>
-								{status?.prompts.consolidation ?? ""}
-							</pre>
-						</div>
+						<pre
+							className="text-[11px] rounded-md p-2 overflow-auto whitespace-pre-wrap leading-relaxed"
+							style={{ background: "var(--surface)", color: "var(--text-primary)", maxHeight: 180 }}
+							data-testid="curation-prompt-summary"
+						>
+							{status?.prompts.summary ?? ""}
+						</pre>
 					</div>
 				)}
 			</div>
@@ -645,95 +631,63 @@ const preBox = (body: string) => (
 	</pre>
 );
 
-/** 运行产出明细：提取会话 / 画像前后 / 项目摘要前后 / 知识增删改 / 被拒 op / 暂缓提案 */
+/** 运行产出明细：重新生成的摘要（原料条数 / 前后 / 已截断 / 已丢弃最旧）/ 失败组 / 窗口内无条目未动 */
 function RunDetailBody({ detail }: { detail: MemoryCurationRunDetail }) {
 	const { t } = useTranslation();
-	const k = detail.knowledge;
-	const knowledgeCount = k.added.length + k.updated.length + k.invalidated.length + k.merged.length;
 	const muted = { color: "var(--text-tertiary)" } as const;
 	return (
 		<div className="text-[11px]" style={{ color: "var(--text-primary)" }}>
-			{detail.held && (
-				<div
-					className="rounded-md px-3 py-2 mb-2 border border-hairline"
-					style={{ background: "var(--warning-bg, rgba(234,179,8,0.12))" }}
-					data-testid="curation-run-detail-held"
-				>
-					⚠ {t("curation.statusHeld")} · {t("curation.heldReason")}：{detail.held.reason}
-				</div>
-			)}
-			{sectionTitle(t("curation.detailExtracted", { count: detail.extractedSessions.length }))}
-			{detail.extractedSessions.length === 0 ? (
+			{sectionTitle(t("curation.detailSummaries", { count: detail.summaries.length }))}
+			{detail.summaries.length === 0 ? (
 				<span style={muted}>—</span>
 			) : (
-				<ul className="m-0 p-0 list-none space-y-1">
-					{detail.extractedSessions.map((s) => (
-						<li key={s.sessionId} className="flex gap-2">
-							<span style={{ color: "var(--text-secondary)" }}>{s.title}</span>
-							<span style={muted}>—</span>
-							<span>{s.summary}</span>
-						</li>
-					))}
-				</ul>
-			)}
-			{sectionTitle(t("curation.detailProfile"))}
-			{detail.profile ? (
-				<BeforeAfter before={detail.profile.before} after={detail.profile.after} />
-			) : (
-				<span style={muted}>{t("curation.detailUnchanged")}</span>
-			)}
-			{sectionTitle(t("curation.detailProjectSummaries"))}
-			{detail.projectSummaries.length === 0 ? (
-				<span style={muted}>{t("curation.detailUnchanged")}</span>
-			) : (
-				detail.projectSummaries.map((p) => (
-					<div key={p.projectId} className="mb-2">
-						<div className="text-[10px] mb-1" style={{ color: "var(--text-secondary)" }}>
-							{p.projectName}
+				detail.summaries.map((s) => (
+					<div key={s.docKey} className="mb-3">
+						<div className="flex flex-wrap items-center gap-2 text-[10px] mb-1" style={{ color: "var(--text-secondary)" }}>
+							<span>{s.label}</span>
+							<span style={muted}>·</span>
+							<span>{t("curation.detailEntries", { count: s.entryCount })}</span>
+							{s.clipped && (
+								<span
+									className="px-1.5 py-0.5 rounded"
+									style={{ background: "var(--warning-bg, rgba(234,179,8,0.12))", color: "#eab308" }}
+									data-testid={`curation-summary-clipped-${s.docKey}`}
+								>
+									{t("curation.detailClipped")}
+								</span>
+							)}
+							{s.droppedCount > 0 && (
+								<span
+									className="px-1.5 py-0.5 rounded"
+									style={{ background: "var(--surface-hover)", color: "var(--text-tertiary)" }}
+									data-testid={`curation-summary-dropped-${s.docKey}`}
+								>
+									{t("curation.detailDropped", { count: s.droppedCount })}
+								</span>
+							)}
 						</div>
-						<BeforeAfter before={p.before} after={p.after} />
+						<BeforeAfter before={s.before} after={s.after} />
 					</div>
 				))
 			)}
-			{sectionTitle(t("curation.detailKnowledge", { count: knowledgeCount }))}
-			{knowledgeCount === 0 ? (
-				<span style={muted}>{t("curation.detailUnchanged")}</span>
-			) : (
-				<ul className="m-0 p-0 list-none space-y-1">
-					{k.added.map((x) => (
-						<li key={`a-${x.id}`}><span style={{ color: "#4ade80" }}>＋</span> {x.title}</li>
-					))}
-					{k.updated.map((x) => (
-						<li key={`u-${x.id}`}><span style={{ color: "#60a5fa" }}>～</span> {x.title}</li>
-					))}
-					{k.invalidated.map((x) => (
-						<li key={`i-${x.id}`}>
-							<span style={{ color: "#f87171" }}>－</span> {x.title}
-							<span style={muted}>（{x.reason}{x.replacedBy ? ` → ${x.replacedBy}` : ""}）</span>
-						</li>
-					))}
-					{k.merged.map((x) => (
-						<li key={`m-${x.id}`}>
-							<span style={{ color: "#eab308" }}>⇉</span> {x.title}
-							<span style={muted}>（{t("curation.detailMergedFrom", { count: x.fromIds.length })}）</span>
-						</li>
-					))}
-				</ul>
-			)}
-			{detail.held && (
+			{detail.failed.length > 0 && (
 				<>
-					{sectionTitle(t("curation.detailHeldProposal"))}
-					{preBox(JSON.stringify(detail.held.proposal, null, 2))}
+					{sectionTitle(t("curation.detailFailed", { count: detail.failed.length }))}
+					<ul className="m-0 p-0 list-none space-y-1" data-testid="curation-run-detail-failed">
+						{detail.failed.map((f) => (
+							<li key={f.docKey} style={{ color: "var(--text-secondary)" }}>
+								<span style={{ color: "#f87171" }}>✕</span> {f.label}：{f.error}
+							</li>
+						))}
+					</ul>
 				</>
 			)}
-			{detail.rejectedOps.length > 0 && (
+			{detail.windowEmpty.length > 0 && (
 				<>
-					{sectionTitle(t("curation.detailRejected", { count: detail.rejectedOps.length }))}
-					<ul className="m-0 p-0 list-none space-y-1">
-						{detail.rejectedOps.map((r, i) => (
-							<li key={i} style={{ color: "var(--text-secondary)" }}>
-								<span style={{ color: "#f87171" }}>✕</span> {r.op} · {r.reason}
-							</li>
+					{sectionTitle(t("curation.detailWindowEmpty", { count: detail.windowEmpty.length }))}
+					<ul className="m-0 p-0 list-none space-y-1" data-testid="curation-run-detail-window-empty">
+						{detail.windowEmpty.map((k) => (
+							<li key={k} style={{ color: "var(--text-secondary)" }}>{k}</li>
 						))}
 					</ul>
 				</>
@@ -742,7 +696,7 @@ function RunDetailBody({ detail }: { detail: MemoryCurationRunDetail }) {
 	);
 }
 
-/** 修订前后对比：画像 / 各项目摘要（按 docKey 分块）+ 知识变更清单 */
+/** 修订前后对比：只展示有变化的摘要文档（按 docKey 分块）；零散条目永不被回滚触碰，无知识变更段 */
 function RevisionDiffView({ diff, testId }: { diff: MemoryCurationRevisionDiff; testId: string }) {
 	const { t } = useTranslation();
 	const labelOf = (d: { docKey: string }) => {
@@ -752,53 +706,29 @@ function RevisionDiffView({ diff, testId }: { diff: MemoryCurationRevisionDiff; 
 		if (d.docKey.endsWith(":notes")) return t("curation.docProjectNotes");
 		return d.docKey;
 	};
-	// 只展示有变化的文档（docsChanged），after 优先、before 补缺
 	const changed = new Set(diff.docsChanged);
 	const docs = [...diff.after.docs, ...diff.before.docs.filter((b) => !diff.after.docs.some((a) => a.docKey === b.docKey))].filter(
 		(d) => changed.has(d.docKey),
 	);
-	const c = diff.knowledgeChanges;
-	const knowledgeCount = c.added.length + c.updated.length + c.invalidated.length + c.removed.length;
 	const muted = { color: "var(--text-tertiary)" } as const;
 	return (
 		<div className="p-2.5 mb-1.5 rounded-md text-[11px] border border-hairline" style={{ background: "var(--surface)" }} data-testid={testId}>
-			{docs.length === 0 && knowledgeCount === 0 ? (
+			{docs.length === 0 ? (
 				<span style={muted}>{t("curation.detailUnchanged")}</span>
 			) : (
-				<>
-					{docs.map((d) => {
-						const before = diff.before.docs.find((x) => x.docKey === d.docKey)?.content ?? "";
-						// 后态只认 after 快照：已删文档（只在 before 里）后态为空 → 显示「—」，不能拿前态内容充当
-						const after = diff.after.docs.find((x) => x.docKey === d.docKey)?.content ?? "";
-						return (
-							<div key={d.docKey} className="mb-2">
-								<div className="text-[10px] mb-1" style={{ color: "var(--text-secondary)" }}>
-									{labelOf(d)}
-								</div>
-								<BeforeAfter before={before} after={after} />
+				docs.map((d) => {
+					const before = diff.before.docs.find((x) => x.docKey === d.docKey)?.content ?? "";
+					// 后态只认 after 快照：已删文档（只在 before 里）后态为空 → 显示「—」
+					const after = diff.after.docs.find((x) => x.docKey === d.docKey)?.content ?? "";
+					return (
+						<div key={d.docKey} className="mb-2">
+							<div className="text-[10px] mb-1" style={{ color: "var(--text-secondary)" }}>
+								{labelOf(d)}
 							</div>
-						);
-					})}
-					{knowledgeCount > 0 && (
-						<>
-							{sectionTitle(t("curation.detailKnowledge", { count: knowledgeCount }))}
-							<ul className="m-0 p-0 list-none space-y-1">
-								{c.added.map((x) => (
-									<li key={`a-${x.id}`}><span style={{ color: "#4ade80" }}>＋</span> {x.title}</li>
-								))}
-								{c.updated.map((x) => (
-									<li key={`u-${x.id}`}><span style={{ color: "#60a5fa" }}>～</span> {x.title} · {t("curation.detailUpdated")}</li>
-								))}
-								{c.invalidated.map((x) => (
-									<li key={`i-${x.id}`}><span style={{ color: "#f87171" }}>－</span> {x.title} <span style={muted}>（{x.reason}）</span></li>
-								))}
-								{c.removed.map((x) => (
-									<li key={`r-${x.id}`}><span style={muted}>⊘</span> {x.title} · {t("curation.detailRemoved")}</li>
-								))}
-							</ul>
-						</>
-					)}
-				</>
+							<BeforeAfter before={before} after={after} />
+						</div>
+					);
+				})
 			)}
 		</div>
 	);

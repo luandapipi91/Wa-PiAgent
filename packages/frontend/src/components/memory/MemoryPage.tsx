@@ -438,6 +438,45 @@ export function MemoryPage() {
 									onChange={(v) => setConfigValue({ policyEnabled: v })}
 								/>
 							</label>
+							{/* 摘要窗口：0–30 天整数，0 = 不限；失焦/回车且值合法且与当前不同才保存 */}
+							<div className="flex flex-col gap-1" data-testid="memory-summary-window-row">
+								<label className="flex items-center justify-between gap-2">
+									<span className="text-[calc(12px*var(--font-scale))] text-primary">
+										{t("memory.summaryWindowLabel")}
+									</span>
+									<input
+										type="number"
+										min={0}
+										max={30}
+										step={1}
+										key={config?.summaryWindowDays ?? 7}
+										defaultValue={config?.summaryWindowDays ?? 7}
+										data-testid="memory-summary-window-input"
+										className="w-16 px-1.5 py-0.5 rounded text-right text-[calc(12px*var(--font-scale))]"
+										style={{
+											background: "var(--surface)",
+											color: "var(--text-primary)",
+											border: "1px solid var(--hairline)",
+										}}
+										onBlur={(e) => {
+											const raw = e.currentTarget.value.trim();
+											const n = Number(raw);
+											const current = config?.summaryWindowDays ?? 7;
+											if (raw !== "" && Number.isInteger(n) && n >= 0 && n <= 30) {
+												if (n !== current) setConfigValue({ summaryWindowDays: n });
+											} else {
+												e.currentTarget.value = String(current);
+											}
+										}}
+										onKeyDown={(e) => {
+											if (e.key === "Enter") e.currentTarget.blur();
+										}}
+									/>
+								</label>
+								<span className="text-[calc(10px*var(--font-scale))]" style={{ color: "var(--text-tertiary)" }}>
+									{t("memory.summaryWindowHint")}
+								</span>
+							</div>
 						</div>
 					)}
 				</div>

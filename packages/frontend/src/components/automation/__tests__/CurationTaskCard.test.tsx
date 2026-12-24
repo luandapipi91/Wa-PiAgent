@@ -25,8 +25,7 @@ function statusDataInit(): MemoryCurationStatusPayload {
 		lastError: null,
 		prompts: {
 			version: "v1",
-			extraction: "EXTRACT_PROMPT_TEXT",
-			consolidation: "CONSOLIDATE_PROMPT_TEXT",
+			summary: "SUMMARY_PROMPT_TEXT",
 		},
 	};
 }
@@ -187,13 +186,15 @@ describe("CurationTaskCard", () => {
 		expect(apiPutMock.mock.calls.some((c) => c[1]?.model === null)).toBe(false);
 	});
 
-	test("点开提示词只读区：能看到两段提示词全文，容器内无编辑控件", async () => {
+	test("点开提示词只读区：能看到摘要提示词全文，容器内无编辑控件", async () => {
 		const card = await renderCard();
 		// 折叠态：全文不可见
-		expect(screen.queryByText("EXTRACT_PROMPT_TEXT")).toBeNull();
+		expect(screen.queryByText("SUMMARY_PROMPT_TEXT")).toBeNull();
 		fireEvent.click(screen.getByTestId("curation-prompts-toggle"));
-		await screen.findByText("EXTRACT_PROMPT_TEXT");
-		expect(screen.getByText("CONSOLIDATE_PROMPT_TEXT")).toBeTruthy();
+		await screen.findByText("SUMMARY_PROMPT_TEXT");
+		expect(screen.getByTestId("curation-prompt-summary")).toBeTruthy();
+		expect(screen.queryByTestId("curation-prompt-extraction")).toBeNull();
+		expect(screen.queryByTestId("curation-prompt-consolidation")).toBeNull();
 		const editable = card.querySelectorAll(
 			"input, textarea, [contenteditable='true'], [contenteditable='']",
 		);
@@ -364,28 +365,36 @@ test("运行历史每条都显示处理会话数与 token 消耗（含失败运�
 // ===== 2026-12-23 后续改进：运行产出明细弹窗 / 修订前后对比 =====
 
 const sampleDetail = {
-	extractedSessions: [{ sessionId: "s1", title: "会话一", projectId: "p1", summary: "做了记忆整理改进" }],
-	profile: { before: "旧画像", after: "新画像" },
-	projectSummaries: [{ projectId: "p1", projectName: "项目一", before: "旧摘要", after: "新摘要" }],
-	knowledge: {
-		added: [{ id: "k3", title: "新增知识", projectId: "p1" }],
-		updated: [{ id: "k1", title: "更新知识", projectId: "p1" }],
-		invalidated: [{ id: "k2", title: "失效知识", projectId: "p1", reason: "被取代", replacedBy: "新增知识" }],
-		merged: [],
-	},
-	held: null,
-	rejectedOps: [{ op: "add", index: 1, reason: "add 的 projectId 不在本次整理范围：proj-ghost" }],
+	summaries: [
+		{
+			docKey: "global:profile",
+			scope: "global" as const,
+			projectId: null,
+			label: "全局",
+			entryCount: 5,
+			before: "旧画像",
+			after: "新画像",
+			clipped: true,
+			droppedCount: 0,
+		},
+		{
+			docKey: "project:p1:summary",
+			scope: "project" as const,
+			projectId: "p1",
+			label: "项目一",
+			entryCount: 2,
+			before: "旧摘要",
+			after: "新摘要",
+			clipped: false,
+			droppedCount: 1,
+		},
+	],
+	failed: [{ docKey: "project:p2:summary", label: "项目二", error: "模型调用失败：boom" }],
+	windowEmpty: ["project:p3:summary"],
 };
-const emptyDetail = {
-	extractedSessions: [],
-	profile: null,
-	projectSummaries: [],
-	knowledge: { added: [], updated: [], invalidated: [], merged: [] },
-	held: null,
-	rejectedOps: [],
-};
+const emptyDetail = { summaries: [], failed: [], windowEmpty: [] };
 
-test("运行历史每条有「查看产出」；点开弹窗显示提取会话 / 画像前后 / 知识增删改 / 被拒 op", async () => {
+test("查看产出：显示每份摘要的原料条数 / 前后 / 已截断 / 已裁条目，失败组与窗口内无条目分组", async () => {
 	runsData = [
 		{
 			id: "run-ok",
@@ -393,7 +402,7 @@ test("运行历史每条有「查看产出」；点开弹窗显示提取会话 /
 			startedAt: 1_700_000_100_000,
 			finishedAt: 1_700_000_160_000,
 			status: "ok",
-			sessionsProcessed: 1,
+			sessionsProcessed: 7,
 			tokensIn: 1,
 			tokensOut: 1,
 			model: "m",
@@ -406,46 +415,17 @@ test("运行历史每条有「查看产出」；点开弹窗显示提取会话 /
 	await renderCard();
 	fireEvent.click(screen.getByTestId("curation-run-detail-run-ok"));
 	const modal = await screen.findByTestId("curation-run-detail-modal");
-	expect(modal.textContent).toContain("会话一");
-	expect(modal.textContent).toContain("做了记忆整理改进");
-	expect(modal.textContent).toContain("旧画像");
-	expect(modal.textContent).toContain("新画像");
-	expect(modal.textContent).toContain("旧摘要");
-	expect(modal.textContent).toContain("新摘要");
-	expect(modal.textContent).toContain("新增知识");
-	expect(modal.textContent).toContain("更新知识");
-	expect(modal.textContent).toContain("失效知识");
-	expect(modal.textContent).toContain("被取代");
-	expect(modal.textContent).toContain("proj-ghost");
-});
-
-test("held 运行的产出弹窗标「已暂缓」并展示提案", async () => {
-	runsData = [
-		{
-			id: "run-held",
-			trigger: "timer",
-			startedAt: 1_700_000_100_000,
-			finishedAt: 1_700_000_160_000,
-			status: "held",
-			sessionsProcessed: 1,
-			tokensIn: 1,
-			tokensOut: 1,
-			model: "m",
-			promptVersion: "v1",
-			revisionId: null,
-			error: "改动过大已暂缓：失效 2 条超过活跃知识 2 条的 30%",
-			detail: {
-				...emptyDetail,
-				extractedSessions: [{ sessionId: "s1", title: "会话一", projectId: "p1", summary: "摘要" }],
-				held: { proposal: { profile: { content: "提案画像", sources: ["s1"] }, project_summaries: [], knowledge_ops: [] }, reason: "改动过大已暂缓" },
-			},
-		},
-	];
-	await renderCard();
-	fireEvent.click(screen.getByTestId("curation-run-detail-run-held"));
-	const modal = await screen.findByTestId("curation-run-detail-modal");
-	expect(screen.getByTestId("curation-run-detail-held").textContent).toContain("已暂缓");
-	expect(modal.textContent).toContain("提案画像");
+	const text = modal.textContent ?? "";
+	expect(text).toContain("5 条");
+	expect(text).toContain("旧画像");
+	expect(text).toContain("新画像");
+	expect(text).toContain("已截断");
+	expect(text).toContain("已丢弃 1 条最旧");
+	expect(text).toContain("旧摘要");
+	expect(text).toContain("新摘要");
+	expect(text).toContain("boom");
+	expect(text).toContain("窗口内无条目");
+	expect(text).toContain("project:p3:summary");
 });
 
 test("旧记录 detail 为 null 时产出弹窗显示无明细提示", async () => {
@@ -490,25 +470,14 @@ test("修订历史 kind 显示中文；每条可展开前后对比（画像 / �
 							{ docKey: "global:profile", scope: "global", projectId: null, content: "画像前" },
 							{ docKey: "project:p1:summary", scope: "project", projectId: "p1", content: "摘要前" },
 						],
-						knowledge: [{ id: "k1", title: "知识前", content: "前", projectId: "p1", tags: "[]", invalidatedAt: null, invalidatedReason: null }],
 					},
 					after: {
 						docs: [
 							{ docKey: "global:profile", scope: "global", projectId: null, content: "画像后" },
 							{ docKey: "project:p1:summary", scope: "project", projectId: "p1", content: "摘要后" },
 						],
-						knowledge: [
-							{ id: "k1", title: "知识后", content: "后", projectId: "p1", tags: "[]", invalidatedAt: null, invalidatedReason: null },
-							{ id: "k2", title: "新增知识", content: "新", projectId: "p1", tags: "[]", invalidatedAt: 999, invalidatedReason: "过时" },
-						],
 					},
 					docsChanged: ["global:profile", "project:p1:summary"],
-					knowledgeChanges: {
-						added: [{ id: "k2", title: "新增知识", projectId: "p1" }],
-						updated: [{ id: "k1", title: "知识后", projectId: "p1" }],
-						invalidated: [],
-						removed: [],
-					},
 				},
 			});
 		}
@@ -529,8 +498,7 @@ test("修订历史 kind 显示中文；每条可展开前后对比（画像 / �
 	expect(diff.textContent).toContain("画像后");
 	expect(diff.textContent).toContain("摘要前");
 	expect(diff.textContent).toContain("摘要后");
-	expect(diff.textContent).toContain("新增知识");
-	expect(diff.textContent).toContain("更新");
+	expect(screen.queryByText(/知识条目/)).toBeNull();
 });
 
 test("删除摘要的修订（kind=manual）：列表显示「手动删除」；已删文档「修订前」为原文、「修订后」为空（—）", async () => {
@@ -547,12 +515,10 @@ test("删除摘要的修订（kind=manual）：列表显示「手动删除」；
 					kind: "manual",
 					before: {
 						docs: [{ docKey: "project:p1:summary", scope: "project", projectId: "p1", content: "删前摘要正文" }],
-						knowledge: [],
 					},
 					// 文档已删、尚未重新生成：后态没有该文档
-					after: { docs: [], knowledge: [] },
+					after: { docs: [] },
 					docsChanged: ["project:p1:summary"],
-					knowledgeChanges: { added: [], updated: [], invalidated: [], removed: [] },
 				},
 			});
 		}
