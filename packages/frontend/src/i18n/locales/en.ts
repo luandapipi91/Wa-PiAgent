@@ -795,6 +795,7 @@ const en = {
 		notesSave: "Save",
 		notesSaveError: "Save failed, please try again",
 		notesMeter: "{{used}} / {{limit}} used · ~{{remaining}} chars left in injection budget",
+		docTimes: "Created {{created}} · Updated {{updated}}",
 		notesOverLimit: "{{used}} / {{limit}} · over the limit, cannot save",
 		summaryWindowLabel: "Summary window",
 		summaryWindowHint: "days (1–30, default 14)",

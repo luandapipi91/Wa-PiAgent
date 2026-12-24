@@ -46,6 +46,14 @@ export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
 				<span className="text-[calc(11px*var(--font-scale))] font-bold text-primary">
 					{t("memory.projectPanelTitle")}
 				</span>
+				{docs?.project?.summary && docs.project.summaryCreatedAt != null && docs.project.summaryUpdatedAt != null && (
+					<span className="text-[calc(10px*var(--font-scale))] text-tertiary" data-testid="project-summary-times">
+						{t("memory.docTimes", {
+							created: new Date(docs.project.summaryCreatedAt).toLocaleString("zh-CN"),
+							updated: new Date(docs.project.summaryUpdatedAt).toLocaleString("zh-CN"),
+						})}
+					</span>
+				)}
 			</div>
 			{/* 自动整理正文：只读；可删除（只删除，不触发重建；项目备注不受影响） */}
 			{docs?.project?.summary ? (

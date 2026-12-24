@@ -124,7 +124,7 @@ beforeEach(() => {
 			return {
 				type: "memory:docs:get",
 				docs: {
-					global: { profile: "", notes: "" },
+					global: { profile: "", notes: "", profileCreatedAt: null, profileUpdatedAt: null },
 					project: null,
 				},
 			};
@@ -590,8 +590,8 @@ test("更多菜单含摘要窗口输入：默认显示 14；改为 20 失焦 →
 const docsResponse = {
 	type: "memory:docs:get",
 	docs: {
-		global: { profile: "全局画像自动正文", notes: "用户备注甲" },
-		project: { summary: "项目摘要自动正文", notes: "项目备注乙" },
+		global: { profile: "全局画像自动正文", notes: "用户备注甲", profileCreatedAt: 1_700_000_000_000, profileUpdatedAt: 1_700_000_100_000 },
+		project: { summary: "项目摘要自动正文", notes: "项目备注乙", summaryCreatedAt: 1_700_000_000_000, summaryUpdatedAt: 1_700_000_200_000 },
 	},
 };
 
@@ -935,7 +935,7 @@ test("画像面板：有正文时显示「删除」；确认后只 POST docs/res
 		if (url.includes("/docs")) {
 			return {
 				type: "memory:docs:get",
-				docs: { global: { profile: profileAfterReset, notes: "用户备注甲" }, project: null },
+				docs: { global: { profile: profileAfterReset, notes: "用户备注甲", profileCreatedAt: null, profileUpdatedAt: null }, project: null },
 			};
 		}
 		return null;
@@ -967,4 +967,29 @@ test("项目摘要面板：删除时 POST docs/reset 带 scope=project + project
 	expect(typeof resetCall[1].projectId).toBe("string");
 	expect(postMock.mock.calls.map((c) => c[0])).not.toContain("/api/memories/curation/run");
 	expect(panel).toBeTruthy();
+});
+
+test("画像面板显示创建于 / 更新于（来自 memory:docs 的时间字段）", async () => {
+	mockWithPanelData();
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+	const times = await screen.findByTestId("profile-summary-times");
+	const text = times.textContent ?? "";
+	expect(text).toContain("创建于");
+	expect(text).toContain("更新于");
+	expect(text).toContain(new Date(1_700_000_000_000).toLocaleString("zh-CN"));
+	expect(text).toContain(new Date(1_700_000_100_000).toLocaleString("zh-CN"));
+});
+
+test("项目摘要面板显示创建于 / 更新于", async () => {
+	mockWithPanelData();
+	useMemoryStore.setState({ memoryScope: "project" });
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+	const times = await screen.findByTestId("project-summary-times");
+	const text = times.textContent ?? "";
+	expect(text).toContain("创建于");
+	expect(text).toContain("更新于");
+	expect(text).toContain(new Date(1_700_000_000_000).toLocaleString("zh-CN"));
+	expect(text).toContain(new Date(1_700_000_200_000).toLocaleString("zh-CN"));
 });

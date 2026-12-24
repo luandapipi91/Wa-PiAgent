@@ -878,3 +878,30 @@ test("手动运行同样跳过无变动组；指定生成组时 skipped 明细�
   expect(onlyGlobal.detail!.skipped.map((s) => s.docKey)).toEqual(["global:profile"]);
   expect(onlyGlobal.detail!.windowEmpty).toEqual([]);
 });
+
+test("getDocs：返回全局画像 / 项目摘要的创建与更新时间（未生成时 null）；写备注不动画像时间", async () => {
+  const h = await makeHarness();
+  seedProjectStore(h);
+  const rid = await registryIdOf(h);
+  const before = await h.svc.getDocs("proj-1");
+  expect(before.global.profileCreatedAt).toBeNull();
+  expect(before.global.profileUpdatedAt).toBeNull();
+  expect(before.project!.summaryCreatedAt).toBeNull();
+  expect(before.project!.summaryUpdatedAt).toBeNull();
+  seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "画像条目", createdAt: BASE_NOW - 100 });
+  seedEntry(h, { id: "a1", kind: "knowledge", scope: "project", projectId: rid, content: "项目条目", createdAt: BASE_NOW - 90 });
+  const responder = (req: CurationModelRequest) => (req.user.includes("摘要对象：全局") ? "全局摘要" : "项目摘要");
+  h.fake.responses.push(responder, responder);
+  await h.svc.runNow("manual");
+  const after = await h.svc.getDocs("proj-1");
+  expect(after.global.profile).toBe("全局摘要");
+  expect(after.global.profileCreatedAt).toBeGreaterThan(0);
+  expect(after.global.profileUpdatedAt).toBe(after.global.profileCreatedAt);
+  expect(after.project!.summary).toBe("项目摘要");
+  expect(after.project!.summaryCreatedAt).toBeGreaterThan(0);
+  expect(after.project!.summaryUpdatedAt).toBe(after.project!.summaryCreatedAt);
+  await h.svc.setNotes("global", undefined, "备注");
+  const notes = await h.svc.getDocs("proj-1");
+  expect(notes.global.notes).toBe("备注");
+  expect(notes.global.profileUpdatedAt).toBe(after.global.profileUpdatedAt);
+});

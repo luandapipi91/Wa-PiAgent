@@ -336,11 +336,25 @@ export interface MemoryTimelineItem {
   updatedAt: number;
 }
 
-/** 摘要文档读取面（GET /api/memories/docs）：自动正文 + 用户备注 */
+/** 摘要文档读取面（GET /api/memories/docs）：自动正文 + 用户备注 + 摘要创建/更新时间 */
 export interface MemoryDocsPayload {
-  global: { profile: string; notes: string };
+  global: {
+    profile: string;
+    notes: string;
+    /** 全局画像首次生成时间（未生成为 null） */
+    profileCreatedAt: number | null;
+    /** 全局画像最近一次生成时间（未生成为 null） */
+    profileUpdatedAt: number | null;
+  };
   /** projectId 缺失或不可解析时为 null */
-  project: { summary: string; notes: string } | null;
+  project: {
+    summary: string;
+    notes: string;
+    /** 项目摘要首次生成时间（未生成为 null） */
+    summaryCreatedAt: number | null;
+    /** 项目摘要最近一次生成时间（未生成为 null） */
+    summaryUpdatedAt: number | null;
+  } | null;
 }
 
 // ---- 前端 → kernel ----

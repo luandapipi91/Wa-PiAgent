@@ -787,7 +787,10 @@ test("注入 fake curationService：REST 全端点分发到 service 方法并回
 		},
 		getDocs: async (projectId?: string) => {
 			calls.push(`getDocs:${projectId ?? ""}`);
-			return { global: { profile: "", notes: "" }, project: null };
+			return {
+				global: { profile: "", notes: "", profileCreatedAt: null, profileUpdatedAt: null },
+				project: null,
+			};
 		},
 		setNotes: async (
 			scope: string,
@@ -867,7 +870,10 @@ test("注入 fake curationService：REST 全端点分发到 service 方法并回
 		expect(res.status).toBe(200);
 		body = await json(res);
 		expect(body.type).toBe("memory:docs:get");
-		expect(body.docs).toEqual({ global: { profile: "", notes: "" }, project: null });
+		expect(body.docs).toEqual({
+			global: { profile: "", notes: "", profileCreatedAt: null, profileUpdatedAt: null },
+			project: null,
+		});
 
 		res = await put("/docs/notes", { scope: "global", content: "备注甲" });
 		expect(res.status).toBe(200);

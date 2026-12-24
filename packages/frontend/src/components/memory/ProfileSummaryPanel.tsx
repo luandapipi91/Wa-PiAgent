@@ -45,6 +45,14 @@ export function ProfileSummaryPanel() {
 				<span className="text-[calc(11px*var(--font-scale))] font-bold text-primary">
 					{t("memory.profilePanelTitle")}
 				</span>
+				{docs?.global.profile && docs.global.profileCreatedAt != null && docs.global.profileUpdatedAt != null && (
+					<span className="text-[calc(10px*var(--font-scale))] text-tertiary" data-testid="profile-summary-times">
+						{t("memory.docTimes", {
+							created: new Date(docs.global.profileCreatedAt).toLocaleString("zh-CN"),
+							updated: new Date(docs.global.profileUpdatedAt).toLocaleString("zh-CN"),
+						})}
+					</span>
+				)}
 			</div>
 			{/* 自动整理正文：只读；可删除（只删除，不触发重建；用户备注不受影响） */}
 			{docs?.global.profile ? (

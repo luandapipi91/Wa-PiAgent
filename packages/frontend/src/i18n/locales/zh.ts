@@ -773,6 +773,7 @@ const zh = {
 		notesSave: "保存",
 		notesSaveError: "保存失败，请重试",
 		notesMeter: "已用 {{used}} / {{limit}} · 注入剩余额度约 {{remaining}} 字符",
+		docTimes: "创建于 {{created}} · 更新于 {{updated}}",
 		notesOverLimit: "已用 {{used}} / {{limit}} · 超过上限，无法保存",
 		summaryWindowLabel: "摘要窗口",
 		summaryWindowHint: "天（1–30 天，默认 14 天）",

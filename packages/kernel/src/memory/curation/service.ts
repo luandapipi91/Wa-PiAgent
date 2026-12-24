@@ -197,23 +197,35 @@ export class MemoryCurationService {
 		});
 	}
 
-	/** 摘要文档读取面：全局画像/备注 + 当前项目摘要/备注（自动正文，用户备注原文返回） */
+	/** 摘要文档读取面：全局画像/备注 + 当前项目摘要/备注（自动正文，用户备注原文返回；自动摘要带创建/更新时间） */
 	async getDocs(uiProjectId?: string): Promise<{
-		global: { profile: string; notes: string };
-		project: { summary: string; notes: string } | null;
+		global: { profile: string; notes: string; profileCreatedAt: number | null; profileUpdatedAt: number | null };
+		project: {
+			summary: string;
+			notes: string;
+			summaryCreatedAt: number | null;
+			summaryUpdatedAt: number | null;
+		} | null;
 	}> {
-		const doc = (key: string): string => this.store.getDoc(key)?.content ?? "";
+		const profile = this.store.getDoc(DOC_GLOBAL_PROFILE);
+		const globalNotes = this.store.getDoc(DOC_GLOBAL_NOTES);
 		const global = {
-			profile: doc(DOC_GLOBAL_PROFILE),
-			notes: doc(DOC_GLOBAL_NOTES),
+			profile: profile?.content ?? "",
+			notes: globalNotes?.content ?? "",
+			profileCreatedAt: profile?.createdAt ?? null,
+			profileUpdatedAt: profile?.updatedAt ?? null,
 		};
 		const rid = await this.resolveRegistryId(uiProjectId);
 		if (!rid) return { global, project: null };
+		const summary = this.store.getDoc(`project:${rid}:summary`);
+		const projectNotes = this.store.getDoc(`project:${rid}:notes`);
 		return {
 			global,
 			project: {
-				summary: doc(`project:${rid}:summary`),
-				notes: doc(`project:${rid}:notes`),
+				summary: summary?.content ?? "",
+				notes: projectNotes?.content ?? "",
+				summaryCreatedAt: summary?.createdAt ?? null,
+				summaryUpdatedAt: summary?.updatedAt ?? null,
 			},
 		};
 	}
