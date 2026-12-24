@@ -4,6 +4,7 @@ import { createCascadingProjectStore } from "./subagent-cascade-store";
 import { createMemoryAwareProjectStore } from "./memory/curation/project-hooks";
 import { MemoryCurationService } from "./memory/curation/service";
 import { createPiCurationModelRunner } from "./memory/curation/model-adapter";
+import { DEFAULT_SUMMARY_WINDOW_DAYS } from "./memory/curation/constants";
 import { readSessionHistory } from "./session-history";
 import { ProviderStore } from "./provider-store";
 import { syncCompactionOverrides } from "./compaction-overrides";
@@ -1254,6 +1255,10 @@ export async function startKernel(opts?: {
 				loadProviders: () => providerStore.load(),
 			}),
 			loadProviders: () => providerStore.load(),
+			getSummaryWindowDays: async () => {
+				const cfg = await memoryStore.getConfig();
+				return cfg.summaryWindowDays ?? DEFAULT_SUMMARY_WINDOW_DAYS;
+			},
 			readSessionTranscript: (sessionId, ref) =>
 				readCurationTranscript(sessionId, ref, projectStore),
 		});

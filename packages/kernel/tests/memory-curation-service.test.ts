@@ -600,6 +600,17 @@ test("预算随模型上下文：模型 contextWindow 32 000 → 预算 8 000 �
 	expect(h.fake.calls[1]!.user).toContain("e1标记");
 });
 
+test("窗口 0 = 不限：getSummaryWindowDays 返回 0 → 30 天前的条目也进组", async () => {
+	const h = await makeHarness();
+	seedEntry(h, { id: "old30", kind: "profile", scope: "global", content: "30 天前", createdAt: BASE_NOW - 30 * DAY });
+	h.setWindowDays(0);
+	const { groups } = await (h.svc as any).collectSummaryGroups(BASE_NOW);
+	expect(groups.flatMap((g: any) => g.entries.map((e: any) => e.id))).toContain("old30");
+	h.setWindowDays(7);
+	const { groups: g7 } = await (h.svc as any).collectSummaryGroups(BASE_NOW);
+	expect(g7.flatMap((g: any) => g.entries.map((e: any) => e.id))).not.toContain("old30");
+});
+
 // ---- resetDoc（删除摘要并重新生成；任务 8 收尾移除 regenerateDocs 标记） ----
 
 test("resetDoc：删除画像文档 → 行消失、标记待重生成、合并游标清空、记一版 manual 修订；notes 不可删", async () => {

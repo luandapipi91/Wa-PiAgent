@@ -216,6 +216,19 @@ test("PUT /api/memories/config 白名单透传 semanticEnabled / policyEnabled",
 	]);
 });
 
+test("PUT /api/memories/config 透传 summaryWindowDays", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(
+		new Request("http://x/api/memories/config", {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ summaryWindowDays: 14 }),
+		}),
+	);
+	expect(seen).toHaveLength(1);
+	expect((seen[0] as any).summaryWindowDays).toBe(14);
+});
+
 test("既有记忆路由未被改动：list / purge 仍映射原事件", async () => {
 	const { r, seen } = makeRecordingRouter();
 	await r.handle(new Request("http://x/api/memories?projectId=p1"));

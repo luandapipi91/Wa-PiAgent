@@ -1106,6 +1106,30 @@ test("listInstructions 全局和祖先目录可同时返回多个指令文件", 
 
 // ===== getConfig / setConfig =====
 
+test("normalizeSummaryWindowDays：0/7/30 原值；31、-1、3.7、NaN、字符串、undefined → 7", async () => {
+  const { normalizeSummaryWindowDays } = await import("../src/memory-store");
+  expect(normalizeSummaryWindowDays(0)).toBe(0);
+  expect(normalizeSummaryWindowDays(7)).toBe(7);
+  expect(normalizeSummaryWindowDays(30)).toBe(30);
+  for (const bad of [31, -1, 3.7, NaN, "7", undefined, null]) {
+    expect(normalizeSummaryWindowDays(bad)).toBe(7);
+  }
+});
+
+test("config 读写 summaryWindowDays：缺省 7；写 0 后读回 0；写 99 回落 7；不影响其他字段", async () => {
+  const store = makeStore();
+  expect((await store.getConfig()).summaryWindowDays).toBe(7);
+  await store.setConfig({ summaryWindowDays: 0, reviewEnabled: false });
+  let cfg = await store.getConfig();
+  expect(cfg.summaryWindowDays).toBe(0);
+  expect(cfg.reviewEnabled).toBe(false);
+  await store.setConfig({ summaryWindowDays: 99 });
+  cfg = await store.getConfig();
+  expect(cfg.summaryWindowDays).toBe(7);
+  expect(cfg.reviewEnabled).toBe(false);
+});
+
+
 const HERMES_CONFIG_FILE = "hermes-memory-config.json";
 
 test("getConfig 文件不存在时返回默认值", async () => {

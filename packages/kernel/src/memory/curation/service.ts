@@ -63,8 +63,8 @@ export interface CurationServiceDeps {
 	projectStore: ProjectStore;
 	modelRunner: CurationModelRunner;
 	loadProviders: () => Promise<ModelProvider[]>;
-	/** 摘要窗口天数（0 = 不限；由任务 6 接入可配置值，缺省 DEFAULT_SUMMARY_WINDOW_DAYS） */
-	getSummaryWindowDays?: () => Promise<number>;
+	/** 摘要窗口天数（0 = 不限；记忆配置 summaryWindowDays 归一后的值） */
+	getSummaryWindowDays: () => Promise<number>;
 	readSessionTranscript: (
 		sessionId: string,
 		ref: string,
@@ -591,10 +591,8 @@ export class MemoryCurationService {
 
 	/** 摘要窗口天数：deps 未注入时用默认值 7 */
 	private async summaryWindowDays(): Promise<number> {
-		const raw = this.deps.getSummaryWindowDays
-			? await this.deps.getSummaryWindowDays()
-			: DEFAULT_SUMMARY_WINDOW_DAYS;
-		return Number.isInteger(raw) && raw >= 0 ? raw : DEFAULT_SUMMARY_WINDOW_DAYS;
+		const raw = await this.deps.getSummaryWindowDays();
+		return Number.isInteger(raw) && raw >= 0 && raw <= 30 ? raw : DEFAULT_SUMMARY_WINDOW_DAYS;
 	}
 
 	/**

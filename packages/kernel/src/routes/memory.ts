@@ -224,6 +224,7 @@ export const registerMemoryRoutes: RouteRegistrar = (
       memoryPolicyStyle: b.memoryPolicyStyle,
       policyEnabled: b.policyEnabled,
       semanticEnabled: b.semanticEnabled,
+      summaryWindowDays: b.summaryWindowDays,
     });
   });
 };

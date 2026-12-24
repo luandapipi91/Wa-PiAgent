@@ -86,6 +86,8 @@ export interface MemoryConfig {
   policyEnabled?: boolean;
   /** 是否启用本地语义检索（默认 true；模型或扩展不可用时自动降级） */
   semanticEnabled?: boolean;
+  /** 摘要窗口天数（0–30；0 = 不限；缺省/非法回落 7） */
+  summaryWindowDays?: number;
 }
 
 /** 归档 sidecar 结构 */
@@ -164,6 +166,8 @@ export interface MemoryConfigSetEvent {
   policyEnabled?: boolean;
   /** 是否启用本地语义检索（缺省 true；false 时 memory_search 只走词法） */
   semanticEnabled?: boolean;
+  /** 摘要窗口天数（0–30；0 = 不限；缺省/非法回落 7） */
+  summaryWindowDays?: number;
 }
 
 // kernel → 前端

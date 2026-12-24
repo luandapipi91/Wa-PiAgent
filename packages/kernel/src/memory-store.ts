@@ -28,6 +28,7 @@ import { openMemoryDb } from "./memory/db";
 import { MemoryDao, type ListOpts, type MemoryRow } from "./memory/dao";
 import { searchCuratedMemory } from "./memory/curation/search";
 import { scheduleIndexPendingMemories } from "./memory/vector-index";
+import { DEFAULT_SUMMARY_WINDOW_DAYS, SUMMARY_WINDOW_MAX_DAYS } from "./memory/curation/constants";
 import { resolveProjectKey } from "./memory/projects";
 
 const HERMES_CONFIG_FILE = "hermes-memory-config.json";
@@ -79,6 +80,13 @@ function parseTagsJson(raw: string): string[] {
   } catch {
     return [];
   }
+}
+
+/** 摘要窗口天数合法值：0..30 的整数 → 原值；其余（含非数字/小数/越界/undefined/null）→ 默认 7 */
+export function normalizeSummaryWindowDays(v: unknown): number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= SUMMARY_WINDOW_MAX_DAYS
+    ? v
+    : DEFAULT_SUMMARY_WINDOW_DAYS;
 }
 
 export class MemoryStore {
@@ -423,6 +431,7 @@ export class MemoryStore {
         // 策略注入默认开；老配置无该字段时也视为开
         policyEnabled: data.policyEnabled ?? true,
         semanticEnabled: data.semanticEnabled ?? true,
+        summaryWindowDays: normalizeSummaryWindowDays(data.summaryWindowDays),
       };
     } catch {
       return {
@@ -430,6 +439,7 @@ export class MemoryStore {
         memoryPolicyStyle: "full",
         policyEnabled: true,
         semanticEnabled: true,
+        summaryWindowDays: DEFAULT_SUMMARY_WINDOW_DAYS,
       };
     }
   }
@@ -440,6 +450,7 @@ export class MemoryStore {
     memoryPolicyStyle?: "full" | "compact" | "none";
     policyEnabled?: boolean;
     semanticEnabled?: boolean;
+    summaryWindowDays?: number;
   }): Promise<void> {
     const configPath = join(this.opts.waPiDir, HERMES_CONFIG_FILE);
     let existing: Record<string, unknown> = {};
@@ -456,6 +467,8 @@ export class MemoryStore {
       existing.policyEnabled = opts.policyEnabled;
     if (opts.semanticEnabled !== undefined)
       existing.semanticEnabled = opts.semanticEnabled;
+    if (opts.summaryWindowDays !== undefined)
+      existing.summaryWindowDays = normalizeSummaryWindowDays(opts.summaryWindowDays);
     await mkdir(this.opts.waPiDir, { recursive: true });
     await writeFile(configPath, JSON.stringify(existing, null, 2), "utf8");
   }
