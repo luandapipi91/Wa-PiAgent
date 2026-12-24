@@ -15,6 +15,7 @@ export function ProfileSummaryPanel() {
 	const fetchDocs = useMemoryStore((s) => s.fetchDocs);
 	const notesSaveState = useMemoryStore((s) => s.notesSaveState);
 	const regenerating = useMemoryStore((s) => s.regenerating);
+	const regenerateWindowEmpty = useMemoryStore((s) => s.regenerateWindowEmpty);
 	// null = 未开始编辑（跟随 docs.notes）；编辑中用户输入优先，docs 重拉不覆盖草稿
 	const [draft, setDraft] = useState<string | null>(null);
 	const notesValue = draft ?? docs?.global.notes ?? "";
@@ -57,6 +58,13 @@ export function ProfileSummaryPanel() {
 										{docs.global.profile}
 					</p>
 				</div>
+			) : regenerateWindowEmpty === "global" ? (
+				<p
+					className="text-[calc(11px*var(--font-scale))] text-tertiary m-0 mb-3"
+					data-testid="profile-summary-window-empty"
+				>
+					{t("memory.regenerateWindowEmpty")}
+				</p>
 			) : regenerating === "global" ? (
 				<p
 					className="text-[calc(11px*var(--font-scale))] text-tertiary m-0 mb-3"

@@ -156,6 +156,8 @@ interface MemoryState {
   notesSaveState: "saved" | "error" | null;
   /** 删除自动摘要后的「重新生成中」标记：哪个 scope 的摘要被删、正在等整理器重写（面板据此显示进度文案） */
   regenerating: "global" | "project" | null;
+  /** 删除并触发整理后，整理器报告该摘要「窗口内无条目、本次未动」→ 停止轮询并提示（有新条目后下次整理再生） */
+  regenerateWindowEmpty: "global" | "project" | null;
 
   // actions
   /** 拉取记忆配置（开关状态）；列表已由 loadPage 分页状态机驱动，不再走本入口 */
@@ -246,6 +248,7 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
   curationStatus: null,
   notesSaveState: null,
   regenerating: null,
+  regenerateWindowEmpty: null,
 
   // 仅拉记忆配置；列表改由 loadPage 分页状态机驱动（含 kernel 广播降级重拉），
   // 避免存在「调了 load() 等列表」的旧全量死路径
@@ -521,14 +524,35 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
       console.error("[memory] 删除摘要失败:", err);
       return false;
     }
-    set({ regenerating: scope });
+    set({ regenerating: scope, regenerateWindowEmpty: null });
     const target = (d: MemoryDocsPayload | null) =>
       scope === "global" ? d?.global.profile : d?.project?.summary;
     get().fetchDocs(projectId);
     // 立即触发一次整理（后端单飞：已有运行在进行会被跳过，下次定时运行也会补上）
-    void api.post("/api/memories/curation/run").catch((err) => console.error("[memory] 触发整理失败:", err));
-    // 轮询直到摘要重新出现；最多 REGENERATE_MAX_POLLS 次（5 分钟）后放弃提示
     const scopeAtStart = scope;
+    void api
+      .post("/api/memories/curation/run")
+      .then((res: any) => {
+        const windowEmpty = res?.run?.detail?.windowEmpty;
+        if (!Array.isArray(windowEmpty)) return;
+        // 被删的这份摘要在「窗口内无条目、本次未动」列表里 → 不会再被重写，立即结束等待并提示
+        const matched =
+          scopeAtStart === "global"
+            ? windowEmpty.includes("global:profile")
+            : windowEmpty.some(
+                (k: unknown) => typeof k === "string" && k.startsWith("project:") && k.endsWith(":summary"),
+              );
+        if (!matched) return;
+        if (regenerateTimer) {
+          clearInterval(regenerateTimer);
+          regenerateTimer = null;
+        }
+        if (get().regenerating === scopeAtStart) {
+          set({ regenerating: null, regenerateWindowEmpty: scopeAtStart });
+        }
+      })
+      .catch((err) => console.error("[memory] 触发整理失败:", err));
+    // 轮询直到摘要重新出现；最多 REGENERATE_MAX_POLLS 次（5 分钟）后放弃提示
     let polls = 0;
     const timer = setInterval(() => {
       polls++;

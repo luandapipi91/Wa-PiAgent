@@ -17,6 +17,7 @@ export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
 	const fetchDocs = useMemoryStore((s) => s.fetchDocs);
 	const notesSaveState = useMemoryStore((s) => s.notesSaveState);
 	const regenerating = useMemoryStore((s) => s.regenerating);
+	const regenerateWindowEmpty = useMemoryStore((s) => s.regenerateWindowEmpty);
 	const [draft, setDraft] = useState<string | null>(null);
 	const notes = docs?.project?.notes ?? "";
 	const notesValue = draft ?? notes;
@@ -58,6 +59,13 @@ export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
 					{docs.project.summary}
 					</p>
 				</div>
+			) : regenerateWindowEmpty === "project" ? (
+				<p
+					className="text-[calc(11px*var(--font-scale))] text-tertiary m-0 mb-3"
+					data-testid="project-summary-window-empty"
+				>
+					{t("memory.regenerateWindowEmpty")}
+				</p>
 			) : regenerating === "project" ? (
 				<p
 					className="text-[calc(11px*var(--font-scale))] text-tertiary m-0 mb-3"

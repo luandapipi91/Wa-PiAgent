@@ -959,6 +959,53 @@ test("画像面板：有正文时显示「删除并重新生成」；确认后 P
 	void profileAfterReset;
 });
 
+test("删除后整理返回 windowEmpty：立即结束「正在重新生成」并提示窗口内暂无条目", async () => {
+	mockWithPanelData();
+	useMemoryStore.setState({ regenerating: null, regenerateWindowEmpty: null });
+	let profileAfterReset = "全局画像自动正文";
+	getMock.mockImplementation(async (url: string) => {
+		if (url.includes("/config")) return { config: { reviewEnabled: true, memoryPolicyStyle: "full" } };
+		if (url.includes("/docs")) {
+			return {
+				type: "memory:docs:get",
+				docs: { global: { profile: profileAfterReset, notes: "用户备注甲" }, project: null },
+			};
+		}
+		if (url.includes("/instructions")) return { instructions: [] };
+		if (url.includes("/api/memories?")) return pageResponseFor(url);
+		return null;
+	});
+	postMock.mockImplementation(async (url: string) => {
+		if (url === "/api/memories/docs/reset") {
+			profileAfterReset = "";
+			return { ok: true };
+		}
+		if (url === "/api/memories/curation/run") {
+			return {
+				type: "memory:curation:run",
+				run: {
+					id: "run-1",
+					status: "ok",
+					detail: { summaries: [], failed: [], windowEmpty: ["global:profile"] },
+				},
+			};
+		}
+		return { ok: true };
+	});
+	render(<MemoryPage />);
+	await screen.findByTestId("profile-summary-panel");
+	fireEvent.click(screen.getByTestId("profile-summary-reset"));
+	await screen.findByTestId("confirm-dialog");
+	fireEvent.click(screen.getByTestId("confirm-ok"));
+	await waitFor(() => {
+		expect(useMemoryStore.getState().regenerating).toBeNull();
+	});
+	expect(useMemoryStore.getState().regenerateWindowEmpty).toBe("global");
+	await waitFor(() => {
+		expect(screen.getByTestId("profile-summary-window-empty").textContent).toContain("窗口内暂无条目");
+	});
+});
+
 test("项目摘要面板：删除时 POST docs/reset 带 scope=project + projectId", async () => {
 	mockWithPanelData();
 	useMemoryStore.setState({ memoryScope: "project" });
