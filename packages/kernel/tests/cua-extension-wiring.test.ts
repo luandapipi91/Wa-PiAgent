@@ -79,8 +79,15 @@ function setup(opts: {
 	driver?: string;
 	existingServers?: string[];
 	windowControl?: WindowControl;
+	language?: "zh" | "en";
 }) {
 	const root = mkdtempSync(join(tmpdir(), "wa-cua-wire-"));
+	if (opts.language) {
+		writeFileSync(
+			join(root, "settings.json"),
+			JSON.stringify({ language: opts.language }),
+		);
+	}
 	writeLevel(root, opts.level);
 	const env: Record<string, string | undefined> = {
 		HOME: root,
@@ -278,14 +285,14 @@ test("冲突：<rootDir>/mcp.json 含 cua-driver 同样视为占用", () => {
 	}
 });
 
-test("/wa-cua 命令：三档切换写文件+刷新状态条+通知；非法给用法；参数可补全", async () => {
+test("/wa-cua 命令：三档切换写文件+刷新状态条+通知；on 等同 guide；非法给用法；参数可补全", async () => {
 	const s = setup({ level: "auto", driver: DRIVER });
 	try {
 		const { ctx, statuses, notices } = fakeCtx();
 		const h = s.calls.command;
 		expect(
 			h.getArgumentCompletions("").map((i: any) => i.value ?? i.label).sort(),
-		).toEqual(["auto", "guide", "install", "off"]);
+		).toEqual(["auto", "guide", "install", "off", "on"]);
 		await h.handler("guide", ctx);
 		expect(readFileSync(join(s.root, "wa-cua.json"), "utf8")).toBe(
 			'{"level":"guide"}',
@@ -299,8 +306,75 @@ test("/wa-cua 命令：三档切换写文件+刷新状态条+通知；非法给�
 		await h.handler("auto", ctx);
 		expect(statuses.at(-1)?.[1]).toContain("自动化 · 自动");
 		expect(notices.at(-1)).toContain("「自动」");
+		// on 是 guide 的别名：写回 guide、通知也是指导档
+		await h.handler("on", ctx);
+		expect(readFileSync(join(s.root, "wa-cua.json"), "utf8")).toBe(
+			'{"level":"guide"}',
+		);
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 指导");
+		expect(notices.at(-1)).toContain("「指导」");
 		await h.handler("bogus", ctx);
-		expect(notices.at(-1)).toContain("用法：/wa-cua [guide|auto|off|install]");
+		expect(notices.at(-1)).toContain("用法：/wa-cua [on|guide|auto|off|install]");
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("界面语言 en：状态条、命令描述、切换通知、用法提示都用英文（settings.json language=en）", async () => {
+	const s = setup({ level: "auto", driver: DRIVER, language: "en" });
+	try {
+		expect(s.calls.command.description).toContain("on/guide");
+		const { ctx, statuses, notices } = fakeCtx();
+		s.fire("session_start", {}, ctx);
+		expect(statuses.at(-1)?.[1]).toContain("Automation · Auto");
+		await s.calls.command.handler("on", ctx);
+		expect(readFileSync(join(s.root, "wa-cua.json"), "utf8")).toBe(
+			'{"level":"guide"}',
+		);
+		expect(statuses.at(-1)?.[1]).toContain("Automation · Guide");
+		expect(notices.at(-1)).toContain('switched to "Guide"');
+		expect(notices.at(-1)).toContain("will not click or type");
+		await s.calls.command.handler("bogus", ctx);
+		expect(notices.at(-1)).toContain("Usage: /wa-cua [on|guide|auto|off|install]");
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("界面语言 en：/wa-cua 无参说明输出英文当前等级、驱动状态与切换提示", async () => {
+	const s = setup({ level: "off", driver: DRIVER, language: "en" });
+	try {
+		const { ctx, notices } = fakeCtx();
+		await s.calls.command.handler("", ctx);
+		expect(notices.at(-1)).toContain('current level "Off"');
+		expect(notices.at(-1)).toContain(`Driver: ${DRIVER}`);
+		expect(notices.at(-1)).toContain("Switch: /wa-cua [on|guide|auto|off|install]");
+	} finally {
+		s.cleanup();
+		rmSync(DRIVER, { force: true });
+	}
+});
+
+test("settings.json 语言变化 → 无需下一轮对话即按新语言重刷状态条", async () => {
+	const s = setup({ level: "off", driver: DRIVER });
+	try {
+		const { ctx, statuses } = fakeCtx();
+		s.fire("session_start", {}, ctx);
+		expect(statuses.at(-1)?.[1]).toContain("自动化 · 关闭");
+		writeFileSync(
+			join(s.root, "settings.json"),
+			JSON.stringify({ language: "en" }),
+		);
+		const deadline = Date.now() + 3000;
+		while (
+			Date.now() < deadline &&
+			!statuses.some(([, t]) => t?.includes("Automation · Off"))
+		) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		expect(statuses.some(([, t]) => t?.includes("Automation · Off"))).toBe(true);
 	} finally {
 		s.cleanup();
 		rmSync(DRIVER, { force: true });
@@ -314,7 +388,7 @@ test("/wa-cua 无参（驱动缺失）：通知含当前等级、未安装与安
 		await s.calls.command.handler("", ctx);
 		expect(notices.at(-1)).toContain("当前等级「自动」");
 		expect(notices.at(-1)).toContain("手动：irm https://cua.ai/driver/install.ps1 | iex");
-		expect(notices.at(-1)).toContain("切换：/wa-cua [guide|auto|off|install]");
+		expect(notices.at(-1)).toContain("切换：/wa-cua [on|guide|auto|off|install]");
 	} finally {
 		s.cleanup();
 	}
@@ -816,7 +890,7 @@ test("/wa-cua install：进行中提示；否则触发安装并提示「已开�
 	const s = setupInstall({});
 	const { ctx, notices } = fakeCtx();
 	const commandOpts = s.commandOpts();
-	expect(commandOpts.getArgumentCompletions("").map((i: any) => i.value).sort()).toEqual(["auto", "guide", "install", "off"]);
+	expect(commandOpts.getArgumentCompletions("").map((i: any) => i.value).sort()).toEqual(["auto", "guide", "install", "off", "on"]);
 	// 进行中
 	writeInstallProgress(s.root, { state: "installing", startedAt: isoNow(), updatedAt: isoNow(), failures: 0 });
 	await commandOpts.handler("install", ctx);

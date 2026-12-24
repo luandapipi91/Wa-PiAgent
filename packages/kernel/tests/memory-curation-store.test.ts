@@ -83,6 +83,42 @@ test("listDocs：global 与 project 各取各的，不串范围", () => {
   }
 });
 
+test("listRevisions 分页：offset/limit 按时间倒序切片，countRevisions 返回总数；无参仍返回全部", () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    const ids: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const id = store.createRevision(i % 2 ? "manual" : "consolidation");
+      // createRevision 用 Date.now，同毫秒会并列：改成严格递增保证分页边界确定
+      db.run("UPDATE memory_revisions SET created_at = ? WHERE id = ?", [1_700_000_000_000 + i, id]);
+      ids.push(id);
+    }
+    expect(store.countRevisions()).toBe(25);
+    // 无参：全部，最新在前（内部前后对比用全量定位下一版）
+    const all = store.listRevisions();
+    expect(all).toHaveLength(25);
+    expect(all[0].id).toBe(ids[24]);
+    // 第一页 20 条：最新 20 条
+    const p1 = store.listRevisions({ offset: 0, limit: 20 });
+    expect(p1).toHaveLength(20);
+    expect(p1[0].id).toBe(ids[24]);
+    expect(p1[19].id).toBe(ids[5]);
+    // 第二页：剩下 5 条
+    expect(store.listRevisions({ offset: 20, limit: 20 }).map((r) => r.id)).toEqual([
+      ids[4],
+      ids[3],
+      ids[2],
+      ids[1],
+      ids[0],
+    ]);
+    // 越界页 → 空
+    expect(store.listRevisions({ offset: 100, limit: 20 })).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
 test("createRevision/restoreRevision：恢复文档与知识字段，notes 不被回滚覆盖，快照外新增行被清理", () => {
   const db = makeDb();
   try {
@@ -355,6 +391,68 @@ test("setSources/getSources：整组替换，互不残留", () => {
       { type: "session", id: "s2" },
     ]);
     expect(store.getSources("m1")).toEqual([{ type: "session", id: "s2" }]);
+  } finally {
+    db.close();
+  }
+});
+
+// ---- 2026-12-23 后续改进：memory_runs.detail 产出明细列 ----
+
+test("finishRun 写 detail JSON 列；listRuns 返回解析后的 detail；无 detail 的历史运行为 null", () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    const legacy = store.startRun("timer", "m", "v");
+    store.finishRun(legacy.id, { status: "ok", finishedAt: 1 });
+    const r1 = store.startRun("manual", "m", "v");
+    const detail = {
+      extractedSessions: [{ sessionId: "s1", title: "会话 1", projectId: "p", summary: "摘要" }],
+      profile: { before: "旧", after: "新" },
+      projectSummaries: [],
+      knowledge: { added: [], updated: [], invalidated: [], merged: [] },
+      held: null,
+      rejectedOps: [],
+    };
+    store.finishRun(r1.id, { status: "ok", finishedAt: 2, detail });
+    const runs = store.listRuns();
+    expect(runs.find((r) => r.id === legacy.id)!.detail).toBeNull();
+    expect(runs.find((r) => r.id === r1.id)!.detail).toEqual(detail);
+    const raw = db.query("SELECT detail FROM memory_runs WHERE id = ?").get(r1.id) as { detail: string | null };
+    expect(JSON.parse(raw.detail!)).toEqual(detail);
+  } finally {
+    db.close();
+  }
+});
+
+// ---- 2026-12-23 后续改进：修订快照读取（前后对比用） ----
+
+test("readRevisionSnapshot：按 id 读快照（docs/knowledge/sources）；不存在抛错", () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "画像A", model: "m", promptVersion: "v" });
+    const rev = store.createRevision("consolidation", { model: "m", promptVersion: "v" });
+    const snap = store.readRevisionSnapshot(rev);
+    expect(snap.docs.map((d) => d.doc_key)).toEqual(["global:profile"]);
+    expect(snap.docs[0].content).toBe("画像A");
+    expect(snap.knowledge).toEqual([]);
+    expect(snap.sources).toEqual([]);
+    expect(() => store.readRevisionSnapshot("nope")).toThrow("修订不存在");
+  } finally {
+    db.close();
+  }
+});
+
+test("currentSnapshot：返回当前库整理态，结构与修订快照一致，且不写修订行", () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    store.upsertDoc({ docKey: "project:p1:summary", scope: "project", projectId: "p1", content: "摘要", model: null, promptVersion: null });
+    const before = (db.query("SELECT COUNT(*) AS n FROM memory_revisions").get() as { n: number }).n;
+    const snap = store.currentSnapshot();
+    expect((db.query("SELECT COUNT(*) AS n FROM memory_revisions").get() as { n: number }).n).toBe(before);
+    expect(snap.docs.map((d) => d.doc_key)).toEqual(["project:p1:summary"]);
+    expect(Object.keys(snap).sort()).toEqual(["docs", "knowledge", "sources"]);
   } finally {
     db.close();
   }

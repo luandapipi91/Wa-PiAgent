@@ -19,6 +19,7 @@ import {
 	parseLevelArg,
 	readLevel,
 	writeLevel,
+	readLanguage,
 	exposureFor,
 	formatStatus,
 	promptFor,
@@ -28,11 +29,13 @@ import {
 	mcpServerArgs,
 } from "../src/cua.extension";
 
-test("parseLevelArg：三参数大小写不敏感；空/非法 → null", () => {
+test("parseLevelArg：三档大小写不敏感、on 等同 guide；空/非法 → null", () => {
 	expect(LEVELS).toEqual(["auto", "guide", "off"]);
 	expect(parseLevelArg("guide")).toBe("guide");
 	expect(parseLevelArg("AUTO")).toBe("auto");
 	expect(parseLevelArg("Off")).toBe("off");
+	expect(parseLevelArg("on")).toBe("guide"); // 别名：on = guide
+	expect(parseLevelArg("ON")).toBe("guide");
 	expect(parseLevelArg("")).toBeNull();
 	expect(parseLevelArg(undefined)).toBeNull();
 	expect(parseLevelArg("bogus")).toBeNull();
@@ -107,6 +110,59 @@ test("formatStatus：五种情形的文案与颜色", () => {
 	);
 	expect(formatStatus({ kind: "conflict" })).toContain(
 		"自动化 · 驱动被其他扩展占用",
+	);
+});
+
+test("readLanguage：读 settings.json 的 language；缺失/非法/损坏 → zh（默认回落）", () => {
+	const root = mkdtempSync(join(tmpdir(), "wa-cua-lang-"));
+	try {
+		expect(readLanguage(root)).toBe("zh"); // 文件缺失
+		writeFileSync(join(root, "settings.json"), JSON.stringify({ language: "en" }));
+		expect(readLanguage(root)).toBe("en");
+		writeFileSync(join(root, "settings.json"), JSON.stringify({ language: "zh" }));
+		expect(readLanguage(root)).toBe("zh");
+		writeFileSync(join(root, "settings.json"), JSON.stringify({ language: "fr" }));
+		expect(readLanguage(root)).toBe("zh"); // 白名单外
+		writeFileSync(join(root, "settings.json"), "{ broken");
+		expect(readLanguage(root)).toBe("zh"); // 损坏 JSON
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("formatStatus：英文界面输出英文文案，颜色与中文一致", () => {
+	expect(formatStatus({ kind: "level", level: "auto" }, "en")).toBe(
+		"🖥 \x1b[38;2;74;222;128mAutomation · Auto\x1b[0m",
+	);
+	expect(formatStatus({ kind: "level", level: "guide" }, "en")).toContain(
+		"Automation · Guide",
+	);
+	expect(formatStatus({ kind: "level", level: "off" }, "en")).toContain(
+		"Automation · Off",
+	);
+	expect(formatStatus({ kind: "driverMissing" }, "en")).toContain(
+		"Automation · Driver not installed",
+	);
+	expect(formatStatus({ kind: "conflict" }, "en")).toContain(
+		"Automation · Driver in use by another extension",
+	);
+	expect(formatStatus({ kind: "registerFailed" }, "en")).toContain(
+		"Automation · Driver registration failed",
+	);
+	expect(formatStatus({ kind: "installing" }, "en")).toContain(
+		"Automation · Installing driver…",
+	);
+	expect(formatStatus({ kind: "installFailed" }, "en")).toContain(
+		"Automation · Driver installation failed",
+	);
+	expect(formatStatus({ kind: "needsPermission" }, "en")).toContain(
+		"Automation · Driver needs permission",
+	);
+	expect(formatStatus({ kind: "installing" }, "en")).toContain(
+		"\x1b[38;2;251;191;36m",
+	);
+	expect(formatStatus({ kind: "installFailed" }, "en")).toContain(
+		"\x1b[38;2;239;68;68m",
 	);
 });
 

@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { bigram } from "../bigram";
 import type {
   MemoryDocRecord,
+  MemoryRunDetail,
   MemoryRunRecord,
   MemorySessionRecord,
   MemorySessionStatus,
@@ -19,7 +20,7 @@ import type {
 } from "./types";
 
 /** 修订快照结构（memory_revisions.snapshot 的 JSON 形态；列名保持 DB 原样） */
-interface RevisionSnapshot {
+export interface RevisionSnapshot {
   docs: Array<{
     doc_key: string;
     scope: string;
@@ -51,6 +52,29 @@ interface RevisionSnapshot {
   sources: Array<{ memory_id: string; source_type: string; source_id: string }>;
 }
 
+/** memory_runs.detail 列（JSON）→ 对象；NULL / 损坏按 null（历史运行、异常写入） */
+function parseRunDetail(raw: string | null): MemoryRunDetail | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as MemoryRunDetail;
+    if (!v || typeof v !== "object" || !Array.isArray(v.extractedSessions)) return null;
+    return v;
+  } catch {
+    return null;
+  }
+}
+
+/** memory_task_state.regenerate_docs（JSON 数组列）→ string[]；损坏 / NULL 按空数组 */
+function parseDocKeyList(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /** memory_task_state 行缺失时的默认值（与 DDL DEFAULT 对齐） */
 const DEFAULT_TASK_STATE: MemoryTaskState = {
   paused: false,
@@ -61,7 +85,13 @@ const DEFAULT_TASK_STATE: MemoryTaskState = {
   consecutiveFailures: 0,
   lastError: null,
   consolidationCursor: null,
+  regenerateDocs: [],
 };
+
+/** 自动摘要文档 key：global:profile 或 project:<id>:summary（可删除并由整理器重新生成；notes 不算） */
+function isAutoSummaryDocKey(docKey: string): boolean {
+  return docKey === "global:profile" || /^project:[^:]+:summary$/.test(docKey);
+}
 
 /** 用户手写备注文档：回滚永不覆盖（restore 两侧都跳过） */
 function isNotesDoc(docKey: string): boolean {
@@ -101,6 +131,7 @@ interface RawSessionRow {
   raw_memory: string;
   session_summary: string;
   keywords: string;
+  profile_hints: string | null;
   extracted_through: string | null;
   usage_count: number;
   last_used_at: number | null;
@@ -109,6 +140,17 @@ interface RawSessionRow {
   error: string | null;
   created_at: number;
   updated_at: number;
+}
+
+/** profile_hints 列（JSON 数组）→ string[]；损坏 / NULL 按空数组处理 */
+function parseHints(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 function toSession(r: RawSessionRow): MemorySessionRecord {
@@ -121,6 +163,7 @@ function toSession(r: RawSessionRow): MemorySessionRecord {
     rawMemory: r.raw_memory,
     sessionSummary: r.session_summary,
     keywords: r.keywords,
+    profileHints: parseHints(r.profile_hints),
     extractedThrough: r.extracted_through,
     usageCount: r.usage_count,
     lastUsedAt: r.last_used_at,
@@ -141,6 +184,7 @@ interface RawTaskRow {
   consecutive_failures: number;
   last_error: string | null;
   consolidation_cursor: string | null;
+  regenerate_docs: string | null;
 }
 
 function toTask(r: RawTaskRow): MemoryTaskState {
@@ -153,6 +197,7 @@ function toTask(r: RawTaskRow): MemoryTaskState {
     consecutiveFailures: r.consecutive_failures,
     lastError: r.last_error,
     consolidationCursor: r.consolidation_cursor,
+    regenerateDocs: parseDocKeyList(r.regenerate_docs),
   };
 }
 
@@ -209,6 +254,12 @@ export class CurationStore {
     return this.getDoc(input.docKey)!;
   }
 
+  /** 删除摘要文档行（只允许自动摘要：global:profile / project:<id>:summary；notes 永不可删） */
+  deleteDoc(docKey: string): void {
+    if (!isAutoSummaryDocKey(docKey)) throw new Error(`不可删除的文档：${docKey}（用户备注不可删）`);
+    this.db.run("DELETE FROM memory_docs WHERE doc_key = ?", [docKey]);
+  }
+
   // ---- 任务状态（memory_task_state 单行，id=1）----
 
   getTaskState(): MemoryTaskState {
@@ -221,8 +272,8 @@ export class CurationStore {
     const next: MemoryTaskState = { ...this.getTaskState(), ...patch };
     this.db.run(
       `INSERT INTO memory_task_state
-         (id, paused, curation_model, last_scan_at, next_scan_at, last_success_at, consecutive_failures, last_error, consolidation_cursor)
-       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+         (id, paused, curation_model, last_scan_at, next_scan_at, last_success_at, consecutive_failures, last_error, consolidation_cursor, regenerate_docs)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          paused = excluded.paused,
          curation_model = excluded.curation_model,
@@ -231,7 +282,8 @@ export class CurationStore {
          last_success_at = excluded.last_success_at,
          consecutive_failures = excluded.consecutive_failures,
          last_error = excluded.last_error,
-         consolidation_cursor = excluded.consolidation_cursor`,
+         consolidation_cursor = excluded.consolidation_cursor,
+         regenerate_docs = excluded.regenerate_docs`,
       [
         next.paused ? 1 : 0,
         next.curationModel,
@@ -241,6 +293,7 @@ export class CurationStore {
         next.consecutiveFailures,
         next.lastError,
         next.consolidationCursor,
+        JSON.stringify(next.regenerateDocs ?? []),
       ],
     );
     return next;
@@ -277,8 +330,8 @@ export class CurationStore {
     this.db.run(
       `INSERT INTO memory_sessions
          (session_id, source_type, source_ref, project_id, status, raw_memory, session_summary,
-          keywords, extracted_through, usage_count, last_used_at, model, prompt_version, error, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          keywords, profile_hints, extracted_through, usage_count, last_used_at, model, prompt_version, error, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(session_id) DO UPDATE SET
          source_type = excluded.source_type,
          source_ref = excluded.source_ref,
@@ -287,6 +340,7 @@ export class CurationStore {
          raw_memory = excluded.raw_memory,
          session_summary = excluded.session_summary,
          keywords = excluded.keywords,
+         profile_hints = excluded.profile_hints,
          extracted_through = excluded.extracted_through,
          usage_count = excluded.usage_count,
          last_used_at = excluded.last_used_at,
@@ -303,6 +357,7 @@ export class CurationStore {
         rec.rawMemory,
         rec.sessionSummary,
         rec.keywords,
+        JSON.stringify(rec.profileHints ?? []),
         rec.extractedThrough,
         rec.usageCount,
         rec.lastUsedAt,
@@ -342,10 +397,11 @@ export class CurationStore {
       promptVersion,
       revisionId: null,
       error: null,
+      detail: null,
     };
   }
 
-  /** 按 patch 更新运行终态字段（只动传入的字段） */
+  /** 按 patch 更新运行终态字段（只动传入的字段）；detail 对象序列化为 JSON 列 */
   finishRun(id: string, patch: Partial<MemoryRunRecord>): void {
     const map: Array<[keyof MemoryRunRecord, string]> = [
       ["finishedAt", "finished_at"],
@@ -366,11 +422,15 @@ export class CurationStore {
         params.push(patch[key] as SQLQueryBindings);
       }
     }
+    if (patch.detail !== undefined) {
+      sets.push("detail = ?");
+      params.push(patch.detail ? JSON.stringify(patch.detail) : null);
+    }
     if (sets.length === 0) return;
     this.db.run(`UPDATE memory_runs SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
   }
 
-  /** 最近运行记录（任务面板历史；started_at 倒序，limit 裁剪） */
+  /** 最近运行记录（任务面板历史；started_at 倒序，limit 裁剪）；detail 列解析为对象 */
   listRuns(limit = 20): MemoryRunRecord[] {
     const cap = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 20;
     const rows = this.db
@@ -388,6 +448,7 @@ export class CurationStore {
       prompt_version: string | null;
       revision_id: string | null;
       error: string | null;
+      detail: string | null;
     }>;
     return rows.map((r) => ({
       id: r.id,
@@ -402,6 +463,7 @@ export class CurationStore {
       promptVersion: r.prompt_version,
       revisionId: r.revision_id,
       error: r.error,
+      detail: parseRunDetail(r.detail),
     }));
   }
 
@@ -412,11 +474,8 @@ export class CurationStore {
    * knowledge 的 SELECT 刻意不含 embedding / embed_meta：BLOB 无法 JSON 序列化，
    * 且向量是派生数据——恢复后置 NULL 由后台任务重算（与 dao.updateContent 的失效策略一致）。
    */
-  createRevision(
-    kind: "consolidation" | "manual" | "rollback" | "migration",
-    meta: { runId?: string | null; model?: string | null; promptVersion?: string | null } = {},
-  ): string {
-    const id = randomUUID();
+  /** 当前库整理态快照（docs 全集 + knowledge 全集 + sources 全集；不写修订行） */
+  currentSnapshot(): RevisionSnapshot {
     const docs = this.db.query("SELECT * FROM memory_docs").all() as RevisionSnapshot["docs"];
     const knowledge = this.db
       .query(
@@ -427,7 +486,15 @@ export class CurationStore {
       )
       .all() as RevisionSnapshot["knowledge"];
     const sources = this.db.query("SELECT * FROM memory_sources").all() as RevisionSnapshot["sources"];
-    const snapshot = JSON.stringify({ docs, knowledge, sources } satisfies RevisionSnapshot);
+    return { docs, knowledge, sources };
+  }
+
+  createRevision(
+    kind: "consolidation" | "manual" | "rollback" | "migration",
+    meta: { runId?: string | null; model?: string | null; promptVersion?: string | null } = {},
+  ): string {
+    const id = randomUUID();
+    const snapshot = JSON.stringify(this.currentSnapshot() satisfies RevisionSnapshot);
     this.db.run(
       `INSERT INTO memory_revisions (id, created_at, kind, run_id, model, prompt_version, snapshot)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -436,7 +503,8 @@ export class CurationStore {
     return id;
   }
 
-  listRevisions(): Array<{
+  /** 修订元数据列表（不含快照正文，created_at 倒序）；offset/limit 分页，无参返回全部（内部前后对比用） */
+  listRevisions(opts: { offset?: number; limit?: number } = {}): Array<{
     id: string;
     createdAt: number;
     kind: string;
@@ -444,8 +512,15 @@ export class CurationStore {
     model: string | null;
     promptVersion: string | null;
   }> {
+    const { offset, limit } = opts;
+    const paging =
+      typeof limit === "number" && Number.isInteger(limit) && limit > 0
+        ? ` LIMIT ${limit} OFFSET ${typeof offset === "number" && Number.isInteger(offset) && offset > 0 ? offset : 0}`
+        : "";
     const rows = this.db
-      .query("SELECT id, created_at, kind, run_id, model, prompt_version FROM memory_revisions ORDER BY created_at DESC")
+      .query(
+        `SELECT id, created_at, kind, run_id, model, prompt_version FROM memory_revisions ORDER BY created_at DESC, rowid DESC${paging}`,
+      )
       .all() as Array<{ id: string; created_at: number; kind: string; run_id: string | null; model: string | null; prompt_version: string | null }>;
     return rows.map((r) => ({
       id: r.id,
@@ -455,6 +530,12 @@ export class CurationStore {
       model: r.model,
       promptVersion: r.prompt_version,
     }));
+  }
+
+  /** 修订总数（分页用） */
+  countRevisions(): number {
+    const r = this.db.query("SELECT COUNT(*) AS n FROM memory_revisions").get() as { n: number };
+    return Number(r.n);
   }
 
   /**
@@ -469,7 +550,12 @@ export class CurationStore {
    *   （locked 本身在字段列表内，恢复为快照值是快照拍下时的既成状态）。
    * - sources：整表替换成快照。
    */
-  restoreRevision(id: string): void {
+  /** 按修订 id 读快照（前后对比用）；不存在 / 损坏抛错 */
+  readRevisionSnapshot(id: string): RevisionSnapshot {
+    return this.loadSnapshot(id);
+  }
+
+  private loadSnapshot(id: string): RevisionSnapshot {
     const row = this.db.query("SELECT snapshot FROM memory_revisions WHERE id = ?").get(id) as {
       snapshot: string;
     } | null;
@@ -483,6 +569,11 @@ export class CurationStore {
     if (!Array.isArray(snap.docs) || !Array.isArray(snap.knowledge) || !Array.isArray(snap.sources)) {
       throw new Error(`修订快照损坏（结构不完整）：${id}`);
     }
+    return snap;
+  }
+
+  restoreRevision(id: string): void {
+    const snap = this.loadSnapshot(id);
 
     const tx = this.db.transaction(() => {
       // ① 文档：非 notes 的先清后插，notes 原样保留

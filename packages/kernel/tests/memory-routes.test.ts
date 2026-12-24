@@ -635,10 +635,17 @@ test("GET /api/memories/curation/runs 映射 memory:curation:runs:list（limit �
 	expect(seen).toEqual([{ type: "memory:curation:runs:list", limit: 20 }]);
 });
 
-test("GET /api/memories/curation/revisions 映射 memory:curation:revisions:list", async () => {
+test("GET /api/memories/curation/revisions 映射 memory:curation:revisions:list（分页：缺省 limit 20；offset 正整数透传）", async () => {
 	const { r, seen } = makeRecordingRouter();
 	await r.handle(new Request("http://x/api/memories/curation/revisions"));
-	expect(seen).toEqual([{ type: "memory:curation:revisions:list" }]);
+	expect(seen).toEqual([{ type: "memory:curation:revisions:list", limit: 20 }]);
+	seen.length = 0;
+	await r.handle(new Request("http://x/api/memories/curation/revisions?offset=20&limit=5"));
+	expect(seen).toEqual([{ type: "memory:curation:revisions:list", offset: 20, limit: 5 }]);
+	seen.length = 0;
+	// 非法值回落：limit 非正整数 → 20；offset 非正整数 → 不传（分发层按 0）
+	await r.handle(new Request("http://x/api/memories/curation/revisions?offset=-1&limit=abc"));
+	expect(seen).toEqual([{ type: "memory:curation:revisions:list", limit: 20 }]);
 });
 
 test("POST /api/memories/curation/revisions/:id/rollback 映射 memory:curation:revision:rollback", async () => {
@@ -746,9 +753,10 @@ test("注入 fake curationService：REST 全端点分发到 service 方法并回
 			calls.push(`listRuns:${limit}`);
 			return [];
 		},
-		listRevisions: async () => {
+		listRevisionsPage: async (opts: { offset?: number; limit?: number }) => {
 			calls.push("listRevisions");
-			return [];
+			// 回传分发层归一后的分页参数，供用例断言透传
+			return { revisions: [], total: 0, offset: opts.offset ?? 0, limit: opts.limit ?? 20 };
 		},
 		rollback: async (revisionId: string) => {
 			calls.push(`rollback:${revisionId}`);
@@ -817,11 +825,14 @@ test("注入 fake curationService：REST 全端点分发到 service 方法并回
 		expect(body.type).toBe("memory:curation:runs:list");
 		expect(body.runs).toEqual([]);
 
-		res = await fetch(`${base}/curation/revisions`);
+		res = await fetch(`${base}/curation/revisions?offset=40&limit=5`);
 		expect(res.status).toBe(200);
 		body = await json(res);
 		expect(body.type).toBe("memory:curation:revisions:list");
 		expect(body.revisions).toEqual([]);
+		expect(body.total).toBe(0);
+		expect(body.offset).toBe(40);
+		expect(body.limit).toBe(5);
 
 		res = await post("/curation/revisions/rev-9/rollback");
 		expect(res.status).toBe(200);
@@ -863,4 +874,22 @@ test("注入 fake curationService：REST 全端点分发到 service 方法并回
 	} finally {
 		await server.stop();
 	}
+});
+
+test("GET /api/memories/curation/revisions/:id 映射 memory:curation:revision:get（先于 /:id 匹配）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(new Request("http://x/api/memories/curation/revisions/rev-1"));
+	expect(seen).toEqual([{ type: "memory:curation:revision:get", revisionId: "rev-1" }]);
+});
+
+test("POST /api/memories/docs/reset 映射 memory:docs:reset（scope / projectId 透传）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(
+		new Request("http://x/api/memories/docs/reset", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ scope: "project", projectId: "proj-1" }),
+		}),
+	);
+	expect(seen).toEqual([{ type: "memory:docs:reset", scope: "project", projectId: "proj-1" }]);
 });

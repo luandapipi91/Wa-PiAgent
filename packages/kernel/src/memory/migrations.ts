@@ -32,6 +32,8 @@ export function migrateMemoryDb(db: Database): void {
   if (current < 4) migrateToV4(db);
   if (current < 5) migrateToV5(db);
   if (current < 6) migrateToV6(db);
+  if (current < 7) migrateToV7(db);
+  if (current < 8) migrateToV8(db);
 
   db.run(
     "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -179,7 +181,7 @@ function migrateToV4(db: Database): void {
     WHERE kind='execution'
   `);
 
-  // 内置任务状态单行初始化（默认开启、整理模型跟随默认）
+  // 内置任务状态单行初始化（默认开启；整理模型初始为空，首次读状态时固化为第一个可用模型——已无「跟随默认」）
   db.run("INSERT OR IGNORE INTO memory_task_state(id, paused) VALUES(1, 0)");
 }
 
@@ -198,6 +200,67 @@ function migrateToV5(db: Database): void {
 function migrateToV6(db: Database): void {
   db.run(
     "UPDATE memory_task_state SET paused=0, consecutive_failures=0, last_error=NULL WHERE id=1 AND paused=1 AND consecutive_failures >= 3",
+  );
+}
+
+/** v7：memory_sessions 补 profile_hints 列（提取阶段产出的画像线索落库，供合并阶段消费）；
+ *  memory_runs 补 detail 列（每次运行的产出明细 JSON，让用户看到这次整理干了什么）。
+ *  ⚠ v7 已被用户库消费（版本号已写 7），此函数内容不可再改——新列一律开新版本号。 */
+function migrateToV7(db: Database): void {
+  const sessCols = (db.query("PRAGMA table_info(memory_sessions)").all() as Array<{ name: string }>).map((c) => c.name);
+  if (!sessCols.includes("profile_hints")) {
+    db.run("ALTER TABLE memory_sessions ADD COLUMN profile_hints TEXT NOT NULL DEFAULT '[]'");
+  }
+  const runCols = (db.query("PRAGMA table_info(memory_runs)").all() as Array<{ name: string }>).map((c) => c.name);
+  if (!runCols.includes("detail")) {
+    db.run("ALTER TABLE memory_runs ADD COLUMN detail TEXT");
+  }
+}
+
+/** 自动摘要文档 key（可删除并由整理器重新生成）：global:profile 或 project:<id>:summary */
+function isAutoSummaryDocKey(key: string): boolean {
+  return key === "global:profile" || /^project:[^:]+:summary$/.test(key);
+}
+
+/**
+ * v8：memory_task_state 补 regenerate_docs 列（用户删除自动摘要后待重生成的 docKey 列表）。
+ *
+ * 一次性补救（2026-12-24 事故）：该列曾误加进 v7，而 v7 已被用户库消费——列不存在时用户点「删除并重新生成」，
+ * 文档删了、标记写不上（写列报错）。补救规则：扫 kind='manual' 修订（= 用户主动删除前的快照），
+ * 快照里有、当前库里没有的自动摘要 → 视为「删了没标记」，补进 regenerate_docs 并清空合并游标，
+ * 下次整理按重新生成流程（纳入全部已提取会话、只重写摘要）把它们写回来。已回滚找回的文档仍存在，不会被标记。
+ */
+function migrateToV8(db: Database): void {
+  const taskCols = (db.query("PRAGMA table_info(memory_task_state)").all() as Array<{ name: string }>).map((c) => c.name);
+  if (!taskCols.includes("regenerate_docs")) {
+    db.run("ALTER TABLE memory_task_state ADD COLUMN regenerate_docs TEXT NOT NULL DEFAULT '[]'");
+  }
+  const existing = new Set((db.query("SELECT doc_key FROM memory_docs").all() as Array<{ doc_key: string }>).map((r) => r.doc_key));
+  const everSeen = new Set<string>();
+  for (const row of db.query("SELECT snapshot FROM memory_revisions WHERE kind = 'manual'").all() as Array<{ snapshot: string }>) {
+    try {
+      const docs = (JSON.parse(row.snapshot) as { docs?: Array<{ doc_key?: unknown }> }).docs;
+      if (!Array.isArray(docs)) continue;
+      for (const d of docs) if (typeof d.doc_key === "string" && isAutoSummaryDocKey(d.doc_key)) everSeen.add(d.doc_key);
+    } catch {
+      // 损坏快照跳过（restoreRevision 对同样情况也会报错，这里不阻断迁移）
+    }
+  }
+  const missing = [...everSeen].filter((k) => !existing.has(k));
+  if (missing.length === 0) return;
+  const cur = db.query("SELECT regenerate_docs FROM memory_task_state WHERE id = 1").get() as { regenerate_docs: string | null } | null;
+  let curList: string[] = [];
+  try {
+    const v = cur?.regenerate_docs ? JSON.parse(cur.regenerate_docs) : [];
+    curList = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    curList = [];
+  }
+  const merged = JSON.stringify([...new Set([...curList, ...missing])]);
+  db.run(
+    "INSERT INTO memory_task_state (id, paused, regenerate_docs, consolidation_cursor) VALUES (1, 0, ?, NULL)\n" +
+     "     ON CONFLICT(id) DO UPDATE SET regenerate_docs = excluded.regenerate_docs, consolidation_cursor = NULL",
+    [merged],
   );
 }
 

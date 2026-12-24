@@ -1111,8 +1111,8 @@ const HERMES_CONFIG_FILE = "hermes-memory-config.json";
 test("getConfig 文件不存在时返回默认值", async () => {
   const config = await makeStore().getConfig();
   expect(config.reviewEnabled).toBe(true);
-  // 未保存过注入开关时默认不注入（memoryPolicyStyle=none）
-  expect(config.memoryPolicyStyle).toBe("none");
+  // 从未改过注入开关（配置文件不存在）→ 默认注入（memoryPolicyStyle=full）；用户显式关过则尊重 none
+  expect(config.memoryPolicyStyle).toBe("full");
   // 策略注入（memory-policy 段）默认开：与记忆注入解耦，关掉快照注入不影响策略引导
   expect(config.policyEnabled).toBe(true);
   // 语义检索默认启用（与 reviewEnabled 同构）；模型 / 扩展不可用时由检索层自行降级
@@ -1139,7 +1139,8 @@ test("getConfig 配置文件缺失字段时用默认值补齐", async () => {
   );
   const config = await makeStore().getConfig();
   expect(config.reviewEnabled).toBe(false);
-  expect(config.memoryPolicyStyle).toBe("none");
+  // 缺 memoryPolicyStyle 字段 = 从未改过 → 默认注入
+  expect(config.memoryPolicyStyle).toBe("full");
   expect(config.policyEnabled).toBe(true);
   expect(config.semanticEnabled).toBe(true);
 });
@@ -1149,9 +1150,9 @@ test("setConfig 写入 policyEnabled 后 getConfig 读回新值", async () => {
   await store.setConfig({ policyEnabled: false });
   const config = await store.getConfig();
   expect(config.policyEnabled).toBe(false);
-  // 仅改策略开关不得影响其它字段的既有默认值
+  // 仅改策略开关不得影响其它字段的既有默认值（注入开关仍是「从未改过」→ 默认 full）
   expect(config.reviewEnabled).toBe(true);
-  expect(config.memoryPolicyStyle).toBe("none");
+  expect(config.memoryPolicyStyle).toBe("full");
 });
 
 test("setConfig 写入后 getConfig 读回新值", async () => {

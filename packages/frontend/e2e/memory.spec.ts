@@ -34,7 +34,7 @@ async function openMemorySection(page: import("@playwright/test").Page) {
 test.describe
   .serial("记忆管理", () => {
     // ── 新装默认状态（必须放最前：后序用例会切换开关并持久化到隔离目录，污染默认态）──
-    test("新装默认：省略点弹窗内三开关 + 记忆注入关、记忆策略注入开", async ({ page }) => {
+    test("新装默认：省略点弹窗内三开关 + 记忆注入开（从未改过）、记忆策略注入开", async ({ page }) => {
       await openMemorySection(page);
 
       // 页头不再内联暴露开关：点省略点才展开弹窗
@@ -44,12 +44,12 @@ test.describe
       await expect(page.getByTestId("memory-more-popup")).toBeVisible();
 
       // global-setup 清空重建 E2E_WA_PI_DIR → 无 hermes-memory-config.json →
-      // memoryPolicyStyle 默认 none（记忆注入关）、reviewEnabled 默认 true、
+      // memoryPolicyStyle 从未改过 → 默认 full（记忆注入开）、reviewEnabled 默认 true、
       // policyEnabled 缺省视为 true（记忆策略注入开）
       const injectToggle = page.getByTestId("toggle-inject");
       await expect(injectToggle).toContainText("记忆注入");
       await expect(
-        injectToggle.locator('[data-testid="toggle-off"]'),
+        injectToggle.locator('[data-testid="toggle-on"]'),
       ).toBeVisible({ timeout: 3000 });
 
       const reviewToggle = page.getByTestId("toggle-review");
@@ -500,14 +500,14 @@ test.describe
         .getByTestId("memory-scope-option-project-e2e-proj-1")
         .click();
       await page.getByTestId("tab-已保存").click();
-      await expect(page.getByText("E2E 项目记忆条目")).toBeVisible({
+      await expect(page.getByText("E2E 项目记忆条目").first()).toBeVisible({
         timeout: 5000,
       });
       await page.locator('[data-testid="memory-archive"]').first().click();
 
       // 归档 Tab：项目归档在该项目作用域下可见
       await page.getByTestId("tab-归档").click();
-      await expect(page.getByText("E2E 项目记忆条目")).toBeVisible({
+      await expect(page.getByText("E2E 项目记忆条目").first()).toBeVisible({
         timeout: 5000,
       });
 

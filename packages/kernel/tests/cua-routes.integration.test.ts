@@ -11,6 +11,7 @@ import { test, expect, afterAll } from "bun:test";
 import { createServer } from "node:net";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { readLanguage } from "../src/cua.extension";
 
 const ORIG_ENV = {
 	WA_PI_DIR: process.env.WA_PI_DIR,
@@ -92,4 +93,21 @@ test("卸载 → 写卸载标记、列表移除、installed:false；重装 → �
 		packages: Array<{ name: string }>;
 	};
 	expect(list.packages.some((p) => p.name === CUA)).toBe(true);
+});
+
+test("PUT /api/settings/language 写入 settings.json，扩展按同一文件读到新语言（en ↔ zh）", async () => {
+	await ready;
+	const put = (language: string) =>
+		fetch(`${base}/api/settings/language`, {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ language }),
+		});
+	const res = await put("en");
+	expect(res.ok).toBe(true);
+	expect(await res.json()).toEqual({ language: "en" });
+	expect(readLanguage(process.env.WA_PI_DIR!)).toBe("en");
+	const back = await put("zh");
+	expect(back.ok).toBe(true);
+	expect(readLanguage(process.env.WA_PI_DIR!)).toBe("zh");
 });

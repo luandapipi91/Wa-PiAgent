@@ -1,5 +1,15 @@
 // ===== 记忆与指令文件管理类型定义 =====
 
+// ---- 记忆注入预算与备注上限（kernel curation/constants.ts 从这里导入并 re-export；前端剩余额度显示直接用）----
+/** 常驻注入总量上限（字符） */
+export const MEMORY_INJECTION_MAX_CHARS = 5000;
+/** 注入文本里标题 / 分隔符 / 检索提示行的固定开销（字符）：
+ *  按 kernel render.ts 的实际拼接算出 = USER PROFILE 标题 + USER NOTES 标题 + PROJECT MEMORY 标题
+ *  + 段内/段间换行 + 检索提示行；render 测试钉住两者一致，改标题要同步改这里 */
+export const MEMORY_INJECTION_OVERHEAD_CHARS = 122;
+/** 用户备注长度上限（字符）：全局备注、项目备注各自独立计算 */
+export const MEMORY_NOTES_MAX_CHARS = 800;
+
 /** 记忆作用域：来自文件路径 */
 export type MemoryScope = "global" | "project";
 
@@ -242,6 +252,8 @@ export interface MemoryCurationPrompts {
 /** 内置任务状态（GET /api/memories/curation/status 的 status 字段） */
 export interface MemoryCurationStatusPayload {
   paused: boolean;
+  /** 是否有整理运行在进行中（后端单飞锁实时值；前端以此同步「整理中」状态） */
+  running: boolean;
   /** 任务级配置模型（null = 跟随默认模型） */
   model: string | null;
   /** 解析后的实际模型（按 4.4.6 解析顺序；无可用 provider 时为 null） */
@@ -252,6 +264,27 @@ export interface MemoryCurationStatusPayload {
   consecutiveFailures: number;
   lastError: string | null;
   prompts: MemoryCurationPrompts;
+}
+
+/** 运行产出明细（memory_runs.detail 的协议镜像）：让用户看到「这次整理到底干了什么」 */
+export interface MemoryCurationRunDetail {
+  /** Phase 1 本次提取 / 增量提取的会话（各带一句话摘要） */
+  extractedSessions: Array<{ sessionId: string; title: string; projectId: string; summary: string }>;
+  /** 画像修订前后正文；本次未改动则为 null */
+  profile: { before: string; after: string } | null;
+  /** 仅列本次有改动的项目 */
+  projectSummaries: Array<{ projectId: string; projectName: string; before: string; after: string }>;
+  /** 已应用的知识增删改明细（被守卫拒绝的 op 不在这里，见 rejectedOps） */
+  knowledge: {
+    added: Array<{ id: string; title: string; projectId: string }>;
+    updated: Array<{ id: string; title: string; projectId: string }>;
+    invalidated: Array<{ id: string; title: string; projectId: string; reason: string; replacedBy?: string }>;
+    merged: Array<{ id: string; title: string; projectId: string; fromIds: string[] }>;
+  };
+  /** 改动过大被暂缓时的提案与原因（未落库，仅供审阅） */
+  held: { proposal: unknown; reason: string } | null;
+  /** 守卫丢弃的 op 及原因 */
+  rejectedOps: Array<{ op: string; index: number; reason: string }>;
 }
 
 /** 整理运行记录（memory_runs 行的协议镜像） */
@@ -268,6 +301,8 @@ export interface MemoryCurationRunRecord {
   promptVersion: string | null;
   revisionId: string | null;
   error: string | null;
+  /** 本次运行的产出明细；迁移前的历史运行为 null */
+  detail: MemoryCurationRunDetail | null;
 }
 
 /** 修订元数据（不含快照正文，memory_revisions 列表） */
@@ -278,6 +313,35 @@ export interface MemoryCurationRevisionMeta {
   runId: string | null;
   model: string | null;
   promptVersion: string | null;
+}
+
+/** 修订前后对比（GET /api/memories/curation/revisions/:id）：快照是合并前状态，after 取更晚一版或当前库 */
+export interface MemoryCurationRevisionDiff {
+  id: string;
+  createdAt: number;
+  kind: string;
+  before: MemoryCurationRevisionSide;
+  after: MemoryCurationRevisionSide;
+  /** content 有变化的 docKey（画像 / 项目摘要 / 备注） */
+  docsChanged: string[];
+  knowledgeChanges: {
+    added: Array<{ id: string; title: string; projectId: string }>;
+    updated: Array<{ id: string; title: string; projectId: string }>;
+    invalidated: Array<{ id: string; title: string; projectId: string; reason: string }>;
+    removed: Array<{ id: string; title: string; projectId: string }>;
+  };
+}
+export interface MemoryCurationRevisionSide {
+  docs: Array<{ docKey: string; scope: string; projectId: string | null; content: string }>;
+  knowledge: Array<{
+    id: string;
+    title: string;
+    content: string;
+    projectId: string | null;
+    tags: string | null;
+    invalidatedAt: number | null;
+    invalidatedReason: string | null;
+  }>;
 }
 
 /** 时间线条目：原料会话摘要 + 旧 execution 行（只读视图） */
@@ -310,7 +374,7 @@ export interface MemoryCurationPauseEvent {
 }
 export interface MemoryCurationModelSetEvent {
   type: "memory:curation:model:set";
-  /** null = 清空配置（跟随默认模型） */
+  /** 必选：providerSlug/modelId；null / 空串由服务层拒绝（400 memory.curation.modelRequired）——已无「跟随默认」 */
   model: string | null;
 }
 export interface MemoryCurationRunEvent {
@@ -323,6 +387,14 @@ export interface MemoryCurationRunsListEvent {
 }
 export interface MemoryCurationRevisionsListEvent {
   type: "memory:curation:revisions:list";
+  /** 分页偏移（正整数）；缺省 0 */
+  offset?: number;
+  /** 每页条数（正整数）；缺省 20 */
+  limit?: number;
+}
+export interface MemoryCurationRevisionGetEvent {
+  type: "memory:curation:revision:get";
+  revisionId: string;
 }
 export interface MemoryCurationRevisionRollbackEvent {
   type: "memory:curation:revision:rollback";
@@ -374,7 +446,16 @@ export interface MemoryCurationRunsListResult {
 }
 export interface MemoryCurationRevisionsListResult {
   type: "memory:curation:revisions:list";
+  /** 当前页修订（created_at 倒序） */
   revisions: MemoryCurationRevisionMeta[];
+  /** 修订总数（分页用） */
+  total: number;
+  offset: number;
+  limit: number;
+}
+export interface MemoryCurationRevisionGetResult {
+  type: "memory:curation:revision:get";
+  diff: MemoryCurationRevisionDiff;
 }
 export interface MemoryCurationRevisionRollbackResult {
   type: "memory:curation:revision:rollback";
@@ -389,6 +470,45 @@ export interface MemoryDocsGetResult {
 export interface MemoryNotesSetResult {
   type: "memory:notes:set";
   ok: boolean;
+}
+/** 删除自动生成的摘要并安排重新生成（只允许画像 / 项目摘要；用户备注不可删） */
+export interface MemoryDocsResetEvent {
+  type: "memory:docs:reset";
+  scope: "global" | "project";
+  /** scope=project 时必填（UI 侧项目 id） */
+  projectId?: string;
+}
+export interface MemoryDocsResetResult {
+  type: "memory:docs:reset";
+  ok: boolean;
+  /** 实际删除的文档 key */
+  docKey: string;
+}
+/** 删除自动生成的摘要并安排重新生成（只允许画像 / 项目摘要；用户备注不可删） */
+export interface MemoryDocsResetEvent {
+  type: "memory:docs:reset";
+  scope: "global" | "project";
+  /** scope=project 时必填（UI 侧项目 id） */
+  projectId?: string;
+}
+export interface MemoryDocsResetResult {
+  type: "memory:docs:reset";
+  ok: boolean;
+  /** 实际删除的文档 key */
+  docKey: string;
+}
+/** 删除自动生成的摘要并安排重新生成（只允许画像 / 项目摘要；用户备注不可删） */
+export interface MemoryDocsResetEvent {
+  type: "memory:docs:reset";
+  scope: "global" | "project";
+  /** scope=project 时必填（UI 侧项目 id） */
+  projectId?: string;
+}
+export interface MemoryDocsResetResult {
+  type: "memory:docs:reset";
+  ok: boolean;
+  /** 实际删除的文档 key */
+  docKey: string;
 }
 export interface MemoryTimelineListResult {
   type: "memory:timeline:list";

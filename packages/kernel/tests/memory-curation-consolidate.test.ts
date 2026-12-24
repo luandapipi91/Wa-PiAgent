@@ -9,8 +9,9 @@ import { CurationStore } from "../src/memory/curation/store";
 import {
   KNOWLEDGE_CONTENT_MAX_CHARS,
   PROFILE_MAX_CHARS,
+  PROJECT_SUMMARY_MAX_CHARS,
 } from "../src/memory/curation/constants";
-import { CONSOLIDATION_PROMPT } from "../src/memory/curation/prompts";
+import { CONSOLIDATION_PROMPT, CURATION_PROMPT_VERSION } from "../src/memory/curation/prompts";
 import type {
   CurationModelRequest,
   CurationModelResult,
@@ -114,8 +115,9 @@ function makeCtx(
     modelId: "glm-5",
     promptVersion: "v1",
     now: 5000,
-    projects: [{ projectId: "proj-1", projectName: "项目一", existingKnowledge: [], userNotes: "" }],
+    projects: [{ projectId: "proj-1", projectName: "项目一", existingKnowledge: [], userNotes: "", summary: "" }],
     globalProfile: { content: "旧画像", userNotes: "" },
+    profileHints: [],
     newExtractions: [
       {
         sessionId: "s1",
@@ -259,7 +261,7 @@ test("add 的 projectId 与来源会话项目不一致 → failed", async () => 
     });
     const ctx = makeCtx(db, fakeRunner(plan));
     // proj-2 本身是合法项目（存在性校验能过），但 s1 属 proj-1 → 违反"与来源项目一致"
-    ctx.projects.push({ projectId: "proj-2", projectName: "项目二", existingKnowledge: [], userNotes: "" });
+    ctx.projects.push({ projectId: "proj-2", projectName: "项目二", existingKnowledge: [], userNotes: "", summary: "" });
     const outcome = await consolidate(ctx);
     expect(outcome.status).toBe("failed");
     expect(dbSnapshot(db)).toBe(before);
@@ -315,21 +317,25 @@ test("locked=1 条目被 update / invalidate → 均拒绝且条目原样", asyn
   }
 });
 
-test("画像正文超过 PROFILE_MAX_CHARS → 拒绝", async () => {
+test("画像正文超过 PROFILE_MAX_CHARS → 按句界截断落库（不再整次拒绝），产出明细记一条「已截断」", async () => {
   const db = makeDb();
   try {
     const store = new CurationStore(db);
     seedSession(store, "s1", "proj-1");
-    const before = dbSnapshot(db);
+    // 1300 字、每 100 字一个句号：截断点应落在最后一个完整句号（≤1200）
+    const long = Array.from({ length: 13 }, (_, i) => `第${i}段。`.padEnd(100, "长")).join("");
     const plan = JSON.stringify({
-      profile: { content: "长".repeat(PROFILE_MAX_CHARS + 1), sources: ["s1"] },
+      profile: { content: long, sources: ["s1"] },
       project_summaries: [],
       knowledge_ops: [],
     });
     const outcome = await consolidate(makeCtx(db, fakeRunner(plan)));
-    expect(outcome.status).toBe("failed");
-    expect(outcome.error).toContain(String(PROFILE_MAX_CHARS));
-    expect(dbSnapshot(db)).toBe(before);
+    expect(outcome.status).toBe("ok");
+    const saved = store.getDoc("global:profile")!.content;
+    expect(saved.length).toBeLessThanOrEqual(PROFILE_MAX_CHARS);
+    expect(saved.endsWith("…")).toBe(true);
+    expect(saved).toContain("第11段"); // 1200 字内的段落保留
+    expect(outcome.detail!.rejectedOps.some((x) => x.op === "profile" && x.reason.includes("截断"))).toBe(true);
   } finally {
     db.close();
   }
@@ -506,7 +512,7 @@ test("merge 的 sourceIds 跨项目（不同项目行）→ failed 且无落库"
     });
     const ctx = makeCtx(db, fakeRunner(plan));
     // proj-2 是合法项目，跨项目污染必须被守卫拒绝而不是静默跟随首行归属
-    ctx.projects.push({ projectId: "proj-2", projectName: "项目二", existingKnowledge: [], userNotes: "" });
+    ctx.projects.push({ projectId: "proj-2", projectName: "项目二", existingKnowledge: [], userNotes: "", summary: "" });
     const outcome = await consolidate(ctx);
     expect(outcome.status).toBe("failed");
     expect(outcome.error).toContain("跨项目");
@@ -612,4 +618,170 @@ test("parseConsolidationOutput 兼容代码块包裹与前后解释文字", () =
   const parsed = parseConsolidationOutput(text);
   expect(parsed.profile).toBeNull();
   expect(parsed.knowledgeOps).toEqual([]);
+});
+
+// ---- 2026-12-23 后续改进：摘要目标长度 / 合并输入补项目摘要正文 / 画像线索接通 ----
+
+test("常量：项目摘要上限 1200 与画像统一、注入总量 5000、备注上限 800", async () => {
+  const c = await import("../src/memory/curation/constants");
+  expect(c.PROFILE_MAX_CHARS).toBe(1200);
+  expect(c.PROJECT_SUMMARY_MAX_CHARS).toBe(1200);
+  expect(c.INJECTION_MAX_CHARS).toBe(5000);
+  expect(c.NOTES_MAX_CHARS).toBe(800);
+});
+
+test("提示词：两类摘要目标长度约 800 字、上限 1200；拼接初稿应按小节重写；版本号已更新", () => {
+  expect(CURATION_PROMPT_VERSION).toBe("2026-12-24.1");
+  expect(CONSOLIDATION_PROMPT).toContain("目标长度约 800 字");
+  expect(CONSOLIDATION_PROMPT).toContain("1200 字符");
+  expect(CONSOLIDATION_PROMPT).toContain("如实写短");
+  expect(CONSOLIDATION_PROMPT).toContain("拼接");
+  expect(CONSOLIDATION_PROMPT).not.toContain("1500");
+});
+
+test("合并输入含当前项目摘要正文（模型能在其基础上更新而非从零重写）", async () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    seedSession(store, "s1", "proj-1");
+    const runner = fakeRunner(LEGAL_PLAN);
+    await consolidate(
+      makeCtx(db, runner, {
+        projects: [
+          {
+            projectId: "proj-1",
+            projectName: "项目一",
+            existingKnowledge: [],
+            userNotes: "",
+            summary: "当前重点：记忆系统重建；关键决定：采用 Codex 式管线",
+          },
+        ],
+      }),
+    );
+    const user = runner.requests[0].user;
+    expect(user).toContain("当前项目摘要（自动正文");
+    expect(user).toContain("当前重点：记忆系统重建");
+  } finally {
+    db.close();
+  }
+});
+
+test("合并输入含 interactive 会话的画像线索；没有线索时不出现该块", async () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    seedSession(store, "s1", "proj-1");
+    const runner = fakeRunner(LEGAL_PLAN);
+    await consolidate(makeCtx(db, runner, { profileHints: ["偏好先预研再定方案", "常用 Windows + bun"] }));
+    expect(runner.requests[0].user).toContain("画像线索");
+    expect(runner.requests[0].user).toContain("偏好先预研再定方案");
+
+    const runner2 = fakeRunner(LEGAL_PLAN);
+    await consolidate(makeCtx(db, runner2, { profileHints: [] }));
+    expect(runner2.requests[0].user).not.toContain("画像线索");
+  } finally {
+    db.close();
+  }
+});
+
+test("项目摘要超过 1200 字符 → 按句界截断落库（重新生成场景下拒绝 = 永远生成不出来）", async () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    seedSession(store, "s1", "proj-1");
+    const long = Array.from({ length: 15 }, (_, i) => `段${i}。`.padEnd(100, "字")).join("");
+    const plan = JSON.stringify({
+      project_summaries: [{ projectId: "proj-1", content: long, sources: ["s1"] }],
+    });
+    const outcome = await consolidate(makeCtx(db, fakeRunner(plan)));
+    expect(outcome.status).toBe("ok");
+    const saved = store.getDoc("project:proj-1:summary")!.content;
+    expect(saved.length).toBeLessThanOrEqual(PROJECT_SUMMARY_MAX_CHARS);
+    expect(saved.endsWith("…")).toBe(true);
+    expect(outcome.detail!.rejectedOps.some((x) => x.op === "project_summary" && x.reason.includes("截断"))).toBe(true);
+  } finally {
+    db.close();
+  }
+});
+// ---- 2026-12-23 后续改进：运行产出明细（outcome.detail） ----
+
+test("合并 outcome.detail：画像 / 项目摘要修订前后 + 知识增删改明细", async () => {
+  const db = makeDb();
+  try {
+    insertKnowledge(db, "k1", "旧知识一");
+    insertKnowledge(db, "k2", "旧知识二");
+    insertKnowledge(db, "k3", "旁观知识三");
+    insertKnowledge(db, "k4", "旁观知识四");
+    const store = new CurationStore(db);
+    seedSession(store, "s1", "proj-1");
+    store.upsertDoc({ docKey: "project:proj-1:summary", scope: "project", projectId: "proj-1", content: "旧项目摘要", model: null, promptVersion: null });
+
+    const outcome = await consolidate(
+      makeCtx(db, fakeRunner(LEGAL_PLAN), {
+        projects: [{ projectId: "proj-1", projectName: "项目一", existingKnowledge: [], userNotes: "", summary: "旧项目摘要" }],
+      }),
+    );
+    expect(outcome.status).toBe("ok");
+    const d = outcome.detail!;
+    expect(d.profile).toEqual({ before: "旧画像", after: "新画像：偏好中文回复" });
+    expect(d.projectSummaries).toEqual([{ projectId: "proj-1", projectName: "项目一", before: "旧项目摘要", after: "项目一摘要" }]);
+    expect(d.knowledge.added).toHaveLength(1);
+    expect(d.knowledge.added[0]).toMatchObject({ title: "新知识", projectId: "proj-1" });
+    expect(d.knowledge.added[0].id).toBeTruthy();
+    expect(d.knowledge.updated).toEqual([{ id: "k1", title: "更新后的 k1", projectId: "proj-1" }]);
+    expect(d.knowledge.invalidated).toEqual([{ id: "k2", title: "知识k2", projectId: "proj-1", reason: "已被取代", replacedBy: "新知识" }]);
+    expect(d.knowledge.merged).toEqual([]);
+    expect(d.held).toBeNull();
+    expect(d.rejectedOps).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
+test("held 时 outcome.detail.held 含完整提案与暂缓原因，且 detail 的知识明细为空（未应用）", async () => {
+  const db = makeDb();
+  try {
+    insertKnowledge(db, "k1", "旧知识一");
+    insertKnowledge(db, "k2", "旧知识二");
+    const store = new CurationStore(db);
+    seedSession(store, "s1", "proj-1");
+    const plan = JSON.stringify({
+      knowledge_ops: [
+        { op: "invalidate", id: "k1", reason: "过时" },
+        { op: "invalidate", id: "k2", reason: "过时" },
+      ],
+    });
+    const outcome = await consolidate(makeCtx(db, fakeRunner(plan)));
+    expect(outcome.status).toBe("held");
+    expect(outcome.detail!.held).not.toBeNull();
+    expect(outcome.detail!.held!.reason).toContain("改动过大已暂缓");
+    expect((outcome.detail!.held!.proposal as any).knowledgeOps).toHaveLength(2);
+    expect(outcome.detail!.knowledge.invalidated).toEqual([]);
+    expect(outcome.detail!.profile).toBeNull();
+  } finally {
+    db.close();
+  }
+});
+
+test("被守卫丢弃的 op 记入 detail.rejectedOps（含 op 类型与原因），不混入 added", async () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    seedSession(store, "s1", "proj-1");
+    const plan = JSON.stringify({
+      knowledge_ops: [
+        { op: "add", projectId: "proj-1", title: "合法新增", content: "合法", tags: [], sources: ["s1"] },
+        { op: "add", projectId: "proj-ghost", title: "非法项目", content: "非法", tags: [], sources: ["s1"] },
+      ],
+    });
+    const outcome = await consolidate(makeCtx(db, fakeRunner(plan)));
+    expect(outcome.status).toBe("ok");
+    expect(outcome.detail!.knowledge.added.map((x) => x.title)).toEqual(["合法新增"]);
+    expect(outcome.detail!.rejectedOps).toHaveLength(1);
+    expect(outcome.detail!.rejectedOps[0].op).toBe("add");
+    expect(outcome.detail!.rejectedOps[0].index).toBe(1);
+    expect(outcome.detail!.rejectedOps[0].reason).toContain("proj-ghost");
+  } finally {
+    db.close();
+  }
 });

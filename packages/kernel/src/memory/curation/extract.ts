@@ -191,6 +191,7 @@ export async function extractSession(input: {
     rawMemory: existing ? `${existing.rawMemory}\n${output.rawMemory}` : output.rawMemory,
     sessionSummary: output.sessionSummary,
     keywords: JSON.stringify(output.keywords),
+    profileHints: output.profileHints ?? [],
     extractedThrough: sessionCursor(input.candidate.content),
     usageCount: existing?.usageCount ?? 0,
     lastUsedAt: existing?.lastUsedAt ?? null,

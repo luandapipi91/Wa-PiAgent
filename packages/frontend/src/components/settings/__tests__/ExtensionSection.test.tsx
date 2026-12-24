@@ -6,6 +6,7 @@ import { render, screen, fireEvent, cleanup, act } from "@testing-library/react"
 import { ExtensionSection } from "../ExtensionSection";
 import { useExtensionsStore } from "../../../store/extensions";
 import { useToastStore } from "../../../store/toast";
+import { changeLanguage } from "../../../i18n";
 
 // mock api-client：修复走 fire-and-forget POST，结果经 SSE 事件回流 store
 const postMock = mock(async (_url: string, _body?: any) => ({}));
@@ -217,5 +218,32 @@ describe("内置扩展（自动化控制）", () => {
 		expect(screen.queryByText("@wa-pi/cua")).toBeNull();
 		expect(screen.queryByText("local")).toBeNull();
 		expect(screen.queryByText("v1.0.0")).toBeNull();
+	});
+
+	test("未安装卡片描述随语言切换，中英都说明 /wa-cua on 等同 guide", async () => {
+		await act(async () => {
+			await changeLanguage("en");
+		});
+		try {
+			openSettings();
+			const card = screen.getByTestId("ext-official-card-cua");
+			expect(card.textContent).toContain("Automation control");
+			expect(card.textContent).toContain("/wa-cua on|guide|auto|off");
+			expect(card.textContent).toContain("on = guide");
+			cleanup();
+			await act(async () => {
+				await changeLanguage("zh");
+			});
+			openSettings();
+			const zhCard = screen.getByTestId("ext-official-card-cua");
+			expect(zhCard.textContent).toContain("自动化控制");
+			expect(zhCard.textContent).toContain("/wa-cua on|guide|auto|off");
+			expect(zhCard.textContent).toContain("on 等同 guide");
+		} finally {
+			cleanup();
+			await act(async () => {
+				await changeLanguage("zh");
+			});
+		}
 	});
 });

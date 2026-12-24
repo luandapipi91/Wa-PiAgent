@@ -13,7 +13,7 @@ import {
 	renderCurationSnapshot,
 	buildInjection,
 } from "../src/memory/curation/render";
-import { INJECTION_MAX_CHARS } from "../src/memory/curation/constants";
+import { INJECTION_MAX_CHARS, INJECTION_OVERHEAD_CHARS } from "../src/memory/curation/constants";
 import {
 	resolveMemoryPolicyPrompt,
 	DEFAULT_MEMORY_POLICY_PROMPT,
@@ -288,4 +288,30 @@ test("策略段开关行为保持兼容：policyEnabled=false → 空串；缺�
 	).toBe("");
 	expect(resolveMemoryPolicyPrompt({ policyEnabled: false, memoryPolicyStyle: "compact" })).toBe("");
 	expect(resolveMemoryPolicyPrompt(undefined)).toBe(DEFAULT_MEMORY_POLICY_PROMPT);
+});
+
+// ---- 2026-12-23 后续改进：注入固定开销常量（前端剩余额度显示与后端共用一个数） ----
+
+test("MEMORY_INJECTION_OVERHEAD_CHARS 等于实际拼接中标题/分隔符/提示行的总长（防前后端漂移）", () => {
+  const db = new Database(":memory:");
+  try {
+    db.run(SCHEMA_SQL);
+    const store = new CurationStore(db);
+    const profile = "P".repeat(50);
+    const gNotes = "G".repeat(60);
+    const summary = "S".repeat(70);
+    const pNotes = "N".repeat(80);
+    store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: profile, model: null, promptVersion: null });
+    store.upsertDoc({ docKey: "global:notes", scope: "global", projectId: null, content: gNotes, model: null, promptVersion: null });
+    store.upsertDoc({ docKey: "project:p:summary", scope: "project", projectId: "p", content: summary, model: null, promptVersion: null });
+    store.upsertDoc({ docKey: "project:p:notes", scope: "project", projectId: "p", content: pNotes, model: null, promptVersion: null });
+    const text = buildInjection([
+      renderCurationSnapshot(db, { scope: "global", projectId: null }),
+      renderCurationSnapshot(db, { scope: "project", projectId: "p" }),
+    ]);
+    const body = profile.length + gNotes.length + summary.length + pNotes.length;
+    expect(text.length - body).toBe(INJECTION_OVERHEAD_CHARS);
+  } finally {
+    db.close();
+  }
 });

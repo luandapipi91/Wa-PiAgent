@@ -56,6 +56,15 @@ async function waitCuaEnabled(enabled: boolean, timeoutMs = 15_000) {
 	}
 }
 
+async function putLanguage(language: string) {
+	const res = await fetch(`${BASE}/api/settings/language`, {
+		method: "PUT",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ language }),
+	});
+	if (!res.ok) throw new Error(`PUT /api/settings/language 失败(${res.status})`);
+}
+
 test.describe.serial("内置「自动化控制」插件 /wa-cua", () => {
 	let projectId = "";
 	let projectName = "";
@@ -95,8 +104,12 @@ test.describe.serial("内置「自动化控制」插件 /wa-cua", () => {
 		}).then(() => sessionId);
 	};
 
-	const openSession = async (page: Page, sessionId: string) => {
-		await setUiPrefs(page, "zh");
+	const openSession = async (
+		page: Page,
+		sessionId: string,
+		lang: "zh" | "en" = "zh",
+	) => {
+		await setUiPrefs(page, lang);
 		await page.goto("/");
 		await page.waitForTimeout(500);
 		await page.getByText(projectName).first().click();
@@ -160,6 +173,54 @@ test.describe.serial("内置「自动化控制」插件 /wa-cua", () => {
 			/自动化 · 驱动(未安装|安装失败)/,
 			{ timeout: 20_000 },
 		);
+	});
+
+	test("/wa-cua on：等同 guide（写回 guide、通知为「指导」）", async ({ page }) => {
+		test.setTimeout(180_000);
+		const sessionId = await newSessionWith("/wa-cua on");
+		await openSession(page, sessionId);
+		await expect(notice(page, "已切换为「指导」")).toBeVisible({ timeout: 20_000 });
+		expect(
+			JSON.parse(readFileSync(join(E2E_WA_PI_DIR, "wa-cua.json"), "utf8")),
+		).toEqual({ level: "guide" });
+	});
+
+	test("英文界面：/wa-cua on 的通知与状态条为英文，仍等同 guide", async ({ page }) => {
+		test.setTimeout(180_000);
+		await putLanguage("en");
+		try {
+			const sessionId = await newSessionWith("/wa-cua on");
+			await openSession(page, sessionId, "en");
+			await expect(notice(page, 'switched to "Guide"')).toBeVisible({
+				timeout: 20_000,
+			});
+			const bar = page.getByTestId("ext-status-bar");
+			await expect(bar).toContainText(/Automation · /, { timeout: 20_000 });
+			await expect(bar).not.toContainText("自动化");
+			expect(
+				JSON.parse(readFileSync(join(E2E_WA_PI_DIR, "wa-cua.json"), "utf8")),
+			).toEqual({ level: "guide" });
+		} finally {
+			await putLanguage("zh");
+		}
+	});
+
+	test("语言切换后无需新消息：状态条即时刷新为新语言", async ({ page }) => {
+		test.setTimeout(180_000);
+		await putLanguage("zh");
+		const sessionId = await newSessionWith("/wa-cua guide");
+		await openSession(page, sessionId);
+		const bar = page.getByTestId("ext-status-bar");
+		await expect(bar).toContainText(/自动化 · /, { timeout: 20_000 });
+		try {
+			await putLanguage("en");
+			await expect(bar).toContainText(/Automation · /, { timeout: 15_000 });
+			await expect(bar).not.toContainText("自动化");
+			await putLanguage("zh");
+			await expect(bar).toContainText(/自动化 · /, { timeout: 15_000 });
+		} finally {
+			await putLanguage("zh");
+		}
 	});
 
 	test("off：切换通知；状态条「关闭」", async ({ page }) => {

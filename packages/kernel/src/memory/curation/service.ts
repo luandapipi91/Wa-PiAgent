@@ -28,8 +28,10 @@
 // 3) SessionReader 与 modelRunner 均经 deps 注入（单测 fake；生产 model-adapter）。
 import {
 	CONSECUTIVE_FAILURE_PAUSE,
+	CONSOLIDATION_INPUT_MAX_CHARS,
 	EXTRACTION_BATCH_LIMIT,
 	EXTRACTION_IDLE_MS,
+	NOTES_MAX_CHARS,
 } from "./constants";
 import {
 	CurationModelCallError,
@@ -42,10 +44,10 @@ import {
 	selectExtractionCandidates,
 	type SessionCandidate,
 } from "./extract";
-import { consolidate, type ConsolidationContext } from "./consolidate";
+import { consolidate, emptyConsolidationDetail, type ConsolidationContext } from "./consolidate";
 import { runRetentionSweep } from "./retention";
-import { CurationStore } from "./store";
-import type { MemoryRunRecord } from "./types";
+import { CurationStore, type RevisionSnapshot } from "./store";
+import type { MemoryRunDetail, MemoryRunRecord } from "./types";
 import { resolveProjectKey } from "../projects";
 import { MemoryDao } from "../dao";
 import { scheduleIndexPendingMemories } from "../vector-index";
@@ -53,6 +55,7 @@ import { KernelError, SYSTEM_PROJECT_CWD } from "@wa-pi/shared";
 import type { Database } from "bun:sqlite";
 import type { ProjectStore } from "../../project-store";
 import type {
+	MemoryCurationRevisionDiff,
 	MemoryCurationStatusPayload,
 	ModelProvider,
 } from "@wa-pi/shared";
@@ -67,7 +70,6 @@ export interface CurationServiceDeps {
 	projectStore: ProjectStore;
 	modelRunner: CurationModelRunner;
 	loadProviders: () => Promise<ModelProvider[]>;
-	getLastInteractiveModel: () => string | null;
 	readSessionTranscript: (
 		sessionId: string,
 		ref: string,
@@ -97,6 +99,33 @@ function errText(e: unknown): string {
 	return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * 合并输入预算：会话按 updated_at 升序（旧→新）排列；raw_memory 总长超 CONSOLIDATION_INPUT_MAX_CHARS 时，
+ * 从最旧的开始把 rawMemory 换成一句话 sessionSummary（结构与其他字段不变，守卫的来源校验照常），
+ * 直到总量回到预算内。最新的会话保留完整原料。
+ */
+function clipExtractionBudget(list: ConsolidationContext["newExtractions"]): ConsolidationContext["newExtractions"] {
+	let total = list.reduce((n, e) => n + e.rawMemory.length, 0);
+	if (total <= CONSOLIDATION_INPUT_MAX_CHARS) return list;
+	return list.map((e) => {
+		if (total <= CONSOLIDATION_INPUT_MAX_CHARS) return e;
+		const summary = e.sessionSummary.trim() || e.rawMemory.slice(0, 200);
+		total -= e.rawMemory.length - summary.length;
+		return { ...e, rawMemory: summary };
+	});
+}
+
+/** memory_sessions.profile_hints（JSON 数组列）→ string[]；损坏 / NULL 按空数组 */
+function parseProfileHints(raw: unknown): string[] {
+	if (typeof raw !== "string" || raw.length === 0) return [];
+	try {
+		const v: unknown = JSON.parse(raw);
+		return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+	} catch {
+		return [];
+	}
+}
+
 export class MemoryCurationService {
 	readonly id = CURATION_TASK_ID;
 	readonly name = CURATION_TASK_NAME;
@@ -108,8 +137,8 @@ export class MemoryCurationService {
 	private running = false;
 	private startupTimer: ReturnType<typeof setTimeout> | undefined;
 	private scanTimer: ReturnType<typeof setInterval> | undefined;
-	/** resolvedModel 短缓存：任务面板轮询 status 时避免每次请求读盘重算（loadProviders /
-	 *  getLastInteractiveModel 都是同步 IO）；setModel 时清空 */
+	/** resolvedModel 短缓存：无 provider 时任务面板轮询 status 不至于每次请求读盘重算（loadProviders
+	 *  是同步 IO）；能解析出模型时首次即固化落库，不再走缓存 */
 	private resolvedCache: { value: string | null; at: number } | null = null;
 	private static readonly RESOLVED_TTL_MS = 30_000;
 
@@ -151,36 +180,37 @@ export class MemoryCurationService {
 	}
 
 	async getStatus(): Promise<CurationServiceStatus> {
-		const state = this.store.getTaskState();
-		let resolvedModel: string | null;
-		if (state.curationModel) {
-			// 配置了任务级模型即直接用：不走解析链，也不读 providers（规格 4.4.6 解析顺序只针对 null）
-			resolvedModel = state.curationModel;
-		} else {
-			const now = this.nowFn();
-			if (
-				this.resolvedCache &&
-				now - this.resolvedCache.at < MemoryCurationService.RESOLVED_TTL_MS
-			) {
-				resolvedModel = this.resolvedCache.value;
-			} else {
-				try {
-					resolvedModel =
-						resolveCurationModel({
-							configured: state.curationModel,
-							providers: await this.deps.loadProviders(),
-							lastInteractiveModel: this.deps.getLastInteractiveModel(),
-						}) ?? null;
-				} catch {
-					resolvedModel = null; // 无 provider/模型：显示 null，run 时失败
-				}
-				this.resolvedCache = { value: resolvedModel, at: now };
+		let state = this.store.getTaskState();
+		// 「跟随默认」已移除：存量空模型在首次读状态时固化为第一个可用模型并落库，之后不再兜底；
+		// 无 provider/模型时保持 null（run 时失败）。解析结果短 TTL 缓存，面板 5s 轮询不每次读盘
+		// （能解析出模型时首次即固化，缓存只对「解析不出」的情况生效）
+		const now = this.nowFn();
+		const cacheFresh =
+			this.resolvedCache !== null && now - this.resolvedCache.at < MemoryCurationService.RESOLVED_TTL_MS;
+		if (!state.curationModel && !cacheFresh) {
+			let resolved: string | null;
+			try {
+				resolved = resolveCurationModel({
+					configured: state.curationModel,
+					providers: await this.deps.loadProviders(),
+				});
+			} catch {
+				resolved = null; // 无 provider/模型：显示 null，run 时失败
+			}
+			this.resolvedCache = { value: resolved, at: now };
+			if (resolved) {
+				this.store.updateTaskState({ curationModel: resolved });
+				state = this.store.getTaskState();
 			}
 		}
+		const model = state.curationModel;
 		return {
 			paused: state.paused,
-			model: state.curationModel,
-			resolvedModel,
+			/** 是否有整理运行在进行中（内存单飞锁的实时值；前端以此显示「整理中」并禁用按钮） */
+			running: this.running,
+			model,
+			// 模型必选后与 model 同值（保留字段兼容旧前端）
+			resolvedModel: model,
 			lastScanAt: state.lastScanAt,
 			nextScanAt: state.nextScanAt,
 			lastSuccessAt: state.lastSuccessAt,
@@ -194,7 +224,9 @@ export class MemoryCurationService {
 		this.store.updateTaskState({ paused });
 	}
 
+	/** 指定整理模型（必选）：null / 空串拒绝（memory.curation.modelRequired），不再允许清空回「跟随默认」 */
 	async setModel(model: string | null): Promise<void> {
+		if (!model || !model.trim()) throw new KernelError("memory.curation.modelRequired");
 		this.store.updateTaskState({ curationModel: model });
 		this.resolvedCache = null; // 模型配置变更：缓存立即失效
 	}
@@ -239,8 +271,12 @@ export class MemoryCurationService {
 	async setNotes(
 		scope: "global" | "project",
 		uiProjectId: string | undefined,
-		content: string,
-	): Promise<void> {
+			content: string,
+		): Promise<void> {
+		// 用户备注有字数上限（注入预算的一部分）：超限拒绝保存并提示，不悄悄截断
+		if (content.length > NOTES_MAX_CHARS) {
+			throw new KernelError("memory.notes.tooLong", { limit: NOTES_MAX_CHARS, actual: content.length });
+		}
 		if (scope === "global") {
 			this.store.upsertDoc({
 				docKey: DOC_GLOBAL_NOTES,
@@ -322,17 +358,92 @@ export class MemoryCurationService {
 		);
 	}
 
-	/** 修订元数据列表（不含快照正文，created_at 倒序） */
+	/** 修订元数据列表（不含快照正文，created_at 倒序）——全量，内部前后对比定位下一版用 */
 	listRevisions() {
 		return this.store.listRevisions();
+	}
+
+	/** 修订分页列表（UI 修订历史弹窗）：offset 缺省 0，limit 缺省 20；total 为修订总数 */
+	async listRevisionsPage(opts: { offset?: number; limit?: number } = {}) {
+		const offset = typeof opts.offset === "number" && Number.isInteger(opts.offset) && opts.offset > 0 ? opts.offset : 0;
+		const limit = typeof opts.limit === "number" && Number.isInteger(opts.limit) && opts.limit > 0 ? opts.limit : 20;
+		return {
+			revisions: this.store.listRevisions({ offset, limit }),
+			total: this.store.countRevisions(),
+			offset,
+			limit,
+		};
 	}
 
 	/**
 	 * 回滚到修订快照（restoreRevision 一个事务恢复 docs/knowledge/sources，notes 永不覆盖），
 	 * 回滚本身也记一版（kind=rollback）。修订不存在/快照损坏 → Error（分发层转 400）。
 	 */
+	/** UI 侧入口：global → global:profile；project → project:<登记 id>:summary（项目不可解析 → project.notFound） */
+	async resetSummary(scope: "global" | "project", uiProjectId: string | undefined): Promise<string> {
+		if (scope === "global") {
+			this.resetDoc("global:profile");
+			return "global:profile";
+		}
+		const rid = await this.resolveRegistryId(uiProjectId);
+		if (!rid) throw new KernelError("project.notFound", { id: uiProjectId ?? "" });
+		this.resetDoc(`project:${rid}:summary`);
+		return `project:${rid}:summary`;
+	}
+
+	/**
+	 * 删除自动摘要并安排重新生成（用户主动操作）：
+	 * - 只允许 global:profile / project:<id>:summary；用户备注永不可删（store.deleteDoc 校验）；
+	 * - 先拍一版 manual 修订（= 删前状态，修订历史可回滚找回）再删行；
+	 * - 标记到 task_state.regenerateDocs、清空合并游标：下一次合并纳入全部已提取会话、只重写这些文档，
+	 *   不碰知识与列表外的摘要（见 consolidate 守卫）；成功后标记自动清除。
+	 * docKey 非法 → Error（分发层转 400）。
+	 */
+	resetDoc(docKey: string): void {
+		if (docKey !== "global:profile" && !/^project:[^:]+:summary$/.test(docKey)) {
+			throw new Error(`不可删除的文档：${docKey}（只能删除自动生成的画像 / 项目摘要）`);
+		}
+		// 三步一个事务：拍修订 / 删文档 / 写标记任一步失败整体回滚——
+		// 2026-12-24 事故：曾因标记列缺失写失败，文档却已删、修订已留，用户看到「失败」但摘要没了
+		this.store.runInTransaction(() => {
+			this.store.createRevision("manual");
+			this.store.deleteDoc(docKey);
+			const cur = this.store.getTaskState();
+			const regenerateDocs = [...new Set([...cur.regenerateDocs, docKey])];
+			this.store.updateTaskState({ regenerateDocs, consolidationCursor: null });
+		});
+	}
+
+	/**
+	 * 修订前后对比：修订前 = 该修订快照（合并前状态）；修订后 = 时间上更晚的下一版修订快照，
+	 * 若该修订已是最新则取当前库整理态。知识变更按 id 比对（新增 / 改写 / 失效 / 移除），
+	 * 文档变更按 docKey 比对 content。修订不存在抛 Error（分发层转 400）。
+	 */
+	async getRevisionDiff(revisionId: string): Promise<MemoryCurationRevisionDiff> {
+		const list = this.store.listRevisions();
+		const idx = list.findIndex((r) => r.id === revisionId);
+		if (idx < 0) throw new Error(`修订不存在：${revisionId}`);
+		const meta = list[idx];
+		const before = this.store.readRevisionSnapshot(revisionId);
+		const after = idx > 0 ? this.store.readRevisionSnapshot(list[idx - 1].id) : this.store.currentSnapshot();
+		const keys = [...new Set([...before.docs, ...after.docs].map((d) => d.doc_key))];
+		return {
+			id: meta.id,
+			createdAt: meta.createdAt,
+			kind: meta.kind,
+			before: toDiffSide(before),
+			after: toDiffSide(after),
+			docsChanged: keys.filter(
+				(key) => (before.docs.find((d) => d.doc_key === key)?.content ?? null) !== (after.docs.find((d) => d.doc_key === key)?.content ?? null),
+			),
+			knowledgeChanges: diffKnowledge(before.knowledge, after.knowledge),
+		};
+	}
+
 	rollback(revisionId: string): string {
 		this.store.restoreRevision(revisionId);
+		// 用户显式回滚 = 不要再重新生成：清掉「待重生成」标记，否则下次整理会把找回的版本再重写一遍
+		this.store.updateTaskState({ regenerateDocs: [] });
 		const id = this.store.createRevision("rollback");
 		scheduleIndexPendingMemories(new MemoryDao(this.deps.db));
 		return id;
@@ -372,6 +483,7 @@ export class MemoryCurationService {
 			promptVersion: CURATION_PROMPT_VERSION,
 			revisionId: null,
 			error: reason,
+			detail: null,
 		};
 	}
 
@@ -415,7 +527,6 @@ export class MemoryCurationService {
 			modelId = resolveCurationModel({
 				configured: state.curationModel,
 				providers: await this.deps.loadProviders(),
-				lastInteractiveModel: this.deps.getLastInteractiveModel(),
 			});
 		} catch (e) {
 			const run = this.store.startRun(trigger, null, CURATION_PROMPT_VERSION);
@@ -431,6 +542,8 @@ export class MemoryCurationService {
 		let runError: string | null = null;
 		let heldError: string | null = null;
 		let revisionId: string | null = null;
+		// 本次运行产出明细：提取会话清单由 Phase 1 累积，画像/项目摘要/知识明细由 Phase 2 合并结果填入
+		let runDetail: MemoryRunDetail = { ...emptyConsolidationDetail(), extractedSessions: [] };
 		let processed = 0;
 		try {
 			// 保留清扫（规格 4.4.5）：先扫再提取
@@ -446,6 +559,9 @@ export class MemoryCurationService {
 			const batch = selected.slice(0, EXTRACTION_BATCH_LIMIT);
 			processed = batch.length;
 			const extracted: ConsolidationContext["newExtractions"] = [];
+			const extractedSessions: MemoryRunDetail["extractedSessions"] = [];
+			const { sessions: allSessions } = await this.deps.projectStore.load();
+			const titleOf = new Map(allSessions.map((x) => [x.id, x.title]));
 			let extractFailures = 0;
 			let lastExtractError: string | null = null;
 			for (const candidate of batch) {
@@ -457,6 +573,12 @@ export class MemoryCurationService {
 					now,
 				});
 				if (result.ok) {
+					extractedSessions.push({
+						sessionId: candidate.sessionId,
+						title: titleOf.get(candidate.sessionId) ?? candidate.sessionId,
+						projectId: candidate.projectId,
+						summary: result.record.sessionSummary,
+					});
 					extracted.push({
 						sessionId: candidate.sessionId,
 						sourceType: candidate.sourceType,
@@ -465,6 +587,8 @@ export class MemoryCurationService {
 						rawMemory: result.record.rawMemory,
 						sessionSummary: result.record.sessionSummary,
 						keywords: result.record.keywords,
+						// 画像线索随本批提取产物带入合并上下文（仅 interactive 会话非空）
+						profileHints: result.record.profileHints ?? [],
 						// 衔接裁定 2：interactive 标志按会话来源填充（唯一可作画像来源）
 						interactive: candidate.source === "interactive",
 					});
@@ -482,6 +606,7 @@ export class MemoryCurationService {
 						rawMemory: existing?.rawMemory ?? "",
 						sessionSummary: existing?.sessionSummary ?? "",
 						keywords: existing?.keywords ?? "",
+						profileHints: existing?.profileHints ?? [],
 						extractedThrough: existing?.extractedThrough ?? null,
 						usageCount: existing?.usageCount ?? 0,
 						lastUsedAt: existing?.lastUsedAt ?? null,
@@ -507,6 +632,7 @@ export class MemoryCurationService {
 			const pendingExtractions = await this.collectUnconsolidatedExtractions();
 			if (runError === null && pendingExtractions.length > 0) {
 				const outcome = await this.consolidateAll(modelId, metered, pendingExtractions, now);
+				runDetail = { ...outcome.detail, extractedSessions };
 				if (outcome.status === "ok") {
 					revisionId = outcome.revisionId ?? null;
 				} else if (outcome.status === "held") {
@@ -528,9 +654,10 @@ export class MemoryCurationService {
 				tokensIn: meter.tokensIn,
 				tokensOut: meter.tokensOut,
 				error: runError,
+				detail: runDetail,
 			});
 			this.recordFailure(finishedAt, runError, this.store.getTaskState().consecutiveFailures);
-			return { ...run, status: "failed", finishedAt, sessionsProcessed: processed, tokensIn: meter.tokensIn, tokensOut: meter.tokensOut, error: runError };
+			return { ...run, status: "failed", finishedAt, sessionsProcessed: processed, tokensIn: meter.tokensIn, tokensOut: meter.tokensOut, error: runError, detail: runDetail };
 		}
 		if (heldError !== null) {
 			// 改动过大暂缓：不落库、保留提案记录；不算失败（不影响退避计数），也不重置
@@ -541,13 +668,14 @@ export class MemoryCurationService {
 				tokensIn: meter.tokensIn,
 				tokensOut: meter.tokensOut,
 				error: heldError,
+				detail: runDetail,
 			});
 			this.store.updateTaskState({
 				lastScanAt: finishedAt,
 				nextScanAt: finishedAt + this.scanIntervalMs,
 				lastError: heldError,
 			});
-			return { ...run, status: "held", finishedAt, sessionsProcessed: processed, tokensIn: meter.tokensIn, tokensOut: meter.tokensOut, error: heldError };
+			return { ...run, status: "held", finishedAt, sessionsProcessed: processed, tokensIn: meter.tokensIn, tokensOut: meter.tokensOut, error: heldError, detail: runDetail };
 		}
 		// 合并产物（新增/改写的知识）需要增量回填向量，否则语义检索可能搜不到
 		if (revisionId !== null) scheduleIndexPendingMemories(new MemoryDao(this.deps.db));
@@ -559,6 +687,7 @@ export class MemoryCurationService {
 			tokensIn: meter.tokensIn,
 			tokensOut: meter.tokensOut,
 			revisionId,
+			detail: runDetail,
 		});
 		this.store.updateTaskState({
 			lastScanAt: finishedAt,
@@ -575,6 +704,7 @@ export class MemoryCurationService {
 			tokensIn: meter.tokensIn,
 			tokensOut: meter.tokensOut,
 			revisionId,
+			detail: runDetail,
 		};
 	}
 
@@ -646,7 +776,9 @@ export class MemoryCurationService {
 	private async collectUnconsolidatedExtractions(): Promise<ConsolidationContext["newExtractions"]> {
 		const { sessions } = await this.deps.projectStore.load();
 		const { byStoreId, byRegistryId } = await this.projectIdMappings();
-		const cursorRaw = this.store.getTaskState().consolidationCursor;
+		const taskState = this.store.getTaskState();
+		// 用户删除了摘要待重生成：无视游标，纳入全部已提取会话作为重写原料
+		const cursorRaw = taskState.regenerateDocs.length > 0 ? null : taskState.consolidationCursor;
 		const cursor = cursorRaw ? Number(cursorRaw) : null;
 		const rows = (
 			cursor !== null && Number.isFinite(cursor)
@@ -678,10 +810,11 @@ export class MemoryCurationService {
 				rawMemory: r.raw_memory ?? "",
 				sessionSummary: r.session_summary ?? "",
 				keywords: r.keywords ?? "",
+				profileHints: parseProfileHints(r.profile_hints),
 				interactive,
 			});
 		}
-		return out;
+		return clipExtractionBudget(out);
 	}
 
 	private async buildCandidates(now: number): Promise<SessionCandidate[]> {
@@ -789,9 +922,20 @@ export class MemoryCurationService {
 					projectName: info.name,
 					existingKnowledge: this.activeKnowledgeFor(rid),
 					userNotes: this.store.getDoc(`project:${rid}:notes`)?.content ?? "",
+					// 当前项目摘要正文喂给模型：在其基础上更新，而不是每次从零重写
+					summary: this.store.getDoc(`project:${rid}:summary`)?.content ?? "",
 				};
 			})
 			.filter((x): x is NonNullable<typeof x> => x !== null);
+		// 画像线索只收 interactive 会话（scheduler / legacy / im 不代表用户画像）
+		const profileHints = [
+		...new Set(
+		extracted
+		.filter((e) => e.interactive === true)
+		.flatMap((e) => e.profileHints ?? [])
+		.filter((h) => h.trim().length > 0),
+		),
+		];
 		return consolidate({
 			store: this.store,
 			model: metered,
@@ -803,8 +947,48 @@ export class MemoryCurationService {
 				content: this.store.getDoc("global:profile")?.content ?? "",
 				userNotes: this.store.getDoc("global:notes")?.content ?? "",
 			},
+				profileHints,
+				regenerateDocKeys: this.store.getTaskState().regenerateDocs,
 			newExtractions: extracted,
 			deletedSessionIds,
 		});
 	}
+}
+
+/** 快照 → 协议侧（camelCase，只带对比需要的字段） */
+function toDiffSide(snap: RevisionSnapshot): MemoryCurationRevisionDiff["before"] {
+	return {
+		docs: snap.docs.map((d) => ({ docKey: d.doc_key, scope: d.scope, projectId: d.project_id, content: d.content })),
+		knowledge: snap.knowledge.map((k) => ({
+			id: k.id,
+			title: k.title,
+			content: k.content,
+			projectId: k.project_id,
+			tags: k.tags ?? "",
+			invalidatedAt: k.invalidated_at,
+			invalidatedReason: k.invalidated_reason,
+		})),
+	};
+}
+
+/** 按 id 比对两份快照的知识行：新增 / 改写 / 失效 / 移除 */
+function diffKnowledge(before: RevisionSnapshot["knowledge"], after: RevisionSnapshot["knowledge"]): MemoryCurationRevisionDiff["knowledgeChanges"] {
+	const b = new Map(before.map((k) => [k.id, k]));
+	const a = new Map(after.map((k) => [k.id, k]));
+	const brief = (k: RevisionSnapshot["knowledge"][number]) => ({ id: k.id, title: k.title, projectId: k.project_id ?? "" });
+	const out: MemoryCurationRevisionDiff["knowledgeChanges"] = { added: [], updated: [], invalidated: [], removed: [] };
+	for (const k of after) {
+		const prev = b.get(k.id);
+		if (!prev) {
+			out.added.push(brief(k));
+		} else if (prev.content !== k.content || prev.title !== k.title || prev.tags !== k.tags) {
+			out.updated.push(brief(k));
+		} else if (prev.invalidated_at === null && k.invalidated_at !== null) {
+			out.invalidated.push({ ...brief(k), reason: k.invalidated_reason ?? "" });
+		}
+	}
+	for (const k of before) {
+		if (!a.has(k.id)) out.removed.push(brief(k));
+	}
+	return out;
 }

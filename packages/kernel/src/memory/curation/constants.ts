@@ -1,8 +1,17 @@
-// 整理管线的取值常量（规格逐字落地）。
-// 单一来源：curation 实现与上层调用方都从这里导入，不允许各自硬编码。
+/** 整理管线的取值常量（规格逐字落地）。
+ * 单一来源：注入预算与备注上限三个数在 @wa-pi/shared/memory 定义（前端剩余额度显示要共用），
+ * 本文件 re-export 后 kernel 内部继续从这里导入；其余常量仍只在此定义。 */
+import { MEMORY_INJECTION_MAX_CHARS, MEMORY_INJECTION_OVERHEAD_CHARS, MEMORY_NOTES_MAX_CHARS } from "@wa-pi/shared";
+
 export const PROFILE_MAX_CHARS = 1200;
-export const PROJECT_SUMMARY_MAX_CHARS = 1500;
-export const INJECTION_MAX_CHARS = 3000;
+/** 项目摘要上限：2026-12-23 与画像统一为 1200（原 1500）；目标长度见合并提示词 */
+export const PROJECT_SUMMARY_MAX_CHARS = 1200;
+/** 常驻注入总量上限：2026-12-23 从 3000 放宽到 5000，保证画像 1200 + 项目摘要 1200 + 两段备注各 800 都能完整注入 */
+export const INJECTION_MAX_CHARS = MEMORY_INJECTION_MAX_CHARS;
+/** 注入文本里标题 / 分隔符 / 检索提示行的固定开销（按 render.ts 实际拼接算出，有测试钉住） */
+export const INJECTION_OVERHEAD_CHARS = MEMORY_INJECTION_OVERHEAD_CHARS;
+/** 用户备注（全局 / 项目各算）长度上限：超限拒绝保存，不截断落库 */
+export const NOTES_MAX_CHARS = MEMORY_NOTES_MAX_CHARS;
 export const EXTRACTION_IDLE_MS = 6 * 60 * 60 * 1000;
 export const EXTRACTION_BATCH_LIMIT = 8;
 export const RAW_RETENTION_DAYS = 30;
@@ -28,3 +37,6 @@ export const CONSOLIDATION_INVALIDATE_RATIO = 0.3;
 export const CONSOLIDATION_MAX_ADD = 100;
 /** 知识条目正文上限（字符；提示词"一条 ≤ 300 字符的原子结论"的代码兑底） */
 export const KNOWLEDGE_CONTENT_MAX_CHARS = 300;
+/** 合并输入里会话 raw_memory 的总预算（字符）：超出时最旧的会话只带一句话摘要、最新的保留完整原料；
+ *  重新生成摘要（纳入历史全量）时尤其需要，防原料随会话数无限增长撑爆上下文 */
+export const CONSOLIDATION_INPUT_MAX_CHARS = 80_000;

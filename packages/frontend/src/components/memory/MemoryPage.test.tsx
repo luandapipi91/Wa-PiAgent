@@ -2,7 +2,7 @@
 // 回归用例：tab 徽标应反映「当前作用域下的记录数」。分页架构下 scope/tab 一并下推服务端，
 // 徽标直接消费 memory:list:page 响应里的 counts（服务端徽标口径：scope+tab 全量，
 // 不随 kind/日期筛选收窄），列表与徽标天然同口径。
-import { test, expect, beforeEach, mock } from "bun:test";
+import { test, expect, beforeEach, jest, mock } from "bun:test";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryPage } from "./MemoryPage";
 import { useMemoryStore } from "../../store/memory";
@@ -14,10 +14,11 @@ process.env.WA_PI_LANG = "zh";
 
 const getMock = mock();
 const putMock = mock();
+const postMock = mock();
 mock.module("../../api-client", () => ({
 	api: {
 		get: getMock,
-		post: () => Promise.resolve({}),
+		post: postMock,
 		put: putMock,
 		del: () => Promise.resolve({}),
 	},
@@ -99,6 +100,8 @@ const pageResponseFor = (url: string) => {
 
 beforeEach(() => {
 	getMock.mockReset();
+	postMock.mockReset();
+	postMock.mockImplementation(async () => ({ ok: true }));
 	archivedEntries = [];
 	getMock.mockImplementation(async (url: string) => {
 		if (url.includes("/config")) {
@@ -508,6 +511,27 @@ test("弹窗开关状态：记忆功能开、记忆注入关、策略注入默�
 	expect(isOn("toggle-policy")).toBe(true);
 });
 
+test("配置尚未加载时：记忆注入开关按开展示（与「从未改过 = 默认注入」一致，不先关后开闪烁）", async () => {
+	getMock.mockImplementation(async (url: string) => {
+		// /config 一直不返回 → store.config 保持 null（未加载态）
+		if (url.includes("/config")) return new Promise(() => {});
+		if (url.includes("/instructions")) return { instructions: [] };
+		if (url.includes("/api/memories?")) return pageResponseFor(url);
+		return null;
+	});
+	// 共享 zustand store：清掉前序用例残留的 config，确保本用例从「未加载」态开始
+	useMemoryStore.setState({ config: null });
+
+	render(<MemoryPage />);
+	await screen.findByTestId("memory-page");
+	fireEvent.click(screen.getByTestId("memory-more-menu"));
+	await screen.findByTestId("memory-more-popup");
+
+	expect(
+		!!screen.getByTestId("toggle-inject").querySelector('[data-testid="toggle-on"]'),
+	).toBe(true);
+});
+
 test("点策略注入开关 → PUT /api/memories/config 带 policyEnabled", async () => {
 	putMock.mockReset();
 	putMock.mockImplementation(async () => ({}));
@@ -833,4 +857,107 @@ test("saved 列表卡片不渲染 sourceType 徽标（仅搜索双通道场景�
 	expect(
 		card!.querySelector('[data-testid="memory-sourcetype-badge"]'),
 	).toBeNull();
+});
+
+// ===== 2026-12-23 后续改进：备注字数上限与注入剩余额度 =====
+
+test("备注编辑框下方显示已用字数与注入剩余额度；超过 800 字禁用保存并标红", async () => {
+	mockWithPanelData();
+	render(<MemoryPage />);
+	await screen.findByTestId("profile-summary-panel");
+	const meter = screen.getByTestId("profile-notes-meter");
+	// 已用 = "用户备注甲".length = 5
+	expect(meter.textContent).toContain("5 / 800");
+	expect(meter.textContent).toContain("剩余");
+	// 预算算式：5000 − 122 开销 − 画像 8 − 项目摘要 8 − 项目备注 5 = 4857（docs 里项目段也有）
+	expect(meter.getAttribute("data-remaining")).toBe("4857");
+	expect(screen.getByTestId("profile-notes-save").hasAttribute("disabled")).toBe(false);
+
+	fireEvent.change(screen.getByTestId("profile-notes-input"), { target: { value: "字".repeat(801) } });
+	expect(screen.getByTestId("profile-notes-save").hasAttribute("disabled")).toBe(true);
+	expect(screen.getByTestId("profile-notes-meter").getAttribute("data-over")).toBe("true");
+	expect(screen.getByTestId("profile-notes-meter").textContent).toContain("超过上限");
+
+	fireEvent.change(screen.getByTestId("profile-notes-input"), { target: { value: "字".repeat(800) } });
+	expect(screen.getByTestId("profile-notes-save").hasAttribute("disabled")).toBe(false);
+	expect(screen.getByTestId("profile-notes-meter").getAttribute("data-over")).toBe("false");
+});
+
+// ===== 2026-12-23 后续改进：删除自动摘要并重新生成 =====
+
+test("画像面板：有正文时显示「删除并重新生成」；确认后 POST docs/reset(global) + 触发整理，正文清空显示空态", async () => {
+	mockWithPanelData();
+	render(<MemoryPage />);
+	await screen.findByTestId("profile-summary-panel");
+	const del = screen.getByTestId("profile-summary-reset");
+	await waitFor(() => expect((del as HTMLButtonElement).disabled).toBe(false));
+
+	fireEvent.click(del);
+	await screen.findByTestId("confirm-dialog");
+	fireEvent.click(screen.getByTestId("confirm-ok"));
+
+	await waitFor(() => {
+		expect(postMock.mock.calls.map((c) => c[0])).toContain("/api/memories/docs/reset");
+	});
+	const resetCall = postMock.mock.calls.find((c) => c[0] === "/api/memories/docs/reset")!;
+	expect(resetCall[1]).toEqual({ scope: "global" });
+	// 删完立即触发一次整理（后端单飞：若恰有运行在进行会被跳过，界面另提示）
+	await waitFor(() => {
+		expect(postMock.mock.calls.map((c) => c[0])).toContain("/api/memories/curation/run");
+	});
+	// 删后回读：服务端画像已删（空）→ 面板显示「正在重新生成」而非正文；按钮隐藏
+	let profileAfterReset = "";
+	getMock.mockImplementation(async (url: string) => {
+		if (url.includes("/docs")) {
+			return {
+				type: "memory:docs:get",
+				docs: { global: { profile: profileAfterReset, notes: "用户备注甲" }, project: null },
+				};
+		}
+		return null;
+	});
+	// 触发 store 再拉一次 docs（轮询或手动）
+	useMemoryStore.getState().fetchDocs(null);
+	await waitFor(() => {
+		expect(screen.queryByTestId("profile-summary-reset")).toBeNull();
+	});
+	expect(useMemoryStore.getState().regenerating).toBe("global");
+	void profileAfterReset;
+});
+
+test("项目摘要面板：删除时 POST docs/reset 带 scope=project + projectId", async () => {
+	mockWithPanelData();
+	useMemoryStore.setState({ memoryScope: "project" });
+	render(<MemoryPage />);
+	const panel = await screen.findByTestId("project-memory-panel");
+	await waitFor(() => expect(screen.queryByTestId("project-summary-reset")).not.toBeNull());
+	fireEvent.click(screen.getByTestId("project-summary-reset"));
+	await screen.findByTestId("confirm-dialog");
+	fireEvent.click(screen.getByTestId("confirm-ok"));
+	await waitFor(() => {
+		expect(postMock.mock.calls.map((c) => c[0])).toContain("/api/memories/docs/reset");
+	});
+	const resetCall = postMock.mock.calls.find((c) => c[0] === "/api/memories/docs/reset")!;
+	expect(resetCall[1].scope).toBe("project");
+	expect(typeof resetCall[1].projectId).toBe("string");
+	expect(panel).toBeTruthy();
+});
+
+test("删除后轮询 docs：目标摘要重新出现时停止轮询", async () => {
+	mockWithPanelData();
+	jest.useFakeTimers({ doNotFake: ["setTimeout", "queueMicrotask", "setImmediate", "nextTick"] } as any);
+	try {
+		render(<MemoryPage />);
+		await screen.findByTestId("profile-summary-panel");
+		fireEvent.click(screen.getByTestId("profile-summary-reset"));
+		await screen.findByTestId("confirm-dialog");
+		fireEvent.click(screen.getByTestId("confirm-ok"));
+		await waitFor(() => expect(postMock.mock.calls.map((c) => c[0]).includes("/api/memories/docs/reset")).toBe(true));
+		const docsCalls = () => getMock.mock.calls.filter((c) => String(c[0]).includes("/docs")).length;
+		const before = docsCalls();
+		jest.advanceTimersByTime(10_000);
+		await waitFor(() => expect(docsCalls()).toBe(before + 1));
+	} finally {
+		jest.useRealTimers();
+	}
 });

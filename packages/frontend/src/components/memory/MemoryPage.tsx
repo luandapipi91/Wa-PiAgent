@@ -418,8 +418,8 @@ export function MemoryPage() {
 									{t("memory.toggleInject")}
 								</span>
 								<ToggleSwitch
-									// 默认不注入（memoryPolicyStyle=none）；配置未加载时按关展示，避免闪烁误导
-									on={config ? config.memoryPolicyStyle !== "none" : false}
+									// 从未改过 = 默认注入（memoryPolicyStyle 默认 full）；配置未加载时也按开展示，避免先关后开闪烁
+									on={config ? config.memoryPolicyStyle !== "none" : true}
 									onChange={(v) =>
 										setConfigValue({ memoryPolicyStyle: v ? "full" : "none" })
 									}

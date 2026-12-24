@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 
 // 保存原始 env：startKernel 会改 process.env（WA_PI_DIR / 代理），不恢复会污染同 worker
 const ORIG_ENV = {
@@ -120,15 +121,16 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	st = await status();
 	expect(st.status.paused).toBe(true);
 
-	// ③ model 设置/读回/清空
+	// ③ model 设置/读回；清空（null）被拒绝：模型必选，不再有「跟随默认」
 	res = await put(`${base}/curation/model`, { model: "prov-it/m1" });
 	expect(res.status).toBe(200);
 	st = await status();
 	expect(st.status.model).toBe("prov-it/m1");
 	res = await put(`${base}/curation/model`, { model: null });
-	expect(res.status).toBe(200);
+	expect(res.status).toBe(400);
+	expect(((await res.json()) as any).code).toBe("memory.curation.modelRequired");
 	st = await status();
-	expect(st.status.model).toBeNull();
+	expect(st.status.model).toBe("prov-it/m1");
 
 	// ④ 删除内置任务：明确拒绝（405 + code），任务仍在（status 仍可读、状态未被动）
 	const del = await fetch(`${base}/curation`, { method: "DELETE" });
@@ -159,6 +161,16 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 		content: "x",
 	});
 	expect(badNotes.status).toBe(400);
+	// 2026-12-23：备注超过 800 字符 → 400 memory.notes.tooLong，不落库（800 恰好可过）
+	const tooLong = await put(`${base}/docs/notes`, { scope: "global", content: "字".repeat(801) });
+	expect(tooLong.status).toBe(400);
+	const tooLongBody = (await tooLong.json()) as any;
+	expect(tooLongBody.error?.code ?? tooLongBody.code).toBe("memory.notes.tooLong");
+	const justFit = await put(`${base}/docs/notes`, { scope: "global", content: "字".repeat(800) });
+	expect(justFit.status).toBe(200);
+	// 恢复成短备注，避免影响后续 docs 断言
+	res = await put(`${base}/docs/notes`, { scope: "global", content: "用户偏好 bun 测试" });
+	expect(res.status).toBe(200);
 	const docsRes = await fetch(`${base}/docs?projectId=proj-it-1`);
 	expect(docsRes.status).toBe(200);
 	const docs = (await docsRes.json()) as any;
@@ -192,15 +204,71 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	expect(runs.type).toBe("memory:curation:runs:list");
 	expect(runs.runs.length).toBeGreaterThanOrEqual(1);
 	expect(runs.runs[0].trigger).toBe("manual");
+	// 2026-12-23：每条运行记录都带 detail 字段（null = 无产出 / 旧记录；对象 = 产出明细）
+	expect("detail" in runs.runs[0]).toBe(true);
+	if (runs.runs[0].detail !== null) {
+		expect(Array.isArray(runs.runs[0].detail.extractedSessions)).toBe(true);
+		expect(Array.isArray(runs.runs[0].detail.rejectedOps)).toBe(true);
+	}
 
-	// ⑧ revisions 列表 + 回滚不存在 id → 400（修订不存在）
+	// ⑧ revisions 列表（分页：total/offset/limit）+ 回滚不存在 id → 400（修订不存在）
 	const revsRes = await fetch(`${base}/curation/revisions`);
 	expect(revsRes.status).toBe(200);
 	const revs = (await revsRes.json()) as any;
 	expect(revs.type).toBe("memory:curation:revisions:list");
 	expect(Array.isArray(revs.revisions)).toBe(true);
+	expect(typeof revs.total).toBe("number");
+	expect(revs.offset).toBe(0);
+	expect(revs.limit).toBe(20);
+	const page = (await (await fetch(`${base}/curation/revisions?offset=0&limit=1`)).json()) as any;
+	expect(page.revisions.length).toBeLessThanOrEqual(1);
+	expect(page.total).toBe(revs.total);
 	const rb = await post(`${base}/curation/revisions/no-such-id/rollback`);
 	expect(rb.status).toBeGreaterThanOrEqual(400);
+	// 2026-12-23：单条修订前后对比；不存在 → 400
+	const diff404 = await fetch(`${base}/curation/revisions/no-such-id`);
+	expect(diff404.status).toBe(400);
+	if (revs.revisions.length > 0) {
+		const diffRes = await fetch(`${base}/curation/revisions/${revs.revisions[0].id}`);
+		expect(diffRes.status).toBe(200);
+		const diff = (await diffRes.json()) as any;
+		expect(diff.type).toBe("memory:curation:revision:get");
+		expect(diff.diff.id).toBe(revs.revisions[0].id);
+		expect(Array.isArray(diff.diff.before.docs)).toBe(true);
+		expect(Array.isArray(diff.diff.after.docs)).toBe(true);
+		expect(Array.isArray(diff.diff.docsChanged)).toBe(true);
+			expect(Array.isArray(diff.diff.knowledgeChanges.added)).toBe(true);
+	}
+
+	// 2026-12-23：删除自动摘要并安排重新生成 → 文档清空、记一版 manual（删前快照）→ 回滚找回；非法 scope 400
+	// 画像文档没有写接口：用第二个 WAL 连接直接写一行（E2E spec 同款做法）
+	const IT_PROFILE = "IT画像：删除前正文（锚点词天琴座）。";
+	{
+		const wdb = new DatabaseSync(join(TMP_ROOT, "memories.db"));
+		wdb.exec("PRAGMA busy_timeout = 5000");
+		wdb.prepare(
+			"INSERT OR REPLACE INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision) VALUES ('global:profile', 'global', NULL, ?, ?, 1)",
+		).run(IT_PROFILE, Date.now());
+		wdb.close();
+	}
+	const docsBefore = (await (await fetch(`${base}/docs`)).json()) as any;
+	expect(docsBefore.docs.global.profile).toBe(IT_PROFILE);
+	const reset = await post(`${base}/docs/reset`, { scope: "global" });
+	expect(reset.status).toBe(200);
+	const resetBody = (await reset.json()) as any;
+	expect(resetBody.type).toBe("memory:docs:reset");
+	expect(resetBody.docKey).toBe("global:profile");
+	const docsAfterReset = (await (await fetch(`${base}/docs`)).json()) as any;
+	expect(docsAfterReset.docs.global.profile).toBe("");
+	expect(docsAfterReset.docs.global.notes).toBe(docsBefore.docs.global.notes); // 备注不受影响
+	const revsAfter = (await (await fetch(`${base}/curation/revisions`)).json()) as any;
+	expect(revsAfter.revisions[0].kind).toBe("manual");
+	const rb2 = await post(`${base}/curation/revisions/${revsAfter.revisions[0].id}/rollback`);
+	expect(rb2.status).toBe(200);
+	const docsRestored = (await (await fetch(`${base}/docs`)).json()) as any;
+	expect(docsRestored.docs.global.profile).toBe(docsBefore.docs.global.profile);
+	const badReset = await post(`${base}/docs/reset`, { scope: "notes" });
+	expect(badReset.status).toBe(400);
 
 	// ⑨ 只读提示词没有修改接口：PUT/POST 提示词路径 404/405 且内容不变
 	const promptsBefore = st.status.prompts;
@@ -212,6 +280,10 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	expect([404, 405]).toContain(postP.status);
 	st = await status();
 	expect(st.status.prompts).toEqual(promptsBefore);
+
+	// 2026-12-23：status 暴露 running（后端单飞锁实时值），前端以此同步「整理中」
+	expect(typeof st.status.running).toBe("boolean");
+	expect(st.status.running).toBe(false); // 上面的 run 已结束（无模型 → failed 落库，但锁已释放）
 
 	// ⑩ 恢复默认态（暂停置回 false，避免影响同进程后续断言语义）
 	res = await post(`${base}/curation/pause`, { paused: false });

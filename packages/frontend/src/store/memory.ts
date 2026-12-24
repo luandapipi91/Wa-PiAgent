@@ -154,6 +154,8 @@ interface MemoryState {
   /** 最近一次用户备注保存结果：saved 成功 / error 失败 / null 从未保存
    *  （失败绝不能静默：面板据此渲染错误文案，否则用户误以为已保存） */
   notesSaveState: "saved" | "error" | null;
+  /** 删除自动摘要后的「重新生成中」标记：哪个 scope 的摘要被删、正在等整理器重写（面板据此显示进度文案） */
+  regenerating: "global" | "project" | null;
 
   // actions
   /** 拉取记忆配置（开关状态）；列表已由 loadPage 分页状态机驱动，不再走本入口 */
@@ -194,9 +196,20 @@ interface MemoryState {
   ) => Promise<boolean>;
   /** 拉取原料时间线第一页（只读） */
   fetchTimeline: (projectId: string | null) => void;
+  /** 删除自动生成的摘要并重新生成：POST docs/reset → 触发一次整理 → 每 10s 回读 docs，
+   *  目标摘要重新出现（或超时 5 分钟）即停止；返回是否删除成功 */
+  resetSummary: (
+    scope: "global" | "project",
+    projectId: string | null,
+  ) => Promise<boolean>;
   /** 拉取内置整理任务状态 */
   fetchCurationStatus: () => void;
 }
+
+/** 重新生成摘要的回读轮询：间隔与上限（整理通常 2–4 分钟；5 分钟仍为空就不再等，用户可去自动化面板看运行记录） */
+export const REGENERATE_POLL_MS = 10_000;
+export const REGENERATE_MAX_POLLS = 30;
+let regenerateTimer: ReturnType<typeof setInterval> | null = null;
 
 export const useMemoryStore = create<MemoryState>((set, get) => ({
   instructions: [],
@@ -232,6 +245,7 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
   timelineLoading: false,
   curationStatus: null,
   notesSaveState: null,
+  regenerating: null,
 
   // 仅拉记忆配置；列表改由 loadPage 分页状态机驱动（含 kernel 广播降级重拉），
   // 避免存在「调了 load() 等列表」的旧全量死路径
@@ -495,6 +509,41 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
       set({ notesSaveState: "error" });
       return false;
     }
+  },
+
+  resetSummary: async (scope, projectId) => {
+    try {
+      await api.post("/api/memories/docs/reset", {
+        scope,
+        ...(scope === "project" && projectId ? { projectId } : {}),
+      });
+    } catch (err) {
+      console.error("[memory] 删除摘要失败:", err);
+      return false;
+    }
+    set({ regenerating: scope });
+    const target = (d: MemoryDocsPayload | null) =>
+      scope === "global" ? d?.global.profile : d?.project?.summary;
+    get().fetchDocs(projectId);
+    // 立即触发一次整理（后端单飞：已有运行在进行会被跳过，下次定时运行也会补上）
+    void api.post("/api/memories/curation/run").catch((err) => console.error("[memory] 触发整理失败:", err));
+    // 轮询直到摘要重新出现；最多 REGENERATE_MAX_POLLS 次（5 分钟）后放弃提示
+    const scopeAtStart = scope;
+    let polls = 0;
+    const timer = setInterval(() => {
+      polls++;
+      const done = target(get().docs)?.trim().length ?? 0;
+      if (polls >= REGENERATE_MAX_POLLS || (polls > 1 && done > 0)) {
+        clearInterval(timer);
+        regenerateTimer = null;
+        if (get().regenerating === scopeAtStart) set({ regenerating: null });
+        return;
+      }
+      get().fetchDocs(projectId);
+    }, REGENERATE_POLL_MS);
+    if (regenerateTimer) clearInterval(regenerateTimer);
+    regenerateTimer = timer;
+    return true;
   },
 
   fetchTimeline: (projectId) => {

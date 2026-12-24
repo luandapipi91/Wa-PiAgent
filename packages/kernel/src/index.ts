@@ -89,7 +89,6 @@ import {
 	SYSTEM_PROJECT_CWD,
 	SYSTEM_PROJECT_ID,
 	PROMPTS_FILE,
-	PROJECTS_FILE,
 	SUBAGENT_OVERRIDES_FILE,
 	SCHEDULED_TASKS_FILE,
 	EXECUTION_RECORDS_FILE,
@@ -101,7 +100,6 @@ import { KernelError, toKernelPayload } from "./kernel-error";
 import { restoreWatchers } from "./knowledge/watcher";
 import type { ExecutionRecord, ScheduledTask, PushResult, SessionEntity } from "@wa-pi/shared";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { WSServerEvent } from "@wa-pi/shared";
@@ -127,56 +125,6 @@ async function ensureWebSearchConfig(waPiDir: string): Promise<void> {
 		await writeFile(configPath, JSON.stringify(config) + "\n", "utf8");
 	} catch {
 		/* 静默忽略 */
-	}
-}
-
-/**
- * 最近一次本地交互会话实际使用的模型（同步读，整理任务低频调用）。
- * 规格语音（4.4.6）：curationModel=null 时后端解析顺序①：从会话记录读最近一次
- * 本地交互会话（非 IM/定时、未删除、非占位）实际使用的模型——读该会话 jsonl 中
- * 最后一条成功 assistant 消息的 provider/model。取不到（无会话/文件缺失/损坏）
- * 返回 null，由 resolveCurationModel 退回调度器兑底（首个 provider 首模型）。
- */
-function readLastInteractiveModelSync(): string | null {
-	try {
-		const data = JSON.parse(readFileSync(PROJECTS_FILE, "utf8")) as {
-			sessions?: SessionEntity[];
-		};
-		const latest = (data.sessions ?? [])
-			.filter(
-				(s) =>
-					s.deletedAt === undefined &&
-					s.placeholder !== true &&
-					s.source !== "im" &&
-					s.source !== "scheduler",
-			)
-			.sort((a, b) => b.lastActivity - a.lastActivity)[0];
-		if (!latest) return null;
-		let found: string | null = null;
-		for (const line of readFileSync(latest.piSessionFile, "utf8").split("\n")) {
-			if (!line.trim()) continue;
-			try {
-				const e = JSON.parse(line) as {
-					type?: string;
-					message?: { role?: string; provider?: unknown; model?: unknown; stopReason?: unknown };
-				};
-				const m = e.message;
-				if (
-					e.type === "message" &&
-					m?.role === "assistant" &&
-					m.stopReason !== "error" &&
-					typeof m.provider === "string" &&
-					typeof m.model === "string"
-				) {
-					found = `${m.provider}/${m.model}`;
-				}
-			} catch {
-				/* 坏行跳过 */
-			}
-		}
-		return found;
-	} catch {
-		return null; // projects.json / jsonl 缺失或损坏：降级为未知，由兑底顺序接管
 	}
 }
 
@@ -433,7 +381,7 @@ export async function startKernel(opts?: {
 		console.error("[pi-speed] 部署失败（不影响启动）:", piSpeed.error);
 	}
 
-	// 内置「自动化控制」扩展：同一部署链路；/wa-cua guide|auto|off 切等级，失败不阻塞启动。
+	// 内置「自动化控制」扩展：同一部署链路；/wa-cua on|guide|auto|off 切等级，失败不阻塞启动。
 	const cua = await ensureCuaReady();
 	if (cua.error) {
 		console.error("[cua] 部署失败（不影响启动）:", cua.error);
@@ -1306,7 +1254,6 @@ export async function startKernel(opts?: {
 				loadProviders: () => providerStore.load(),
 			}),
 			loadProviders: () => providerStore.load(),
-			getLastInteractiveModel: readLastInteractiveModelSync,
 			readSessionTranscript: (sessionId, ref) =>
 				readCurationTranscript(sessionId, ref, projectStore),
 		});

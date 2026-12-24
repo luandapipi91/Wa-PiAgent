@@ -102,7 +102,7 @@ const OTHER_JSON = JSON.stringify({
   keywords: ["FTS5", "性能"],
 });
 
-// ---- resolveCurationModel：三种分支 ----
+// ---- resolveCurationModel：两种分支（「跟随最近交互模型」已移除：模型必选） ----
 
 const PROVIDERS: ModelProvider[] = [
   {
@@ -117,33 +117,19 @@ const PROVIDERS: ModelProvider[] = [
 ];
 
 test("resolveCurationModel：configured 非空原样返回，优先级最高", () => {
-  expect(
-    resolveCurationModel({ configured: "openai/gpt-4o", providers: PROVIDERS, lastInteractiveModel: "last/m" }),
-  ).toBe("openai/gpt-4o");
+  expect(resolveCurationModel({ configured: "openai/gpt-4o", providers: PROVIDERS })).toBe("openai/gpt-4o");
 });
 
-test("resolveCurationModel：configured 为空 → 跟随最近一次交互模型", () => {
-  expect(
-    resolveCurationModel({ configured: null, providers: PROVIDERS, lastInteractiveModel: "anthropic/claude" }),
-  ).toBe("anthropic/claude");
-});
-
-test("resolveCurationModel：两者皆空 → 第一个 provider 的 slug/首个模型；slug 缺失回退 name", () => {
-  expect(resolveCurationModel({ configured: null, providers: PROVIDERS, lastInteractiveModel: null })).toBe(
-    "deepseek/deepseek-chat",
-  );
+test("resolveCurationModel：configured 为空 → 第一个 provider 的 slug/首个模型；slug 缺失回退 name", () => {
+  expect(resolveCurationModel({ configured: null, providers: PROVIDERS })).toBe("deepseek/deepseek-chat");
   const noSlug: ModelProvider[] = [{ ...PROVIDERS[0], slug: undefined }];
-  expect(resolveCurationModel({ configured: null, providers: noSlug, lastInteractiveModel: null })).toBe(
-    "My DeepSeek/deepseek-chat",
-  );
+  expect(resolveCurationModel({ configured: null, providers: noSlug })).toBe("My DeepSeek/deepseek-chat");
 });
 
 test("resolveCurationModel：无可用 provider/模型 → 抛 no-provider", () => {
-  expect(() => resolveCurationModel({ configured: null, providers: [], lastInteractiveModel: null })).toThrow(
-    "no-provider",
-  );
+  expect(() => resolveCurationModel({ configured: null, providers: [] })).toThrow("no-provider");
   expect(() =>
-    resolveCurationModel({ configured: null, providers: [{ ...PROVIDERS[0], models: [] }], lastInteractiveModel: null }),
+    resolveCurationModel({ configured: null, providers: [{ ...PROVIDERS[0], models: [] }] }),
   ).toThrow("no-provider");
 });
 
@@ -155,7 +141,7 @@ test("getReadonlyPrompts：返回冻结对象，两次取值一致，属性不�
   expect(Object.isFrozen(p1)).toBe(true);
   expect(p1).toEqual(p2);
   expect(p1.version).toBe(CURATION_PROMPT_VERSION);
-  expect(p1.version).toBe("2026-12-22.1");
+  expect(p1.version).toBe("2026-12-24.1");
   expect(p1.extraction).toBe(EXTRACTION_PROMPT);
   expect(p1.consolidation).toBe(CONSOLIDATION_PROMPT);
   // 严格模式下对冻结对象赋值抛 TypeError：对象上没有任何可写 setter
@@ -464,4 +450,29 @@ test("parseExtractionOutput 兼容 Markdown 代码块与 JSON 前后解释文字
   expect(parseExtractionOutput(fenced, { interactive: true }).rawMemory).toBe("结论");
   const prose = "思考过程……\n" + JSON.stringify(body) + "\n以上。";
   expect(parseExtractionOutput(prose, { interactive: false }).sessionSummary).toBe("摘要");
+});
+
+// ---- 2026-12-23 后续改进：画像线索接通——提取阶段落库 profile_hints ----
+
+test("extractSession：interactive 的 profile_hints 落库到 profile_hints 列；scheduler 落库为空数组", async () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    const reply = JSON.stringify({
+      raw_memory: "记忆",
+      session_summary: "摘要",
+      keywords: ["k"],
+      profile_hints: ["偏好简洁方案", "常用 Windows"],
+    });
+    const r1 = await extractSession({ candidate: cand(), model: fakeRunner(reply), modelId: "m", store, now: 1 });
+    expect(r1.ok).toBe(true);
+    expect(store.getSession("s1")?.profileHints).toEqual(["偏好简洁方案", "常用 Windows"]);
+    expect((db.query("SELECT profile_hints FROM memory_sessions WHERE session_id='s1'").get() as { profile_hints: string }).profile_hints).toBe(JSON.stringify(["偏好简洁方案", "常用 Windows"]));
+
+    const r2 = await extractSession({ candidate: cand({ sessionId: "s2", source: "scheduler" }), model: fakeRunner(reply), modelId: "m", store, now: 2 });
+    expect(r2.ok).toBe(true);
+    expect(store.getSession("s2")?.profileHints).toEqual([]);
+  } finally {
+    db.close();
+  }
 });

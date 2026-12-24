@@ -110,6 +110,15 @@ export const registerMemoryRoutes: RouteRegistrar = (
       content: b.content,
     });
   });
+  // 删除自动生成的摘要并安排重新生成（画像 / 项目摘要；用户备注不可删）
+  r.add("POST", "/api/memories/docs/reset", async (req) => {
+    const b = await readJsonBody(req);
+    return callApi({
+      type: "memory:docs:reset",
+      scope: b.scope,
+      projectId: b.projectId,
+    });
+  });
   // 原料时间线（memory_sessions 摘要 + 旧 execution 行，只读）
   r.add("GET", "/api/memories/timeline", async (req) => {
     const q = new URL(req.url).searchParams;
@@ -129,7 +138,7 @@ export const registerMemoryRoutes: RouteRegistrar = (
     const b = await readJsonBody(req);
     return callApi({ type: "memory:curation:pause", paused: b.paused === true });
   });
-  // 任务级模型（null = 跟随默认）
+  // 任务级模型（必选：非空字符串；null/空串透传后由服务层拒绝 400 memory.curation.modelRequired）
   r.add("PUT", "/api/memories/curation/model", async (req) => {
     const b = await readJsonBody(req);
     return callApi({
@@ -149,9 +158,19 @@ export const registerMemoryRoutes: RouteRegistrar = (
       limit: Number.isInteger(limit) && limit > 0 ? limit : 20,
     });
   });
-  // 修订列表
-  r.add("GET", "/api/memories/curation/revisions", async () =>
-    callApi({ type: "memory:curation:revisions:list" }),
+  // 修订列表（分页：offset 正整数透传、limit 缺省 20，响应带 total）
+  r.add("GET", "/api/memories/curation/revisions", async (req) => {
+    const q = new URL(req.url).searchParams;
+    const limit = Number(q.get("limit") ?? "");
+    return callApi({
+      type: "memory:curation:revisions:list",
+      offset: toOffsetParam(q.get("offset")),
+      limit: Number.isInteger(limit) && limit > 0 ? limit : 20,
+    });
+  });
+  // 单条修订的前后对比（快照正文；不存在 → 400）
+  r.add("GET", "/api/memories/curation/revisions/:id", async (_req, p) =>
+    callApi({ type: "memory:curation:revision:get", revisionId: p.id }),
   );
   // 回滚到修订（回滚本身也记一版）；不存在/损坏 → 400（callApi error 映射）
   r.add("POST", "/api/memories/curation/revisions/:id/rollback", async (_req, p) =>

@@ -1026,10 +1026,12 @@ test("memory_add 落库的锁定条目：整理器守卫拒绝改写（端到端
 				projectName: "Wa-Pi",
 				existingKnowledge: [],
 				userNotes: "",
+				summary: "",
 			},
 		],
 		globalProfile: { content: "", userNotes: "" },
 		newExtractions: [],
+		profileHints: [],
 		deletedSessionIds: [],
 	};
 	const invalidate = validateConsolidationPlan(

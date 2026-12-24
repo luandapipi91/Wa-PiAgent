@@ -6,7 +6,7 @@
 //   off   不注册驱动、不注入提示词。
 // 默认等级 guide（最安全），用户按需切到 auto。
 //
-// 等级事实源：<rootDir>/wa-cua.json（全局、持久化）。切换入口是斜杠命令 /wa-cua [guide|auto|off]。
+// 等级事实源：<rootDir>/wa-cua.json（全局、持久化）。切换入口是斜杠命令 /wa-cua [on|guide|auto|off]（on 等同 guide）。
 // 指导档的门禁主机制是 pi 的 toolExposure：服务级 hidden + 白名单精确名 direct，
 // 动作类工具对模型和 codemode 脚本都不可达；tool_call 拦截只做兜底。
 //
@@ -25,6 +25,7 @@ import {
 	renameSync,
 	rmSync,
 	statSync,
+	watch,
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -39,6 +40,8 @@ export const LEVELS: readonly Level[] = ["auto", "guide", "off"];
 /** 默认等级（用户拍板：升级/新装后默认开启且为指导档，最安全） */
 export const DEFAULT_LEVEL: Level = "guide";
 export const LEVEL_FILE_NAME = "wa-cua.json";
+/** 界面语言偏好所在的 settings.json（与 kernel settings-store 同一文件） */
+export const SETTINGS_FILE_NAME = "settings.json";
 /** 注册到 pi 的 MCP 服务名；工具命名空间即 mcp__cua_driver__* */
 export const MCP_SERVER_NAME = "cua-driver";
 export const MCP_TOOL_PREFIX = "mcp__cua_driver__";
@@ -179,20 +182,37 @@ export type StatusView =
 	| { kind: "installFailed" }
 	| { kind: "needsPermission" };
 
-/** 等级的中文标签（通知与状态条共用） */
-export const LEVEL_LABEL: Readonly<Record<Level, string>> = {
-	auto: "自动",
-	guide: "指导",
-	off: "关闭",
+/** 界面语言：与 kernel settings.json 的 language 字段一致（zh/en）。 */
+export type CuaLang = "zh" | "en";
+
+/** 读取界面语言偏好：<rootDir>/settings.json 的 language 字段；缺失/非法/读失败 → zh（项目默认语言）。 */
+export function readLanguage(rootDir: string): CuaLang {
+	try {
+		const parsed = JSON.parse(
+			readFileSync(join(rootDir, SETTINGS_FILE_NAME), "utf8"),
+		) as { language?: unknown } | null;
+		return parsed?.language === "en" ? "en" : "zh";
+	} catch {
+		return "zh";
+	}
+}
+
+/** 等级标签（按界面语言；通知与状态条共用） */
+export const LEVEL_LABEL: Readonly<
+	Record<CuaLang, Readonly<Record<Level, string>>>
+> = {
+	zh: { auto: "自动", guide: "指导", off: "关闭" },
+	en: { auto: "Auto", guide: "Guide", off: "Off" },
 };
 
 // ── 等级参数与文件 ──────────────────────────────────────
 
-/** 解析命令参数：大小写不敏感；空或非法 → null。 */
+/** 解析命令参数：`on` 等同 `guide`；大小写不敏感；空或非法 → null。 */
 export function parseLevelArg(arg: string | undefined): Level | null {
 	if (!arg) return null;
-	const v = arg.trim().toLowerCase() as Level;
-	return LEVELS.includes(v) ? v : null;
+	const v = arg.trim().toLowerCase();
+	if (v === "on") return "guide";
+	return LEVELS.includes(v as Level) ? (v as Level) : null;
 }
 
 type Env = Record<string, string | undefined>;
@@ -269,24 +289,55 @@ const STATUS_COLORS = {
 	alert: "#ef4444",
 } as const;
 
-/** 状态条文案：`🖥 ` + 着色的「自动化 · <等级/异常>」。 */
-export function formatStatus(view: StatusView): string {
-	switch (view.kind) {
-		case "level":
-			return `🖥 ${colorize(`自动化 · ${LEVEL_LABEL[view.level]}`, STATUS_COLORS[view.level])}`;
-		case "driverMissing":
-			return `🖥 ${colorize("自动化 · 驱动未安装", STATUS_COLORS.alert)}`;
-		case "conflict":
-			return `🖥 ${colorize("自动化 · 驱动被其他扩展占用", STATUS_COLORS.alert)}`;
-		case "registerFailed":
-			return `🖥 ${colorize("自动化 · 驱动注册失败", STATUS_COLORS.alert)}`;
-		case "installing":
-			return `🖥 ${colorize("自动化 · 驱动安装中…", STATUS_COLORS.guide)}`;
-		case "installFailed":
-			return `🖥 ${colorize("自动化 · 驱动安装失败", STATUS_COLORS.alert)}`;
-		case "needsPermission":
-			return `🖥 ${colorize("自动化 · 驱动需授权", STATUS_COLORS.guide)}`;
+type StatusDetail = Exclude<StatusView["kind"], "level">;
+
+const STATUS_TEXT: Readonly<
+	Record<
+		CuaLang,
+		{
+			prefix: string;
+			levels: Readonly<Record<Level, string>>;
+			details: Readonly<Record<StatusDetail, string>>;
+		}
+	>
+> = {
+	zh: {
+		prefix: "自动化",
+		levels: LEVEL_LABEL.zh,
+		details: {
+			driverMissing: "驱动未安装",
+			conflict: "驱动被其他扩展占用",
+			registerFailed: "驱动注册失败",
+			installing: "驱动安装中…",
+			installFailed: "驱动安装失败",
+			needsPermission: "驱动需授权",
+		},
+	},
+	en: {
+		prefix: "Automation",
+		levels: LEVEL_LABEL.en,
+		details: {
+			driverMissing: "Driver not installed",
+			conflict: "Driver in use by another extension",
+			registerFailed: "Driver registration failed",
+			installing: "Installing driver…",
+			installFailed: "Driver installation failed",
+			needsPermission: "Driver needs permission",
+		},
+	},
+};
+
+/** 状态条文案：`🖥 ` + 着色的「自动化 · <等级/异常>」（英文界面 `Automation · …`）。 */
+export function formatStatus(view: StatusView, lang: CuaLang = "zh"): string {
+	const text = STATUS_TEXT[lang] ?? STATUS_TEXT.zh;
+	if (view.kind === "level") {
+		return `🖥 ${colorize(`${text.prefix} · ${text.levels[view.level]}`, STATUS_COLORS[view.level])}`;
 	}
+	const color =
+		view.kind === "installing" || view.kind === "needsPermission"
+			? STATUS_COLORS.guide
+			: STATUS_COLORS.alert;
+	return `🖥 ${colorize(`${text.prefix} · ${text.details[view.kind]}`, color)}`;
 }
 
 const PROMPT_COMMON =
@@ -1507,12 +1558,120 @@ export async function ensureCuaDriver(deps: InstallDeps): Promise<InstallProgres
 
 // ── 扩展接线 ────────────────────────────────────────────
 
-const USAGE =
-	"用法：/wa-cua [guide|auto|off|install]（guide 指导：只截图标注不点击，auto 自动操作，off 关闭，install 安装/重装驱动）";
-const SWITCH_NOTICE: Readonly<Record<Level, string>> = {
-	auto: "自动化控制已切换为「自动」：智能体可自行点击、输入、操作桌面应用。",
-	guide: "自动化控制已切换为「指导」：只读窗口 + 光标指位，不会点击或输入。",
-	off: "自动化控制已关闭：不加载驱动，智能体当没有桌面操作能力。",
+interface CuaCommandText {
+	description: string;
+	usage: string;
+	switchNotice: Readonly<Record<Level, string>>;
+	installing: string;
+	notTriggered: (why: string) => string;
+	installStarted: string;
+	currentLevel: (label: string) => string;
+	driverLabel: (driver: string, needsPermission: boolean) => string;
+	driverInstalling: string;
+	driverInstallFailed: (reason: string) => string;
+	driverInstallDoneNotFound: (version: string) => string;
+	driverMissing: (manual: string) => string;
+	permissionHint: string;
+	conflictHint: string;
+	registerFailedHint: (err: string) => string;
+	switchHint: string;
+	unknownReason: string;
+	unknownVersion: string;
+	unknownError: string;
+	gateReasons: Readonly<Record<string, string>>;
+}
+
+/** 自动化控制命令与通知文案（按界面语言）。 */
+const CUA_COMMAND_TEXT: Readonly<Record<CuaLang, CuaCommandText>> = {
+	zh: {
+		description:
+			"控制智能体操作本机桌面应用的等级：on/guide 只读+光标指位 / auto 自动操作 / off 关闭",
+		usage:
+			"用法：/wa-cua [on|guide|auto|off|install]（on 等同 guide，指导：只截图标注不点击；auto 自动操作，off 关闭，install 安装/重装驱动）",
+		switchNotice: {
+			auto: "自动化控制已切换为「自动」：智能体可自行点击、输入、操作桌面应用。",
+			guide: "自动化控制已切换为「指导」：只读窗口 + 光标指位，不会点击或输入。",
+			off: "自动化控制已关闭：不加载驱动，智能体当没有桌面操作能力。",
+		},
+		installing: "自动化控制：驱动正在安装中，请稍候（状态条会显示进度）。",
+		notTriggered: (why) => `自动化控制：未触发驱动安装（${why}）`,
+		installStarted:
+			"自动化控制：已开始安装 Cua Driver（从 oss.wapiagent.top 拉取，约几十 MB），装完状态条会自动变绿。",
+		currentLevel: (label) => `自动化控制：当前等级「${label}」`,
+		driverLabel: (driver, needsPermission) =>
+			`驱动：${driver}${needsPermission ? "（未授权）" : ""}`,
+		driverInstalling: "驱动：安装中…",
+		driverInstallFailed: (reason) =>
+			`驱动：安装失败（${reason}），可 /wa-cua install 重试`,
+		driverInstallDoneNotFound: (version) =>
+			`驱动：安装完成但未找到（版本 ${version}），可 /wa-cua install 重试`,
+		driverMissing: (manual) =>
+			`驱动：未安装（启动时会自动安装，或 /wa-cua install；手动：${manual}）`,
+		permissionHint:
+			"驱动已安装，但 macOS 还没给它授权：请在「系统设置 → 隐私与安全性」里为 CuaDriver 开启「辅助功能」与「屏幕录制」（引导窗会自动弹出；或 /wa-cua install 重新拉起）。",
+		conflictHint:
+			"驱动已被其他扩展注册（cua-driver），请卸载 ta-computer-use 或移除 mcp.json 里的同名条目",
+		registerFailedHint: (err) => `驱动注册/注销失败，下一轮对话会重试：${err}`,
+		switchHint: "切换：/wa-cua [on|guide|auto|off|install]",
+		unknownReason: "未知原因",
+		unknownVersion: "未知版本",
+		unknownError: "未知错误",
+		gateReasons: {
+			"explicit-driver": "已设置 WA_CUA_DRIVER，驱动由你自行管理",
+			"unsupported-platform": "当前平台不支持自动安装",
+			"driver-present": "驱动已安装，无需重复安装",
+			"already-running": "驱动正在安装中",
+			"level-off": "自动化控制已关闭",
+			"too-many-failures": "连续安装失败次数过多",
+		},
+	},
+	en: {
+		description:
+			"Control how far the agent may use desktop apps on this computer: on/guide read-only + pointer guidance / auto full control / off",
+		usage:
+			"Usage: /wa-cua [on|guide|auto|off|install] (on = guide: annotates steps on a screenshot without clicking; auto: operates on its own; off: disabled; install: install/reinstall the driver)",
+		switchNotice: {
+			auto: 'Automation control switched to "Auto": the agent can click, type, and operate desktop apps on its own.',
+			guide:
+				'Automation control switched to "Guide": read-only windows + on-screen guidance; it will not click or type.',
+			off: "Automation control is off: the driver is not loaded and the agent has no desktop control.",
+		},
+		installing:
+			"Automation control: the driver is installing, please wait (progress is shown in the status bar).",
+		notTriggered: (why) =>
+			`Automation control: driver installation was not started (${why})`,
+		installStarted:
+			"Automation control: started installing Cua Driver (fetched from oss.wapiagent.top, tens of MB); the status bar turns green when it finishes.",
+		currentLevel: (label) => `Automation control: current level "${label}"`,
+		driverLabel: (driver, needsPermission) =>
+			`Driver: ${driver}${needsPermission ? " (not authorized)" : ""}`,
+		driverInstalling: "Driver: installing…",
+		driverInstallFailed: (reason) =>
+			`Driver: installation failed (${reason}); run /wa-cua install to retry`,
+		driverInstallDoneNotFound: (version) =>
+			`Driver: installed but not found (version ${version}); run /wa-cua install to retry`,
+		driverMissing: (manual) =>
+			`Driver: not installed (auto-installs on startup, or run /wa-cua install; manual: ${manual})`,
+		permissionHint:
+			'The driver is installed but macOS has not granted it permission yet: enable "Accessibility" and "Screen Recording" for CuaDriver in System Settings → Privacy & Security (a prompt appears automatically, or run /wa-cua install to trigger it again).',
+		conflictHint:
+			"The driver is already registered by another extension (cua-driver). Uninstall ta-computer-use or remove the conflicting entry from mcp.json.",
+		registerFailedHint: (err) =>
+			`Driver registration/unregistration failed; will retry on the next turn: ${err}`,
+		switchHint: "Switch: /wa-cua [on|guide|auto|off|install]",
+		unknownReason: "unknown reason",
+		unknownVersion: "unknown",
+		unknownError: "unknown error",
+		gateReasons: {
+			"explicit-driver": "WA_CUA_DRIVER is set; the driver is managed manually",
+			"unsupported-platform":
+				"Automatic installation is not supported on this platform",
+			"driver-present": "The driver is already installed",
+			"already-running": "The driver is already installing",
+			"level-off": "Automation control is off",
+			"too-many-failures": "Too many consecutive installation failures",
+		},
+	},
 };
 
 /** 各平台的驱动安装命令（只用于提示，不自动安装） */
@@ -1667,7 +1826,7 @@ function applyLevel(
 		else delete sections[PROMPT_SECTION];
 	}
 	try {
-		ctx.ui.setStatus(STATUS_KEY, formatStatus(view));
+		ctx.ui.setStatus(STATUS_KEY, formatStatus(view, readLanguage(rootDir)));
 	} catch {
 		/* 忽略：无 UI 通道的上下文 */
 	}
@@ -1711,6 +1870,41 @@ export default function cuaExtension(
 	};
 	const windowControl = overrides.windowControl ?? createWindowControl(deps.platform);
 
+	// 语言切换即时刷新：kernel 保存语言时会写 <rootDir>/settings.json；监听同目录下的该文件，
+	// 变化后按新语言重刷状态条（不用等下一轮对话）。监听不可用时退回每轮 before_agent_start 刷新。
+	let lastCtx: ExtensionContext | null = null;
+	let stopSettingsWatch: (() => void) | null = null;
+	const startSettingsWatch = (): void => {
+		if (stopSettingsWatch) return;
+		let currentLang = readLanguage(rootDir);
+		try {
+			const watcher = watch(rootDir, (_event, filename) => {
+				if (filename && String(filename) !== SETTINGS_FILE_NAME) return;
+				const next = readLanguage(rootDir);
+				if (next === currentLang) return;
+				currentLang = next;
+				if (!lastCtx) return;
+				try {
+					applyLevel(deps, lastCtx, undefined, helpers);
+				} catch {
+					/* 忽略：刷新失败不影响主流程，下一轮会重试 */
+				}
+			});
+			watcher.on("error", () => {});
+			watcher.unref?.();
+			stopSettingsWatch = () => {
+				try {
+					watcher.close();
+				} catch {
+					/* 忽略 */
+				}
+				stopSettingsWatch = null;
+			};
+		} catch {
+			/* 忽略：目录不存在等，退回事件驱动刷新 */
+		}
+	};
+
 	// 已被临时恢复（为了截最小化窗口）的 get_window_state 调用：拿到结果后要立即把窗口重新最小化
 	const pendingRestores = new Map<string, { hwnd: number; timer: ReturnType<typeof setTimeout> }>();
 	const finishRestore = (key: string): Promise<void> | undefined => {
@@ -1749,6 +1943,8 @@ export default function cuaExtension(
 	};
 
 	pi.on("session_start", (_event, ctx) => {
+		lastCtx = ctx;
+		startSettingsWatch();
 		applyLevel(deps, ctx, undefined, helpers);
 		// 启动检查：缺驱动且允许时后台自动安装，不阻塞会话
 		void ensureCuaDriver(installDeps).catch((err) => {
@@ -1757,6 +1953,8 @@ export default function cuaExtension(
 	});
 
 	pi.on("before_agent_start", (event, ctx) => {
+		lastCtx = ctx;
+		startSettingsWatch();
 		applyLevel(
 			deps,
 			ctx,
@@ -1766,6 +1964,8 @@ export default function cuaExtension(
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
+		stopSettingsWatch?.();
+		lastCtx = null;
 		// 万一还有被临时恢复的窗口，退出前还原为最小化
 		for (const key of [...pendingRestores.keys()]) await finishRestore(key);
 		ctx.ui.setStatus(STATUS_KEY, undefined);
@@ -1815,45 +2015,40 @@ export default function cuaExtension(
 	});
 
 	pi.registerCommand(COMMAND_NAME, {
-		description:
-			"控制智能体操作本机桌面应用的等级：guide 只读+光标指位 / auto 自动操作 / off 关闭",
+		description: CUA_COMMAND_TEXT[readLanguage(rootDir)].description,
 		getArgumentCompletions: () => [
+			{ value: "on", label: "on" },
 			...LEVELS.map((l) => ({ value: l, label: l })),
 			{ value: "install", label: "install" },
 		],
 		handler: async (args, ctx) => {
+			lastCtx = ctx;
 			const raw = (args ?? "").trim();
+			const lang = readLanguage(deps.rootDir);
+			const text = CUA_COMMAND_TEXT[lang] ?? CUA_COMMAND_TEXT.zh;
 			const level = parseLevelArg(raw);
 			if (level === null) {
 				if (raw.toLowerCase() === "install") {
 					// 手动安装/重装：进行中则提示；否则绕过 off 档与失败计数两道门，后台跑
 					const progress = readInstallProgress(deps.rootDir);
 					if (progress?.state === "installing" && !installStale(progress, deps.now?.() ?? Date.now())) {
-						ctx.ui.notify("自动化控制：驱动正在安装中，请稍候（状态条会显示进度）。", "info");
+						ctx.ui.notify(text.installing, "info");
 						return;
 					}
 					const gate = cuaDriverGate(installDeps, true);
 					if (!gate.ok) {
-						const why =
-							gate.reason === "explicit-driver"
-								? "已设置 WA_CUA_DRIVER，驱动由你自行管理"
-								: gate.reason === "unsupported-platform"
-									? "当前平台不支持自动安装"
-									: gate.reason;
-						ctx.ui.notify(`自动化控制：未触发驱动安装（${why}）`, "warning");
+						const why = text.gateReasons[gate.reason] ?? gate.reason;
+						ctx.ui.notify(text.notTriggered(why), "warning");
 						return;
 					}
 					void installCuaDriverNow(installDeps).catch((err) => {
 						console.error("[wa-cua] 手动安装驱动失败:", err);
 					});
-					ctx.ui.notify(
-						"自动化控制：已开始安装 Cua Driver（从 oss.wapiagent.top 拉取，约几十 MB），装完状态条会自动变绿。",
-						"info",
-					);
+					ctx.ui.notify(text.installStarted, "info");
 					return;
 				}
 				if (raw) {
-					ctx.ui.notify(USAGE, "warning");
+					ctx.ui.notify(text.usage, "warning");
 					return;
 				}
 				const {
@@ -1867,31 +2062,30 @@ export default function cuaExtension(
 				} = applyLevel(deps, ctx, undefined, helpers);
 				const now = deps.now?.() ?? Date.now();
 				let driverLine: string;
-				if (driver) driverLine = `驱动：${driver}${needsPermission ? "（未授权）" : ""}`;
-				else if (progress?.state === "installing" && !installStale(progress, now)) driverLine = "驱动：安装中…";
-				else if (progress?.state === "failed") driverLine = `驱动：安装失败（${progress.message ?? "未知原因"}），可 /wa-cua install 重试`;
-				else if (progress?.state === "done") driverLine = `驱动：安装完成但未找到（版本 ${progress.version ?? "未知版本"}），可 /wa-cua install 重试`;
-				else driverLine = `驱动：未安装（启动时会自动安装，或 /wa-cua install；手动：${installCommand(deps.platform)}）`;
-				const lines = [`自动化控制：当前等级「${LEVEL_LABEL[current]}」`, driverLine];
+				if (driver) driverLine = text.driverLabel(driver, needsPermission);
+				else if (progress?.state === "installing" && !installStale(progress, now)) driverLine = text.driverInstalling;
+				else if (progress?.state === "failed") driverLine = text.driverInstallFailed(progress.message ?? text.unknownReason);
+				else if (progress?.state === "done") driverLine = text.driverInstallDoneNotFound(progress.version ?? text.unknownVersion);
+				else driverLine = text.driverMissing(installCommand(deps.platform));
+				const lines = [
+					text.currentLevel(LEVEL_LABEL[lang][current]),
+					driverLine,
+				];
 				if (needsPermission) {
-					lines.push(
-						"驱动已安装，但 macOS 还没给它授权：请在「系统设置 → 隐私与安全性」里为 CuaDriver 开启「辅助功能」与「屏幕录制」（引导窗会自动弹出；或 /wa-cua install 重新拉起）。",
-					);
+					lines.push(text.permissionHint);
 				} else if (conflict) {
-					lines.push(
-						"驱动已被其他扩展注册（cua-driver），请卸载 ta-computer-use 或移除 mcp.json 里的同名条目",
-					);
+					lines.push(text.conflictHint);
 				}
 				if (registerFailed) {
-					lines.push(`驱动注册/注销失败，下一轮对话会重试：${error ?? "未知错误"}`);
+					lines.push(text.registerFailedHint(error ?? text.unknownError));
 				}
-				lines.push("切换：/wa-cua [guide|auto|off|install]");
+				lines.push(text.switchHint);
 				ctx.ui.notify(lines.join("\n"), "info");
 				return;
 			}
 			writeLevel(deps.rootDir, level);
 			applyLevel(deps, ctx, undefined, helpers);
-			ctx.ui.notify(SWITCH_NOTICE[level], "info");
+			ctx.ui.notify(text.switchNotice[level], "info");
 		},
 	});
 

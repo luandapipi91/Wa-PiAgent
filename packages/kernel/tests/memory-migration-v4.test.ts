@@ -58,8 +58,9 @@ function rowCount(db: Database, table: string): number {
   return (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 }
 
-test("SCHEMA_VERSION 已升到 6", () => {
-  expect(SCHEMA_VERSION).toBe("6");
+test("SCHEMA_VERSION 已升到 8", () => {
+  // v7：memory_sessions.profile_hints + memory_runs.detail；v8：memory_task_state.regenerate_docs + 删除摘要补救
+  expect(SCHEMA_VERSION).toBe("8");
 });
 
 test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档、知识标 legacy、执行衍生会话、任务状态初始化", () => {
@@ -68,7 +69,7 @@ test("v3 存量库迁移到 v4：版本号、新表新列、画像合并归档�
     migrateMemoryDb(db);
 
     // 版本号到 6（v4 迁移、v5 恢复画像可见性、v6 重置自动暂停）
-    expect(schemaVersion(db)).toBe("6");
+    expect(schemaVersion(db)).toBe("8");
     // 六张新表都建出来了
     const tables = tableNames(db);
     expect(tables).toContain("memory_sources");
@@ -154,7 +155,7 @@ test("迁移幂等：重复迁移不新增行", () => {
     expect(rowCount(db, "memory_docs")).toBe(before.docs);
     expect(rowCount(db, "memory_sessions")).toBe(before.sessions);
     expect(rowCount(db, "memory_task_state")).toBe(before.states);
-    expect(schemaVersion(db)).toBe("6");
+    expect(schemaVersion(db)).toBe("8");
   } finally {
     db.close();
   }
@@ -179,7 +180,7 @@ test("迁移防御重入：非 auto 的 origin 不被重复迁移改写回 legac
     expect(k1.origin).toBe("agent");
     const k2 = db.query("SELECT origin FROM memories WHERE id='k2'").get() as { origin: string };
     expect(k2.origin).toBe("legacy");
-    expect(schemaVersion(db)).toBe("6");
+    expect(schemaVersion(db)).toBe("8");
   } finally {
     db.close();
   }
@@ -236,4 +237,99 @@ test("v6：自动暂停（paused=1 且连续失败>=3）重置为运行中，手
     expect(row.consecutive_failures).toBe(0);
     expect(row.last_error).toBeNull();
   } finally { db.close(); }
+});
+
+// ---- v6 → v7：memory_runs.detail 与 memory_sessions.profile_hints 补列 ----
+
+test("v6 存量库迁移到 v7/v8：三列补齐、数据保留、重复迁移幂等", () => {
+  const db = new Database(":memory:");
+  try {
+    // 造 v6 形态：先按当前 DDL 建库，再删掉 v7 新列模拟旧表
+    db.run(SCHEMA_SQL);
+    db.exec("ALTER TABLE memory_runs DROP COLUMN detail");
+    db.exec("ALTER TABLE memory_sessions DROP COLUMN profile_hints");
+    db.run("INSERT INTO memory_runs (id, trigger, started_at, status) VALUES ('r1', 'timer', 1, 'ok')");
+    db.run("INSERT INTO schema_meta(key, value) VALUES('schema_version', '6')");
+    migrateMemoryDb(db);
+    expect(schemaVersion(db)).toBe("8");
+    const runCols = (db.query("PRAGMA table_info(memory_runs)").all() as Array<{ name: string }>).map((c) => c.name);
+    const sessCols = (db.query("PRAGMA table_info(memory_sessions)").all() as Array<{ name: string }>).map((c) => c.name);
+    expect(runCols).toContain("detail");
+    expect(sessCols).toContain("profile_hints");
+    const run = db.query("SELECT * FROM memory_runs WHERE id = 'r1'").get() as Record<string, unknown>;
+    expect(run.status).toBe("ok");
+    expect(run.detail).toBeNull();
+    // 幂等
+    migrateMemoryDb(db);
+    expect(schemaVersion(db)).toBe("8");
+    expect((db.query("PRAGMA table_info(memory_runs)").all() as unknown[]).filter((c: any) => c.name === "detail")).toHaveLength(1);
+  } finally {
+    db.close();
+  }
+});
+
+/** 造一个「已被第一版 v7 消费」的库：版本号 7、有 profile_hints/detail、缺 regenerate_docs（2026-12-24 事故现场） */
+function makeConsumedV7Db(): Database {
+  const db = new Database(":memory:");
+  db.run(SCHEMA_SQL);
+  db.exec("ALTER TABLE memory_task_state DROP COLUMN regenerate_docs");
+  db.run("INSERT OR IGNORE INTO memory_task_state(id, paused, consolidation_cursor) VALUES(1, 0, '123')");
+  db.run("INSERT INTO schema_meta(key, value) VALUES('schema_version', '7')");
+  return db;
+}
+
+test("v7 已消费但缺 regenerate_docs 的库 → v8：补列、版本 8、重复迁移幂等", () => {
+  const db = makeConsumedV7Db();
+  try {
+    migrateMemoryDb(db);
+    expect(schemaVersion(db)).toBe("8");
+    const cols = (db.query("PRAGMA table_info(memory_task_state)").all() as Array<{ name: string }>).map((c) => c.name);
+    expect(cols).toContain("regenerate_docs");
+    const row = db.query("SELECT regenerate_docs, consolidation_cursor FROM memory_task_state WHERE id = 1").get() as { regenerate_docs: string; consolidation_cursor: string };
+    expect(JSON.parse(row.regenerate_docs)).toEqual([]); // 没有删除过的库：标记为空，游标不动
+    expect(row.consolidation_cursor).toBe("123");
+    migrateMemoryDb(db);
+    expect((db.query("PRAGMA table_info(memory_task_state)").all() as unknown[]).filter((c: any) => c.name === "regenerate_docs")).toHaveLength(1);
+  } finally {
+    db.close();
+  }
+});
+
+test("v8 补救：用户删过摘要（manual 修订快照有、现在没有）但标记没写上 → 补进 regenerate_docs 并清游标", () => {
+  const db = makeConsumedV7Db();
+  try {
+    const now = Date.now();
+    const doc = (k: string, c: string) => ({ doc_key: k, scope: k.startsWith("global") ? "global" : "project", project_id: k.startsWith("global") ? null : "p1", content: c, updated_at: 1, revision: 1, model: null, prompt_version: null });
+    const snap = (docs: unknown[]) => JSON.stringify({ docs, knowledge: [], sources: [] });
+    // 现存：只有项目 A 摘要；全局画像与项目 B 摘要已被用户删除（文档行不在）
+    db.run("INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision) VALUES ('project:A:summary', 'project', 'A', 'A 摘要', 1, 1)");
+    // manual #1：删全局画像之前的快照（含画像）
+    db.run("INSERT INTO memory_revisions (id, created_at, kind, snapshot) VALUES ('m1', ?, 'manual', ?)", [now - 3000, snap([doc("global:profile", "画像"), doc("project:A:summary", "A"), doc("project:B:summary", "B")])]);
+    // manual #2：删项目 B 之前的快照（画像已不在）
+    db.run("INSERT INTO memory_revisions (id, created_at, kind, snapshot) VALUES ('m2', ?, 'manual', ?)", [now - 2000, snap([doc("project:A:summary", "A"), doc("project:B:summary", "B")])]);
+    // 之后一次整理（consolidation）：不算用户删除，不参与补救
+    db.run("INSERT INTO memory_revisions (id, created_at, kind, snapshot) VALUES ('c1', ?, 'consolidation', ?)", [now - 1000, snap([doc("project:A:summary", "A")])]);
+    migrateMemoryDb(db);
+    const row = db.query("SELECT regenerate_docs, consolidation_cursor FROM memory_task_state WHERE id = 1").get() as { regenerate_docs: string; consolidation_cursor: string | null };
+    expect(JSON.parse(row.regenerate_docs).sort()).toEqual(["global:profile", "project:B:summary"]);
+    expect(row.consolidation_cursor).toBeNull(); // 清游标：下次合并纳入全部已提取会话重写
+  } finally {
+    db.close();
+  }
+});
+
+test("v8 补救不影响已回滚找回的文档：manual 快照有、现在也有 → 不标记", () => {
+  const db = makeConsumedV7Db();
+  try {
+    const now = Date.now();
+    const d = { doc_key: "global:profile", scope: "global", project_id: null, content: "画像", updated_at: 1, revision: 1, model: null, prompt_version: null };
+    db.run("INSERT INTO memory_docs (doc_key, scope, project_id, content, updated_at, revision) VALUES ('global:profile', 'global', NULL, '画像', 1, 1)");
+    db.run("INSERT INTO memory_revisions (id, created_at, kind, snapshot) VALUES ('m1', ?, 'manual', ?)", [now - 1000, JSON.stringify({ docs: [d], knowledge: [], sources: [] })]);
+    migrateMemoryDb(db);
+    const row = db.query("SELECT regenerate_docs, consolidation_cursor FROM memory_task_state WHERE id = 1").get() as { regenerate_docs: string; consolidation_cursor: string };
+    expect(JSON.parse(row.regenerate_docs)).toEqual([]);
+    expect(row.consolidation_cursor).toBe("123");
+  } finally {
+    db.close();
+  }
 });

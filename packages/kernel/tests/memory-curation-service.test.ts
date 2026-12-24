@@ -78,7 +78,6 @@ function makeFakeRunner() {
 
 /** 测试夹具：内存库 + 临时 projects.json + fake runner + 可推进时钟 */
 async function makeHarness(opts?: {
-  lastInteractive?: string | null;
   providers?: Array<{ id: string; name: string; baseUrl: string; apiKey: string; api: string; models: Array<{ id: string; contextWindow: number; maxTokens: number }> }>;
 }) {
   const dir = mkdtempSync(join(tmpdir(), "wa-pi-curation-svc-"));
@@ -104,7 +103,6 @@ async function makeHarness(opts?: {
           models: [{ id: "m1", contextWindow: 128000, maxTokens: 4096 }],
         },
       ]) as never[],
-    getLastInteractiveModel: () => (opts?.lastInteractive !== undefined ? opts.lastInteractive : "li/last"),
     readSessionTranscript: async (sessionId: string) => transcripts.get(sessionId) ?? null,
     now: () => now,
     scanIntervalMs: HOUR,
@@ -170,16 +168,17 @@ function seedSessions(
 
 // ---- 1. 默认开启 + 只读提示词 ----
 
-test("默认开启：新库 paused=false，getStatus 暴露只读提示词与解析模型", async () => {
+test("默认开启：新库 paused=false，getStatus 暴露只读提示词；存量空模型固化为首个 provider 首模型（不再跟随最近交互模型）", async () => {
   const h = await makeHarness();
   const st = await h.svc.getStatus();
   expect(st.paused).toBe(false);
-  expect(st.model).toBeNull();
   expect(st.prompts.version.length).toBeGreaterThan(0);
   expect(st.prompts.extraction.length).toBeGreaterThan(50);
   expect(st.prompts.consolidation.length).toBeGreaterThan(50);
-  // curationModel 为空 → 解析回退 lastInteractiveModel
-  expect(st.resolvedModel).toBe("li/last");
+  // 「跟随默认」已移除：curationModel 为空 → 固化为第一个 provider 的首个模型并落库
+  expect(st.model).toBe("Prov/m1");
+  expect(st.resolvedModel).toBe("Prov/m1");
+  expect(h.store.getTaskState().curationModel).toBe("Prov/m1");
   expect(st.lastScanAt).toBeNull();
   expect(st.consecutiveFailures).toBe(0);
 });
@@ -215,25 +214,23 @@ test("暂停后 timer 返回 skipped 且不调用模型；manual 在暂停时仍
 
 // ---- 3. 模型配置 ----
 
-test("setModel 生效；清空后按 lastInteractive > 首个 provider 首模型 > null 解析", async () => {
+test("setModel：指定模型生效；传 null / 空串拒绝（memory.curation.modelRequired）且原配置不变；无 provider 时 model 为 null", async () => {
   const h = await makeHarness();
   await h.svc.setModel("p/m");
-  let st = await h.svc.getStatus();
+  const st = await h.svc.getStatus();
   expect(st.model).toBe("p/m");
   expect(st.resolvedModel).toBe("p/m");
 
-  await h.svc.setModel(null);
-  st = await h.svc.getStatus();
-  expect(st.model).toBeNull();
-  expect(st.resolvedModel).toBe("li/last");
+  // 模型必选：清空回「跟随默认」不再允许
+  await expect(h.svc.setModel(null)).rejects.toThrow("memory.curation.modelRequired");
+  await expect(h.svc.setModel("")).rejects.toThrow("memory.curation.modelRequired");
+  expect(h.store.getTaskState().curationModel).toBe("p/m");
 
-  // 无最近交互模型 → 第一个 provider 的首个模型（resolveCurationModel 用 slug ?? name）
-  const h2 = await makeHarness({ lastInteractive: null });
-  expect((await h2.svc.getStatus()).resolvedModel).toBe("Prov/m1");
-
-  // 无 provider 也无交互模型 → resolvedModel 为 null（run 时失败）
-  const h3 = await makeHarness({ lastInteractive: null, providers: [] });
-  expect((await h3.svc.getStatus()).resolvedModel).toBeNull();
+  // 无任何 provider/模型 → 无法固化，model / resolvedModel 为 null（run 时失败）
+  const h3 = await makeHarness({ providers: [] });
+  const st3 = await h3.svc.getStatus();
+  expect(st3.model).toBeNull();
+  expect(st3.resolvedModel).toBeNull();
 });
 
 // ---- 4. 连续失败自动暂停 + 提取失败写库 ----
@@ -426,56 +423,69 @@ test("start/stop 可重复调用且 stop 后清理定时器", async () => {
   h.svc.stop(); // 二次安全
 });
 
-// ---- 10. getStatus resolvedModel 短 TTL 缓存（任务 9：轮询不重算）----
+// ---- 10. getStatus 模型固化 / 解析缓存（任务 9：轮询不重算）----
 
-test("getStatus resolvedModel 短 TTL 缓存：TTL 内轮询不重算；setModel 清缓存；configured 非空跳过解析", async () => {
+function makeCacheHarness(loadProviders: () => Promise<unknown[]>, nowRef: () => number) {
   const dir = mkdtempSync(join(tmpdir(), "wa-pi-curation-svc-cache-"));
   const db = new Database(":memory:");
   db.run(SCHEMA_SQL);
-  let providerLoads = 0;
-  let now = BASE_NOW;
   const svc = new MemoryCurationService({
     db,
     projectStore: new ProjectStore(join(dir, "projects.json")),
     modelRunner: makeFakeRunner(),
-    loadProviders: async () => {
-      providerLoads++;
-      return [
-        {
-          id: "p1",
-          name: "Prov",
-          baseUrl: "https://x/v1",
-          apiKey: "k",
-          api: "openai-completions",
-          models: [{ id: "m1", contextWindow: 128000, maxTokens: 4096 }],
-        },
-      ] as never[];
-    },
-    getLastInteractiveModel: () => "li/last",
+    loadProviders: loadProviders as never,
     readSessionTranscript: async () => null,
-    now: () => now,
+    now: nowRef,
   });
-  // TTL 内连续轮询：只解析一次
-  await svc.getStatus();
-  await svc.getStatus();
-  await svc.getStatus();
+  return { dir, svc };
+}
+
+test("getStatus：存量空模型首次读取即固化并落库，之后不再读 providers；无 provider 时解析结果按 TTL 缓存", async () => {
+  let now = BASE_NOW;
+  const PROVIDER = {
+    id: "p1",
+    name: "Prov",
+    baseUrl: "https://x/v1",
+    apiKey: "k",
+    api: "openai-completions",
+    models: [{ id: "m1", contextWindow: 128000, maxTokens: 4096 }],
+  };
+  let providerLoads = 0;
+  const h1 = makeCacheHarness(async () => {
+    providerLoads++;
+    return [PROVIDER];
+  }, () => now);
+  // 首次：解析一次并固化 → 推过 TTL（默认 30s）也不再读 providers
+  const st1 = await h1.svc.getStatus();
+  expect(st1.model).toBe("Prov/m1");
   expect(providerLoads).toBe(1);
-  // 推过 TTL（默认 30s）后重新解析
   now += 31 * 1000;
-  const st = await svc.getStatus();
-  expect(providerLoads).toBe(2);
-  expect(st.resolvedModel).toBe("li/last");
-  // 配置了模型 → 不再走解析链（loadProviders 不被调用），resolvedModel 即配置值
-  await svc.setModel("p1/m1");
-  const st2 = await svc.getStatus();
-  expect(providerLoads).toBe(2);
-  expect(st2.resolvedModel).toBe("p1/m1");
-  expect(st2.model).toBe("p1/m1");
-  // 清空模型 → setModel 清缓存：即便 TTL 内也重新解析
-  await svc.setModel(null);
-  await svc.getStatus();
-  expect(providerLoads).toBe(3);
-  rmSync(dir, { recursive: true, force: true });
+  expect((await h1.svc.getStatus()).model).toBe("Prov/m1");
+  expect(providerLoads).toBe(1);
+  // 指定模型 → 不走解析（loadProviders 不被调用）
+  await h1.svc.setModel("p1/m2");
+  const st2 = await h1.svc.getStatus();
+  expect(providerLoads).toBe(1);
+  expect(st2.model).toBe("p1/m2");
+  expect(st2.resolvedModel).toBe("p1/m2");
+  rmSync(h1.dir, { recursive: true, force: true });
+
+  // 无 provider：无法固化，解析结果（null）按 TTL 缓存——TTL 内轮询不重算，推过 TTL 重算
+  let loads2 = 0;
+  const h2 = makeCacheHarness(async () => {
+    loads2++;
+    return [];
+  }, () => now);
+  await h2.svc.getStatus();
+  await h2.svc.getStatus();
+  await h2.svc.getStatus();
+  expect(loads2).toBe(1);
+  now += 31 * 1000;
+  const st3 = await h2.svc.getStatus();
+  expect(loads2).toBe(2);
+  expect(st3.model).toBeNull();
+  expect(st3.resolvedModel).toBeNull();
+  rmSync(h2.dir, { recursive: true, force: true });
 });
 
 test("模型调用失败但带用量：failed 会话与运行记录仍统计已消耗 token", async () => {
@@ -495,4 +505,323 @@ test("模型调用失败但带用量：failed 会话与运行记录仍统计已�
     h.db.close();
     rmSync(h.dir, { recursive: true, force: true });
   }
+});
+
+// ---- 2026-12-23 后续改进：运行产出明细落库 ----
+
+/** 本次夹具项目（cwd = h.dir）在记忆登记表里的 id */
+async function registryIdOf(h: Awaited<ReturnType<typeof makeHarness>>): Promise<string> {
+  const { resolveProjectKey } = await import("../src/memory/projects");
+  return resolveProjectKey(h.db, h.dir, { defaultWorkspaceDir: h.dir })!;
+}
+
+test("运行记录 detail：提取会话清单（含一句话摘要）+ 画像前后落库，listRuns 可读", async () => {
+  const h = await makeHarness();
+  seedSessions(h, [{ id: "s1" }]);
+  h.store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "旧画像", model: null, promptVersion: null });
+  h.fake.extractionResponses.push(
+    JSON.stringify({ raw_memory: "记忆", session_summary: "做了记忆整理改进", keywords: ["k"], profile_hints: ["偏好先预研"] }),
+  );
+  h.fake.consolidationResponses.push(
+    JSON.stringify({ profile: { content: "新画像", sources: ["s1"] }, project_summaries: [], knowledge_ops: [] }),
+  );
+
+  const r = await h.svc.runNow("manual");
+  expect(r.status).toBe("ok");
+  expect(r.detail).not.toBeNull();
+  const rid = await registryIdOf(h);
+  expect(r.detail!.extractedSessions).toEqual([{ sessionId: "s1", title: "会话 s1", projectId: rid, summary: "做了记忆整理改进" }]);
+  expect(r.detail!.profile).toEqual({ before: "旧画像", after: "新画像" });
+  expect(r.detail!.knowledge.added).toEqual([]);
+  expect(r.detail!.held).toBeNull();
+
+  const listed = h.svc.listRuns();
+  expect(listed[0].id).toBe(r.id);
+  expect(listed[0].detail).toEqual(r.detail);
+});
+
+test("合并输入携带画像线索与当前项目摘要（编排层组装）", async () => {
+  const h = await makeHarness();
+  seedSessions(h, [{ id: "s1" }]);
+  h.fake.extractionResponses.push(
+    JSON.stringify({ raw_memory: "记忆", session_summary: "摘要", keywords: ["k"], profile_hints: ["偏好先预研再定方案"] }),
+  );
+  h.fake.consolidationResponses.push(JSON.stringify({ profile: null, project_summaries: [], knowledge_ops: [] }));
+  await h.svc.runNow("manual");
+  const consolidationCall = h.fake.calls.find((c) => c.system === CONSOLIDATION_PROMPT)!;
+  expect(consolidationCall.user).toContain("画像线索");
+  expect(consolidationCall.user).toContain("偏好先预研再定方案");
+  expect(consolidationCall.user).toContain("当前项目摘要（自动正文");
+});
+
+test("held 运行：提案与原因落库到 detail.held，文档未被改动", async () => {
+  const h = await makeHarness();
+  seedSessions(h, [{ id: "s1" }]);
+  const rid = await registryIdOf(h);
+  for (const kid of ["ka", "kb"]) {
+    h.db.run(
+      `INSERT INTO memories (id, kind, target, scope, project_id, content, title, tags, source, created_at, updated_at, origin, locked)
+        VALUES (?, 'knowledge', 'memory', 'project', ?, '旧', ?, '[]', 'agent', 1, 1, 'auto', 0)`,
+      [kid, rid, `知识${kid}`],
+    );
+  }
+  h.fake.extractionResponses.push(JSON.stringify({ raw_memory: "记忆", session_summary: "摘要", keywords: ["k"] }));
+  h.fake.consolidationResponses.push(
+    JSON.stringify({
+      profile: { content: "不应落库的画像", sources: ["s1"] },
+      project_summaries: [],
+      knowledge_ops: [
+        { op: "invalidate", id: "ka", reason: "过时" },
+        { op: "invalidate", id: "kb", reason: "过时" },
+      ],
+    }),
+  );
+  const r = await h.svc.runNow("manual");
+  expect(r.status).toBe("held");
+  expect(r.detail!.held).not.toBeNull();
+  expect(r.detail!.held!.reason).toContain("改动过大已暂缓");
+  expect((r.detail!.held!.proposal as any).knowledgeOps).toHaveLength(2);
+  expect(r.detail!.profile).toBeNull();
+  expect(h.store.getDoc("global:profile")).toBeNull();
+  const raw = h.db.query("SELECT status, detail FROM memory_runs WHERE id = ?").get(r.id) as { status: string; detail: string };
+  expect(raw.status).toBe("held");
+  expect(JSON.parse(raw.detail).held.reason).toContain("改动过大已暂缓");
+});
+
+// ---- 2026-12-23 后续改进：修订前后对比 ----
+
+test("getRevisionDiff：修订前=该修订快照，修订后=更晚一版快照；最新修订的修订后=当前库；docsChanged 与 knowledgeChanges 按 id 比对", async () => {
+  const h = await makeHarness();
+  const store = h.store;
+  // R1：画像「A」、知识 k1
+  store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "A", model: null, promptVersion: null });
+  const k1 = store.insertKnowledge({ scope: "project", projectId: "p", title: "k1", content: "c1", tags: [], now: 1 });
+  const r1 = store.createRevision("consolidation");
+  // 变更：画像 A→B，k1 改写，新增 k2
+  store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "B", model: null, promptVersion: null });
+  store.rewriteKnowledge(k1, { content: "c1-upd" }, 2);
+  const k2 = store.insertKnowledge({ scope: "project", projectId: "p", title: "k2", content: "c2", tags: [], now: 2 });
+  const r2 = store.createRevision("consolidation");
+  // 再变更：k2 失效（未拍快照 → 当前库）
+  store.invalidateKnowledge(k2, "过时", 3);
+
+  // R1 的前后：前 = R1 快照（A / k1 原文），后 = R2 快照（B / k1 改写 / k2 新增）
+  const d1 = await h.svc.getRevisionDiff(r1);
+  expect(d1.id).toBe(r1);
+  expect(d1.kind).toBe("consolidation");
+  expect(d1.before.docs.find((d) => d.docKey === "global:profile")!.content).toBe("A");
+  expect(d1.after.docs.find((d) => d.docKey === "global:profile")!.content).toBe("B");
+  expect(d1.docsChanged).toEqual(["global:profile"]);
+  expect(d1.knowledgeChanges.added.map((k) => k.id)).toEqual([k2]);
+  expect(d1.knowledgeChanges.updated.map((k) => k.id)).toEqual([k1]);
+  expect(d1.knowledgeChanges.invalidated).toEqual([]);
+  expect(d1.knowledgeChanges.removed).toEqual([]);
+
+  // R2（最新）的前后：前 = R2 快照，后 = 当前库（k2 已失效）
+  const d2 = await h.svc.getRevisionDiff(r2);
+  expect(d2.after.knowledge.find((k) => k.id === k2)!.invalidatedAt).not.toBeNull();
+  expect(d2.before.knowledge.find((k) => k.id === k2)!.invalidatedAt).toBeNull();
+  expect(d2.knowledgeChanges.invalidated.map((k) => k.id)).toEqual([k2]);
+  expect(d2.docsChanged).toEqual([]);
+
+  await expect(h.svc.getRevisionDiff("nope")).rejects.toThrow("修订不存在");
+});
+
+// ---- 2026-12-23 后续改进：用户备注字数上限（NOTES_MAX_CHARS=800，全局/项目各算） ----
+
+test("setNotes：超过 800 字符拒绝（memory.notes.tooLong）且不落库；恰好 800 正常；全局与项目各自独立计算", async () => {
+  const h = await makeHarness();
+  seedSessions(h, []); // 写 projects.json 让 proj-1 可解析
+  const rid = await registryIdOf(h);
+  await expect(h.svc.setNotes("global", undefined, "字".repeat(801))).rejects.toMatchObject({ code: "memory.notes.tooLong" });
+  expect(h.store.getDoc("global:notes")).toBeNull();
+  await h.svc.setNotes("global", undefined, "字".repeat(800));
+  expect(h.store.getDoc("global:notes")!.content).toHaveLength(800);
+  // 项目备注独立：全局已满 800 不影响项目
+  await expect(h.svc.setNotes("project", "proj-1", "字".repeat(801))).rejects.toMatchObject({ code: "memory.notes.tooLong" });
+  await h.svc.setNotes("project", "proj-1", "项目".repeat(400));
+  expect(h.store.getDoc(`project:${rid}:notes`)!.content).toHaveLength(800);
+  void rid;
+});
+
+// ---- 2026-12-23 后续改进：前端状态与后端同步——status 暴露 running ----
+
+test("getStatus 暴露 running：运行中为 true（含定时/启动触发的后台运行），结束后为 false", async () => {
+  const h = await makeHarness();
+  seedSessions(h, [{ id: "s1" }]);
+  expect((await h.svc.getStatus()).running).toBe(false);
+
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  const orig = h.fake.run.bind(h.fake);
+  h.fake.run = async (req) => {
+    await gate;
+    return orig(req);
+  };
+
+  // 模拟后台定时触发（前端不知道的那条路径）：运行中 status.running 必须为 true
+  const p = h.svc.runNow("timer");
+  await new Promise((r) => setTimeout(r, 20));
+  expect((await h.svc.getStatus()).running).toBe(true);
+  release();
+  await p;
+  expect((await h.svc.getStatus()).running).toBe(false);
+});
+
+// ---- 2026-12-23 后续改进：删除自动摘要并重新生成 ----
+
+/** 预种一条已提取会话行（updated_at 可控，用于验证 cursor 之外的历史会话也被纳入重生成） */
+function seedExtracted(h: Awaited<ReturnType<typeof makeHarness>>, sessionId: string, rid: string, updatedAt: number, raw: string) {
+	h.store.upsertSession({
+		sessionId,
+		sourceType: "session",
+		sourceRef: `ref-${sessionId}`,
+		projectId: rid,
+		status: "extracted",
+		rawMemory: raw,
+		sessionSummary: `摘要 ${sessionId}`,
+		keywords: '["k"]',
+		extractedThrough: "cur",
+		usageCount: 0,
+		lastUsedAt: null,
+		model: "m",
+		promptVersion: "p",
+		error: null,
+		createdAt: 1,
+		updatedAt,
+	});
+}
+
+test("resetDoc：删除画像文档 → 行消失、标记待重生成、合并游标清空、记一版 manual 修订；notes 不可删", async () => {
+	const h = await makeHarness();
+	seedSessions(h, []);
+	h.store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "旧拼接稿", model: null, promptVersion: null });
+	h.store.upsertDoc({ docKey: "global:notes", scope: "global", projectId: null, content: "我的补充", model: null, promptVersion: null });
+	h.store.updateTaskState({ consolidationCursor: "999" });
+
+	await h.svc.resetDoc("global:profile");
+	expect(h.store.getDoc("global:profile")).toBeNull();
+	expect(h.store.getDoc("global:notes")?.content).toBe("我的补充"); // 用户备注不受影响
+	const st = h.store.getTaskState();
+	expect(st.regenerateDocs).toEqual(["global:profile"]);
+	expect(st.consolidationCursor).toBeNull();
+	const revs = h.store.listRevisions();
+	expect(revs).toHaveLength(1);
+	expect(revs[0].kind).toBe("manual");
+	// 修订是「改动前」快照：回滚到它 = 找回删前的画像
+	h.store.restoreRevision(revs[0].id);
+	expect(h.store.getDoc("global:profile")?.content).toBe("旧拼接稿");
+
+	expect(() => h.svc.resetDoc("global:notes")).toThrow();
+	expect(() => h.svc.resetDoc("project:x:notes")).toThrow();
+	expect(() => h.svc.resetDoc("memory:whatever")).toThrow();
+});
+
+test("resetDoc 后运行：合并纳入游标之前的全部已提取会话（不只增量）、只重写摘要、知识 ops 一律丢弃、成功后清除标记", async () => {
+	const h = await makeHarness();
+	seedSessions(h, []);
+	const rid = await registryIdOf(h);
+	// 三条历史会话，updated_at 都早于游标 → 正常增量合并不该纳入
+	// 时间戳取当前附近（太旧会被 runRetentionSweep 的 30 天剪除先清掉）；游标比它们都新 → 正常增量合并不纳入
+	seedExtracted(h, "old-1", rid, BASE_NOW - 3000, "历史一");
+	seedExtracted(h, "old-2", rid, BASE_NOW - 2000, "历史二");
+	seedExtracted(h, "old-3", rid, BASE_NOW - 1000, "历史三");
+	h.store.updateTaskState({ consolidationCursor: String(BASE_NOW - 500) });
+	h.store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "旧", model: null, promptVersion: null });
+	await h.svc.resetDoc("global:profile");
+
+	h.fake.consolidationResponses.push(
+		JSON.stringify({
+			profile: { content: "基于全部历史重写的画像", sources: ["old-1", "old-3"] },
+			project_summaries: [],
+			// 模型「顺手」加了知识：重新生成摘要时必须被丢弃
+			knowledge_ops: [{ op: "add", projectId: rid, title: "不该新增", content: "x", tags: [], sources: ["old-1"] }],
+		}),
+	);
+	const r = await h.svc.runNow("manual");
+	expect(r.status).toBe("ok");
+	const user = h.fake.calls.find((c) => c.system === CONSOLIDATION_PROMPT)!.user;
+	expect(user).toContain("历史一");
+	expect(user).toContain("历史二");
+	expect(user).toContain("历史三");
+	expect(user).toContain("重新生成");
+	expect(h.store.getDoc("global:profile")?.content).toBe("基于全部历史重写的画像");
+	const added = h.db.query("SELECT COUNT(*) AS n FROM memories WHERE title = '不该新增'").get() as { n: number };
+	expect(added.n).toBe(0);
+	expect(r.detail!.rejectedOps.some((x) => x.reason.includes("重新生成"))).toBe(true);
+	expect(h.store.getTaskState().regenerateDocs).toEqual([]);
+	expect(h.store.getTaskState().consolidationCursor).not.toBeNull(); // 成功后游标重新建立
+});
+
+test("resetDoc 项目摘要后运行：画像即使在列表外也不被改写；项目摘要只允许该项目", async () => {
+	const h = await makeHarness();
+	seedSessions(h, []);
+	const rid = await registryIdOf(h);
+	seedExtracted(h, "old-1", rid, BASE_NOW - 1000, "历史一");
+	h.store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "画像不动", model: null, promptVersion: null });
+	h.store.upsertDoc({ docKey: `project:${rid}:summary`, scope: "project", projectId: rid, content: "旧项目摘要", model: null, promptVersion: null });
+	await h.svc.resetDoc(`project:${rid}:summary`);
+
+	h.fake.consolidationResponses.push(
+		JSON.stringify({
+			profile: { content: "试图改画像", sources: ["old-1"] },
+			project_summaries: [{ projectId: rid, content: "新项目摘要", sources: ["old-1"] }],
+			knowledge_ops: [],
+		}),
+	);
+	const r = await h.svc.runNow("manual");
+	// 画像在待重生成列表外 → 该 op 被拒（不落库）；项目摘要允许
+	expect(h.store.getDoc("global:profile")?.content).toBe("画像不动");
+	expect(h.store.getDoc(`project:${rid}:summary`)?.content).toBe("新项目摘要");
+	expect(r.detail!.rejectedOps.some((x) => x.reason.includes("画像"))).toBe(true);
+	expect(h.store.getTaskState().regenerateDocs).toEqual([]);
+});
+
+test("重新生成时原料超预算：最旧的会话只保留一句话摘要、最新的保留完整 rawMemory，合并输入不超预算", async () => {
+	const h = await makeHarness();
+	seedSessions(h, []);
+	const rid = await registryIdOf(h);
+	const { CONSOLIDATION_INPUT_MAX_CHARS } = await import("../src/memory/curation/constants");
+	// 60 条 × 2000 字符 = 120k，超过 80k 预算；updated_at 越小越旧
+	for (let i = 0; i < 60; i++) {
+		seedExtracted(h, `s${String(i).padStart(2, "0")}`, rid, BASE_NOW - 10_000 + i * 10, `R${i}`.padEnd(2000, "x"));
+	}
+	h.store.updateTaskState({ consolidationCursor: String(BASE_NOW) });
+	await h.svc.resetDoc("global:profile");
+	h.fake.consolidationResponses.push(JSON.stringify({ profile: null, project_summaries: [], knowledge_ops: [] }));
+	const r = await h.svc.runNow("manual");
+	expect(r.status).toBe("ok");
+	const user = h.fake.calls.find((c) => c.system === CONSOLIDATION_PROMPT)!.user;
+	const extractions = JSON.parse(user.split("已提取会话记忆（历史全量，compact JSON；仅 interactive=true 的会话可作为画像来源）：\n")[1].split("\n\n## 本轮")[0]) as Array<{ sessionId: string; rawMemory: string }>;
+	expect(extractions).toHaveLength(60);
+	const totalRaw = extractions.reduce((n, e) => n + e.rawMemory.length, 0);
+	expect(totalRaw).toBeLessThanOrEqual(CONSOLIDATION_INPUT_MAX_CHARS);
+	expect(extractions.find((e) => e.sessionId === "s59")!.rawMemory).toHaveLength(2000); // 最新完整
+	expect(extractions.find((e) => e.sessionId === "s00")!.rawMemory).toBe("摘要 s00"); // 最旧只剩摘要
+});
+
+test("删除摘要后回滚到删前修订：文档恢复，且「待重新生成」标记一并清除（否则下次整理会把找回的版本再重写）", async () => {
+	const h = await makeHarness();
+	seedSessions(h, []);
+	h.store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "删前画像", model: null, promptVersion: null });
+	h.store.updateTaskState({ consolidationCursor: "123" });
+	await h.svc.resetDoc("global:profile");
+	expect(h.store.getTaskState().regenerateDocs).toEqual(["global:profile"]);
+	const revId = h.store.listRevisions()[0].id;
+	h.svc.rollback(revId);
+	expect(h.store.getDoc("global:profile")?.content).toBe("删前画像");
+	expect(h.store.getTaskState().regenerateDocs).toEqual([]);
+});
+
+test("resetDoc 是事务：写标记失败（事故现场——缺 regenerate_docs 列）→ 抛错，但文档不删、修订不写，不留下半套状态", async () => {
+	const h = await makeHarness();
+	seedSessions(h, []);
+	h.store.upsertDoc({ docKey: "global:profile", scope: "global", projectId: null, content: "删前画像", model: null, promptVersion: null });
+	// 复现 2026-12-24 事故：库已 v7 但没有 regenerate_docs 列
+	h.db.exec("ALTER TABLE memory_task_state DROP COLUMN regenerate_docs");
+	expect(() => h.svc.resetDoc("global:profile")).toThrow();
+	expect(h.store.getDoc("global:profile")?.content).toBe("删前画像"); // 没被删
+	expect(h.store.listRevisions()).toHaveLength(0); // 没留修订
 });

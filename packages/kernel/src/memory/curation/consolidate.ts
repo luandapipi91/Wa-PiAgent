@@ -18,6 +18,7 @@ import {
 import { CONSOLIDATION_PROMPT } from "./prompts";
 import type { CurationModelResult, CurationModelRunner } from "./model";
 import type { CurationStore } from "./store";
+import type { ConsolidationDetail } from "./types";
 import type { MemoryRow } from "../dao";
 import { parseModelJsonObject } from "./json";
 
@@ -28,14 +29,20 @@ export interface ConsolidationContext {
   modelId: string;
   promptVersion: string;
   now?: number;
-  /** 当前应整理的项目登记 id 及可引用来源集合 */
+  /** 当前应整理的项目登记 id 及可引用来源集合；summary = 当前项目摘要自动正文（模型在其基础上更新） */
   projects: Array<{
     projectId: string;
     projectName: string;
     existingKnowledge: Array<Pick<MemoryRow, "id" | "title" | "content" | "tags" | "locked" | "origin">>;
     userNotes: string;
+    summary: string;
   }>;
   globalProfile: { content: string; userNotes: string };
+  /** 画像线索：仅收 interactive 会话提取产出的 profile_hints（编排层已过滤），仅供画像合并参考 */
+  profileHints: string[];
+  /** 用户删除摘要后的「重新生成」模式（非空 = 待重生成的 docKey 列表）：只重写列表内的摘要文档，
+   *  知识 ops 一律丢弃、列表外的画像/项目摘要拒绝；缺省为空 = 正常增量合并 */
+  regenerateDocKeys?: string[];
   /** 上次合并后的新提取产物；interactive 由 T8 编排层填充（undefined = 非交互，不得作画像来源） */
   newExtractions: Array<{
     sessionId: string;
@@ -45,18 +52,22 @@ export interface ConsolidationContext {
     rawMemory: string;
     sessionSummary: string;
     keywords: string;
+    /** 该会话提取产出的画像线索（编排层从 memory_sessions.profile_hints 读入；仅 interactive 会话非空） */
+    profileHints?: string[];
     interactive?: boolean;
   }>;
   deletedSessionIds: string[];
 }
 
-/** 一次合并运行的结论：ok（已落库）/ held（改动过大暂缓，附提案）/ failed（不落库） */
+/** 一次合并运行的结论：ok（已落库）/ held（改动过大暂缓，附提案）/ failed（不落库）；
+ *  detail = 本次合并的产出明细（编排层合并进 memory_runs.detail） */
 export interface ConsolidationOutcome {
   status: "ok" | "held" | "failed";
   revisionId?: string;
   appliedOps: number;
   error?: string;
   proposal?: unknown;
+  detail: ConsolidationDetail;
 }
 
 /** 结构化知识操作（parse 输出、validate 输入/输出共用同一形态） */
@@ -76,8 +87,8 @@ export interface ParsedConsolidationOutput {
 export type NormalizedConsolidation = ParsedConsolidationOutput;
 
 export type ConsolidationVerdict =
-  | { ok: true; applied: NormalizedConsolidation }
-  | { ok: false; error: string; anomaly?: boolean };
+  | { ok: true; applied: NormalizedConsolidation; rejectedOps: ConsolidationDetail["rejectedOps"] }
+  | { ok: false; error: string; anomaly?: boolean; rejectedOps?: ConsolidationDetail["rejectedOps"] };
 
 // ---- 解析 ----
 
@@ -202,13 +213,17 @@ export function parseConsolidationOutput(text: string): ParsedConsolidationOutpu
 
 // ---- 守卫 ----
 
-/** 知识正文超长时按句界截断到上限内（模型偶尔不守字数约束，截断比整次失败更稳） */
-function clipKnowledgeContent(s: string): string {
-  if (s.length <= KNOWLEDGE_CONTENT_MAX_CHARS) return s;
-  const room = KNOWLEDGE_CONTENT_MAX_CHARS - 1;
+/** 正文超长时按句界截断到上限内并加省略号（模型偶尔不守字数约束，截断比整次失败更稳；
+ *  画像 / 项目摘要尤其不能拒绝——重新生成场景下摘要已删，拒绝 = 同样的原料重跑还是超，永远生成不出来） */
+function clipToLimit(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const room = max - 1;
   const slice = s.slice(0, room);
   const cut = Math.max(slice.lastIndexOf("\n"), slice.lastIndexOf("。"), slice.lastIndexOf("；"), slice.lastIndexOf("，"));
   return (cut > Math.floor(room * 0.5) ? slice.slice(0, cut + 1) : slice) + "…";
+}
+function clipKnowledgeContent(s: string): string {
+  return clipToLimit(s, KNOWLEDGE_CONTENT_MAX_CHARS);
 }
 
 /**
@@ -253,34 +268,69 @@ export function validateConsolidationPlan(
     return ctx.store.getSession(id)?.projectId ?? null;
   };
 
+  const regenerate = ctx.regenerateDocKeys ?? [];
+  const regenRejected: ConsolidationDetail["rejectedOps"] = [];
+
   // ① 画像：global 文档；只允许 interactive 来源；长度上限
   if (plan.profile) {
+    // 重新生成模式：画像不在待重生成列表 → 丢弃该段（不整次失败，项目摘要照常）
+    if (regenerate.length > 0 && !regenerate.includes("global:profile")) {
+      regenRejected.push({ op: "profile", index: -1, reason: "重新生成摘要模式下画像不在待重生成列表，画像保持不变" });
+      plan.profile = null;
+    }
+  }
+  if (plan.profile) {
     if (plan.profile.content.length > PROFILE_MAX_CHARS) {
-      return { ok: false, error: `画像正文超过上限（>${PROFILE_MAX_CHARS} 字符）` };
+      regenRejected.push({ op: "profile", index: -1, reason: `画像正文超过上限（>${PROFILE_MAX_CHARS} 字符），已按句界截断落库` });
+      plan.profile.content = clipToLimit(plan.profile.content, PROFILE_MAX_CHARS);
     }
     const err = requireSources(plan.profile.sources, "画像重写");
-    if (err) return { ok: false, error: err };
+    if (err) return { ok: false, error: err, rejectedOps: regenRejected };
     for (const id of plan.profile.sources) {
       const e = extractionBySession.get(id);
       if (!e || e.interactive !== true) {
         return {
           ok: false,
           error: `画像引用了非交互来源或未知会话：${id}（画像只允许引用 interactive 来源的本次提取内容）`,
+          rejectedOps: regenRejected,
         };
       }
     }
   }
 
   // ② 项目摘要：projectId 在范围内；长度上限；来源合法
+  //    重新生成模式：只保留列表内项目的摘要，其余丢弃并记录
+  if (regenerate.length > 0) {
+    const kept: typeof plan.projectSummaries = [];
+    plan.projectSummaries.forEach((s, idx) => {
+      if (regenerate.includes(`project:${s.projectId}:summary`)) {
+        kept.push(s);
+      } else {
+        regenRejected.push({
+          op: "project_summary",
+          index: idx,
+          reason: `重新生成摘要模式下项目 ${s.projectId} 的摘要不在待重生成列表，保持不变`,
+        });
+      }
+    });
+    plan.projectSummaries = kept;
+  }
+  plan.projectSummaries.forEach((s, idx) => {
+    if (s.content.length > PROJECT_SUMMARY_MAX_CHARS) {
+      regenRejected.push({
+        op: "project_summary",
+        index: idx,
+        reason: `项目摘要超过上限（>${PROJECT_SUMMARY_MAX_CHARS} 字符）：${s.projectId}，已按句界截断落库`,
+      });
+      s.content = clipToLimit(s.content, PROJECT_SUMMARY_MAX_CHARS);
+    }
+  });
   for (const s of plan.projectSummaries) {
     if (!projectIds.has(s.projectId)) {
-      return { ok: false, error: `项目摘要的 projectId 不在本次整理范围：${s.projectId}` };
-    }
-    if (s.content.length > PROJECT_SUMMARY_MAX_CHARS) {
-      return { ok: false, error: `项目摘要超过上限（>${PROJECT_SUMMARY_MAX_CHARS} 字符）：${s.projectId}` };
+      return { ok: false, error: `项目摘要的 projectId 不在本次整理范围：${s.projectId}`, rejectedOps: regenRejected };
     }
     const err = requireSources(s.sources, `项目摘要 ${s.projectId}`);
-    if (err) return { ok: false, error: err };
+    if (err) return { ok: false, error: err, rejectedOps: regenRejected };
   }
 
   // ③ 知识 ops 逐条守卫：单条非法 op 丢弃并记录警告（模型在跨项目/越权条目上
@@ -288,8 +338,18 @@ export function validateConsolidationPlan(
   // 且没有可落库的文档更新 → 仍按失败处理，绝不部分写入非法内容。
   const originalOpCount = plan.knowledgeOps.length;
   const rejected: string[] = [];
+  const rejectedOps: ConsolidationDetail["rejectedOps"] = [...regenRejected];
   const validOps: KnowledgeOp[] = [];
-  for (const op of plan.knowledgeOps) {
+  if (regenerate.length > 0 && originalOpCount > 0) {
+    // 重新生成摘要不动知识：模型若顺手输出了知识操作，整批丢弃并记录原因
+    plan.knowledgeOps.forEach((op, i) => {
+      const reason = "重新生成摘要模式下不修改知识条目，本次丢弃";
+      rejected.push(reason);
+      rejectedOps.push({ op: op.op, index: i, reason });
+    });
+    plan.knowledgeOps = [];
+  }
+  for (const [opIndex, op] of plan.knowledgeOps.entries()) {
     let error: string | null = null;
     switch (op.op) {
       case "add": {
@@ -378,6 +438,7 @@ export function validateConsolidationPlan(
     }
     if (error) {
       rejected.push(error);
+      rejectedOps.push({ op: op.op, index: opIndex, reason: error });
       console.warn(`[memory-curation] 丢弃非法合并 op：${error}`);
       continue;
     }
@@ -390,7 +451,7 @@ export function validateConsolidationPlan(
     plan.profile === null &&
     plan.projectSummaries.length === 0
   ) {
-    return { ok: false, error: rejected[0] ?? "所有合并 op 均被守卫拒绝" };
+    return { ok: false, error: rejected[0] ?? "所有合并 op 均被守卫拒绝", rejectedOps };
   }
   if (rejected.length > 0) {
     console.warn(`[memory-curation] 本次合并丢弃 ${rejected.length} 条非法 op，其余合法 op 正常落库`);
@@ -405,6 +466,7 @@ export function validateConsolidationPlan(
       ok: false,
       error: `改动过大已暂缓：失效 ${invalidateCount} 条超过活跃知识 ${active} 条的 ${Math.round(CONSOLIDATION_INVALIDATE_RATIO * 100)}%`,
       anomaly: true,
+      rejectedOps,
     };
   }
   if (addCount > CONSOLIDATION_MAX_ADD) {
@@ -412,10 +474,11 @@ export function validateConsolidationPlan(
       ok: false,
       error: `改动过大已暂缓：单次新增 ${addCount} 条超过上限 ${CONSOLIDATION_MAX_ADD} 条`,
       anomaly: true,
+      rejectedOps,
     };
   }
 
-  return { ok: true, applied: plan };
+  return { ok: true, applied: plan, rejectedOps };
 }
 
 // ---- 落库 ----
@@ -441,14 +504,33 @@ function buildUserPrompt(ctx: ConsolidationContext): string {
   lines.push(ctx.globalProfile.content.trim() || "（空）");
   lines.push("用户固定备注（最高优先级，任何 op 不得违背）：");
   lines.push(ctx.globalProfile.userNotes.trim() || "（无）");
+  if (ctx.profileHints.length > 0) {
+    lines.push("画像线索（从本地用户会话观察到的偏好/工作方式；仅参考，须与现有画像合并提炼，不得原样照搬）：");
+    lines.push(JSON.stringify(ctx.profileHints));
+  }
   for (const p of ctx.projects) {
     lines.push(`\n## 项目：${p.projectName}（projectId: ${p.projectId}）`);
     lines.push("用户固定备注（最高优先级）：");
     lines.push(p.userNotes.trim() || "（无）");
+    lines.push("当前项目摘要（自动正文；在其基础上更新）：");
+    lines.push(p.summary.trim() || "（空）");
     lines.push("当前活跃知识（compact JSON）：");
     lines.push(JSON.stringify(p.existingKnowledge));
   }
-  lines.push("\n## 上次合并后的新提取会话记忆（compact JSON；仅 interactive=true 的会话可作为画像来源）：");
+  const regenerate = ctx.regenerateDocKeys ?? [];
+  if (regenerate.length > 0) {
+    lines.push(
+      `\n## 本次为「重新生成摘要」模式（用户删除了自动摘要）：待重生成的文档 = ${JSON.stringify(regenerate)}。
+- 只重写上列文档：global:profile 在列才输出 profile；project_summaries 只允许列内的 projectId；不在列的段落原样保留、不要输出。
+- knowledge_ops 必须为空数组（系统会丢弃任何知识操作）：知识条目由正常整理维护，本次不动。
+- 下方会话记忆是历史全量（含游标之前），据此重写；仍须遵守画像 / 项目摘要的长度与小节要求。`,
+    );
+  }
+  lines.push(
+    regenerate.length > 0
+      ? "\n## 已提取会话记忆（历史全量，compact JSON；仅 interactive=true 的会话可作为画像来源）："
+      : "\n## 上次合并后的新提取会话记忆（compact JSON；仅 interactive=true 的会话可作为画像来源）：",
+  );
   lines.push(JSON.stringify(ctx.newExtractions));
   lines.push("\n## 本轮已被删除的会话 id（不得再引用）：");
   lines.push(JSON.stringify(ctx.deletedSessionIds));
@@ -464,13 +546,19 @@ function applyConsolidation(
   ctx: ConsolidationContext,
   plan: NormalizedConsolidation,
   now: number,
-): { revisionId: string; appliedOps: number } {
+): { revisionId: string; appliedOps: number; detail: Pick<ConsolidationDetail, "profile" | "projectSummaries" | "knowledge"> } {
   return ctx.store.runInTransaction(() => {
     const revisionId = ctx.store.createRevision("consolidation", {
       model: ctx.modelId,
       promptVersion: ctx.promptVersion,
     });
     let applied = 0;
+    const detail: Pick<ConsolidationDetail, "profile" | "projectSummaries" | "knowledge"> = {
+      profile: null,
+      projectSummaries: [],
+      knowledge: { added: [], updated: [], invalidated: [], merged: [] },
+    };
+    const projectNameOf = (pid: string): string => ctx.projects.find((p) => p.projectId === pid)?.projectName ?? pid;
 
     if (plan.profile) {
       ctx.store.upsertDoc({
@@ -481,6 +569,7 @@ function applyConsolidation(
         model: ctx.modelId,
         promptVersion: ctx.promptVersion,
       });
+      detail.profile = { before: ctx.globalProfile.content, after: plan.profile.content };
       applied++;
     }
     for (const s of plan.projectSummaries) {
@@ -491,6 +580,12 @@ function applyConsolidation(
         content: s.content,
         model: ctx.modelId,
         promptVersion: ctx.promptVersion,
+      });
+      detail.projectSummaries.push({
+        projectId: s.projectId,
+        projectName: projectNameOf(s.projectId),
+        before: ctx.projects.find((p) => p.projectId === s.projectId)?.summary ?? "",
+        after: s.content,
       });
       applied++;
     }
@@ -507,19 +602,30 @@ function applyConsolidation(
             now,
           });
           ctx.store.setSources(id, op.sources.map((sid) => ({ type: "session", id: sid })));
+          detail.knowledge.added.push({ id, title: op.title, projectId: op.projectId });
           applied++;
           break;
         }
         case "update": {
+          const cur = ctx.store.getKnowledge(op.id)!;
           ctx.store.rewriteKnowledge(op.id, { title: op.title, content: op.content, tags: op.tags }, now);
           const merged = new Map(ctx.store.getSources(op.id).map((s) => [`${s.type}:${s.id}`, s]));
           for (const sid of op.sources) merged.set(`session:${sid}`, { type: "session", id: sid });
           ctx.store.setSources(op.id, [...merged.values()]);
+          detail.knowledge.updated.push({ id: op.id, title: op.title ?? cur.title, projectId: cur.projectId ?? "" });
           applied++;
           break;
         }
         case "invalidate": {
+          const cur = ctx.store.getKnowledge(op.id)!;
           ctx.store.invalidateKnowledge(op.id, op.reason, now);
+          detail.knowledge.invalidated.push({
+            id: op.id,
+            title: cur.title,
+            projectId: cur.projectId ?? "",
+            reason: op.reason,
+            ...(op.replacedBy ? { replacedBy: op.replacedBy } : {}),
+          });
           applied++;
           break;
         }
@@ -544,15 +650,28 @@ function applyConsolidation(
           for (const sid of op.sourceIds) {
             ctx.store.invalidateKnowledge(sid, `已合并至 ${newId}`, now);
           }
+          detail.knowledge.merged.push({ id: newId, title: op.title, projectId: first.projectId ?? "", fromIds: op.sourceIds });
           applied++;
           break;
         }
       }
     }
 
-    ctx.store.updateTaskState({ lastSuccessAt: now, consolidationCursor: String(now) });
-    return { revisionId, appliedOps: applied };
+    // 重新生成成功：清掉待重生成标记（游标重新建立，之后恢复增量合并）
+    ctx.store.updateTaskState({ lastSuccessAt: now, consolidationCursor: String(now), regenerateDocs: [] });
+    return { revisionId, appliedOps: applied, detail };
   });
+}
+
+/** 空的合并产出明细（未进入 Phase 2 / 模型失败 / 解析失败时的缺省值） */
+export function emptyConsolidationDetail(): ConsolidationDetail {
+  return {
+    profile: null,
+    projectSummaries: [],
+    knowledge: { added: [], updated: [], invalidated: [], merged: [] },
+    held: null,
+    rejectedOps: [],
+  };
 }
 
 /**
@@ -574,28 +693,29 @@ export async function consolidate(ctx: ConsolidationContext): Promise<Consolidat
       maxOutputTokens: CONSOLIDATION_MAX_OUTPUT_TOKENS,
     });
   } catch (e) {
-    return { status: "failed", appliedOps: 0, error: `模型调用失败：${errText(e)}` };
+    return { status: "failed", appliedOps: 0, error: `模型调用失败：${errText(e)}`, detail: emptyConsolidationDetail() };
   }
 
   let plan: ParsedConsolidationOutput;
   try {
     plan = parseConsolidationOutput(result.text);
   } catch (e) {
-    return { status: "failed", appliedOps: 0, error: `合并输出解析失败：${errText(e)}` };
+    return { status: "failed", appliedOps: 0, error: `合并输出解析失败：${errText(e)}`, detail: emptyConsolidationDetail() };
   }
 
   const verdict = validateConsolidationPlan(plan, ctx, now);
   if (!verdict.ok) {
+    const base = { ...emptyConsolidationDetail(), rejectedOps: verdict.rejectedOps ?? [] };
     if (verdict.anomaly) {
-      return { status: "held", appliedOps: 0, error: verdict.error, proposal: plan };
+      return { status: "held", appliedOps: 0, error: verdict.error, proposal: plan, detail: { ...base, held: { proposal: plan, reason: verdict.error } } };
     }
-    return { status: "failed", appliedOps: 0, error: verdict.error };
+    return { status: "failed", appliedOps: 0, error: verdict.error, detail: base };
   }
 
   try {
-    const { revisionId, appliedOps } = applyConsolidation(ctx, verdict.applied, now);
-    return { status: "ok", revisionId, appliedOps };
+    const { revisionId, appliedOps, detail } = applyConsolidation(ctx, verdict.applied, now);
+    return { status: "ok", revisionId, appliedOps, detail: { ...detail, held: null, rejectedOps: verdict.rejectedOps } };
   } catch (e) {
-    return { status: "failed", appliedOps: 0, error: `合并落库失败（已回滚）：${errText(e)}` };
+    return { status: "failed", appliedOps: 0, error: `合并落库失败（已回滚）：${errText(e)}`, detail: { ...emptyConsolidationDetail(), rejectedOps: verdict.rejectedOps } };
   }
 }

@@ -418,8 +418,8 @@ export class MemoryStore {
       const data = JSON.parse(raw);
       return {
         reviewEnabled: data.reviewEnabled ?? true,
-        // 未保存过注入开关时默认不注入，保存过则尊重用户选择
-        memoryPolicyStyle: data.memoryPolicyStyle ?? "none",
+        // 从未改过注入开关（文件 / 字段缺失）→ 默认注入 full；保存过则尊重用户选择（none = 关）
+        memoryPolicyStyle: data.memoryPolicyStyle ?? "full",
         // 策略注入默认开；老配置无该字段时也视为开
         policyEnabled: data.policyEnabled ?? true,
         semanticEnabled: data.semanticEnabled ?? true,
@@ -427,7 +427,7 @@ export class MemoryStore {
     } catch {
       return {
         reviewEnabled: true,
-        memoryPolicyStyle: "none",
+        memoryPolicyStyle: "full",
         policyEnabled: true,
         semanticEnabled: true,
       };

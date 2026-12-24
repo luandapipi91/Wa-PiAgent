@@ -3504,9 +3504,11 @@ export class WSServer {
 			case "memory:curation:run":
 			case "memory:curation:runs:list":
 			case "memory:curation:revisions:list":
+			case "memory:curation:revision:get":
 			case "memory:curation:revision:rollback":
 			case "memory:docs:get":
 			case "memory:notes:set":
+			case "memory:docs:reset":
 			case "memory:timeline:list": {
 				const cur = this.opts.curationService;
 				if (!cur) {
@@ -3555,9 +3557,17 @@ export class WSServer {
 							break;
 						}
 						case "memory:curation:revisions:list": {
+							const page = await cur.listRevisionsPage({ offset: event.offset, limit: event.limit });
 							reply({
 								type: "memory:curation:revisions:list",
-								revisions: await cur.listRevisions(),
+								...page,
+							});
+							break;
+						}
+						case "memory:curation:revision:get": {
+							reply({
+								type: "memory:curation:revision:get",
+								diff: await cur.getRevisionDiff(event.revisionId),
 							});
 							break;
 						}
@@ -3584,6 +3594,11 @@ export class WSServer {
 								event.content,
 							);
 							reply({ type: "memory:notes:set", ok: true });
+							break;
+						}
+						case "memory:docs:reset": {
+							const docKey = await cur.resetSummary(event.scope, event.projectId);
+							reply({ type: "memory:docs:reset", ok: true, docKey });
 							break;
 						}
 						case "memory:timeline:list": {

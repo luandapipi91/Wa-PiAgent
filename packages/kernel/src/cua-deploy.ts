@@ -47,7 +47,7 @@ export const CUA_SPEC: BuiltinExtensionSpec = {
 	extName: CUA_EXT_NAME,
 	pkgName: CUA_PKG_NAME,
 	version: CUA_VERSION,
-	description: "wa-pi 内置 · 本机桌面自动化控制（/wa-cua guide|auto|off）",
+	description: "wa-pi 内置 · 本机桌面自动化控制（/wa-cua on|guide|auto|off）",
 	sourceFileName: "cua.extension.ts",
 	seedMarker: CUA_SEED_MARKER,
 	uninstallMarker: CUA_UNINSTALL_MARKER,

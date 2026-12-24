@@ -46,6 +46,9 @@ const SESS_GLOBAL_SUMMARY = "E2E会话B摘要：讨论了猎户座腰带三星�
 const SESS_PROJ_SUMMARY = "E2E会话A摘要：修复了天狼星检索的排序回归（项目锚点）。";
 const EXEC_TEXT = "E2E旧执行记录：修复登录页空指针异常（legacy 原料时间线锚点）。";
 const REVISION_ID = "e2e-curation-rev-1";
+const RUN_DETAIL_ID = "e2e-curation-run-detail";
+const RUN_DETAIL_SESSION_TITLE = "E2E会话：产出明细验证";
+const RUN_DETAIL_PROFILE_AFTER = "E2E画像：运行产出里的修订后正文（锚点词仙女座）。";
 
 /** 底层 REST 调用（风格对齐 automation.spec.ts 局部实现） */
 async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
@@ -169,7 +172,26 @@ test.describe
 			db.prepare(
 				"UPDATE memory_docs SET content = ?, updated_at = ? WHERE doc_key = 'global:profile'",
 			).run(PROFILE_V2, Date.now());
-			// ⑤ 时间线原料：两条会话摘要（全局 1 + 项目 1，status=extracted 可被检索）
+				// ④' 运行产出明细种子：一条带 detail 的运行记录（真实运行需模型，E2E 直接写行）
+			db.prepare(
+				`INSERT INTO memory_runs (id, trigger, started_at, finished_at, status, sessions_processed,
+				                     tokens_in, tokens_out, model, prompt_version, revision_id, detail)
+				 VALUES (?, 'manual', ?, ?, 'ok', 1, 1200, 300, ?, 'e2e', NULL, ?)`,
+			).run(
+				RUN_DETAIL_ID,
+				now,
+				now + 1000,
+				MODEL_ID,
+				JSON.stringify({
+					extractedSessions: [{ sessionId: "e2e-curation-sess-global", title: RUN_DETAIL_SESSION_TITLE, projectId: null, summary: SESS_GLOBAL_SUMMARY }],
+					profile: { before: PROFILE_V1, after: RUN_DETAIL_PROFILE_AFTER },
+					projectSummaries: [],
+					knowledge: { added: [], updated: [], invalidated: [], merged: [] },
+					held: null,
+					rejectedOps: [{ op: "add", index: 0, reason: "e2e 拒绝原因（锚点词飞马座）" }],
+				}),
+			);
+		// ⑤ 时间线原料：两条会话摘要（全局 1 + 项目 1，status=extracted 可被检索）
 			//   source_type='session'：整理器只重提取 legacy_execution，本行绝不会被触碰
 			const insertSession = db.prepare(
 				`INSERT INTO memory_sessions (session_id, source_type, source_ref, project_id, status,
@@ -214,20 +236,25 @@ test.describe
 				"true",
 			);
 
-			// 模型选择：下拉含预置 provider/model；选择后任务级模型生效（PUT + status 回读）
+			// 模型选择：下拉含预置 provider/model，无「跟随默认」空选项；选择后任务级模型生效（PUT + status 回读）
 			const select = card.getByTestId("curation-model-select");
 			await expect(select).toContainText("E2E整理模型");
+			await expect(select.locator('option[value=""]')).toHaveCount(0);
 			await select.selectOption(`${PROVIDER_SLUG}/${MODEL_ID}`);
 			await pollUntil(async () => {
 				const s = await api("GET", "/api/memories/curation/status");
 				return s?.status?.model === `${PROVIDER_SLUG}/${MODEL_ID}` ? s : null;
 			});
-			// 复位「跟随默认」（也顺带断言 null 通道）
-			await select.selectOption("");
-			await pollUntil(async () => {
-				const s = await api("GET", "/api/memories/curation/status");
-				return s?.status?.model === null || s?.status?.model === undefined ? s : null;
-			});
+			// 模型必选：清空（null）被拒绝 400，配置不变
+			const cleared = await api("PUT", "/api/memories/curation/model", { model: null }).then(
+				() => null,
+				(e: any) => e,
+			);
+			expect(cleared?.status).toBe(400);
+			expect(cleared?.code).toBe("memory.curation.modelRequired");
+			expect((await api("GET", "/api/memories/curation/status")).status.model).toBe(
+				`${PROVIDER_SLUG}/${MODEL_ID}`,
+			);
 
 			// 立即运行：无候选（种入会话非 legacy_execution、projectStore 无会话）→ 不调模型，
 			// 只新增一条运行记录（手动触发出现在运行历史）
@@ -305,8 +332,20 @@ test.describe
 				const d = await api("GET", "/api/memories/docs");
 				return d?.docs?.global?.notes === NOTES_GLOBAL ? d : null;
 			});
-			// 保存失败文案不出现（saveNotes 失败可见性回归）
+				// 保存失败文案不出现（saveNotes 失败可见性回归）
 			await expect(page.getByTestId("profile-notes-error")).toHaveCount(0);
+
+			// 2026-12-23：备注字数与注入剩余额度；超过 800 字禁保存并标红
+			const meter = page.getByTestId("profile-notes-meter");
+			await expect(meter).toContainText(`${NOTES_GLOBAL.length} / 800`);
+			await expect(meter).toContainText("剩余");
+			await expect(meter).toHaveAttribute("data-over", "false");
+			await page.getByTestId("profile-notes-input").fill("字".repeat(801));
+			await expect(meter).toHaveAttribute("data-over", "true");
+			await expect(meter).toContainText("超过上限");
+			await expect(page.getByTestId("profile-notes-save")).toBeDisabled();
+			await page.getByTestId("profile-notes-input").fill(NOTES_GLOBAL);
+			await expect(page.getByTestId("profile-notes-save")).toBeEnabled();
 
 			// 手工添加知识 → 卡片出现「已锁定」徽标；saved 列表卡片不带 sourceType 徽标
 			await page.getByTestId("memory-add-button").click();
@@ -467,6 +506,35 @@ test.describe
 			const revisions = (await api("GET", "/api/memories/curation/revisions")).revisions;
 			expect(revisions).toHaveLength(1);
 			expect(revisions[0].id).toBe(REVISION_ID);
+				await expect(revisionsModal.getByTestId("curation-revision-item")).toHaveCount(1);
+			// 2026-12-23：kind 显示中文（不再是 consolidation 英文）；展开看修订前 / 修订后
+			await expect(revisionsModal.getByTestId("curation-revision-item").first()).toContainText("手动删除");
+			await expect(revisionsModal.getByTestId("curation-revision-item").first()).not.toContainText("手动编辑");
+			await revisionsModal.getByTestId(`curation-revision-expand-${REVISION_ID}`).click();
+			const diff = revisionsModal.getByTestId(`curation-revision-diff-${REVISION_ID}`);
+			await expect(diff).toBeVisible({ timeout: 10_000 });
+			await expect(diff).toContainText("修订前");
+			await expect(diff).toContainText("修订后");
+			await expect(diff).toContainText(PROFILE_V1); // 修订前 = 快照（v1）
+			await expect(diff).toContainText(PROFILE_V2); // 修订后 = 当前库（模拟整理改写后）
+			await revisionsModal.getByTestId(`curation-revision-expand-${REVISION_ID}`).click();
+			await expect(diff).toHaveCount(0);
+			await revisionsModal.getByTestId("curation-revisions-close").click();
+			await expect(revisionsModal).toHaveCount(0);
+
+			// 2026-12-23：运行历史每条有「查看产出」，弹窗显示提取会话 / 画像前后 / 被拒 op
+			await card.getByTestId(`curation-run-detail-${RUN_DETAIL_ID}`).click();
+			const runDetail = page.getByTestId("curation-run-detail-modal");
+			await expect(runDetail).toBeVisible({ timeout: 10_000 });
+			await expect(runDetail).toContainText(RUN_DETAIL_SESSION_TITLE);
+			await expect(runDetail).toContainText(PROFILE_V1);
+			await expect(runDetail).toContainText(RUN_DETAIL_PROFILE_AFTER);
+			await expect(runDetail).toContainText("飞马座");
+			await runDetail.getByRole("button", { name: "关闭" }).click();
+			await expect(runDetail).toHaveCount(0);
+
+			await card.getByTestId("curation-revisions-btn").click();
+			await expect(revisionsModal).toBeVisible({ timeout: 10_000 });
 			await expect(revisionsModal.getByTestId("curation-revision-item")).toHaveCount(1);
 
 			// UI 点回滚 → 修订列表刷新为 2（回滚本身记一版）→ 画像恢复 v1
@@ -489,6 +557,80 @@ test.describe
 				.filter({ hasText: KNOW_ANCHOR });
 			await expect(lockedCard).toBeVisible({ timeout: 10_000 });
 			await expect(lockedCard.getByTestId("memory-locked-badge")).toBeVisible();
+		});
+
+		test("删除自动摘要并重新生成：确认后正文清空显示「正在重新生成」，备注不受影响，经修订历史可回滚找回", async ({
+			page,
+		}) => {
+			await openMemorySection(page);
+			await expect(page.getByTestId("profile-summary-panel")).toContainText(PROFILE_V1, { timeout: 10_000 });
+			// 2026-12-23：删除自动摘要并重新生成 → 确认框 → 正文清空显示「正在重新生成」→ 经修订历史回滚找回
+			await expect(page.getByTestId("profile-summary-reset")).toBeVisible();
+			await page.getByTestId("profile-summary-reset").click();
+			await expect(page.getByTestId("confirm-dialog")).toBeVisible();
+			await page.getByTestId("confirm-ok").click();
+			await expect(page.getByTestId("profile-summary-regenerating")).toBeVisible({ timeout: 10_000 });
+			await expect(page.getByTestId("profile-summary-reset")).toHaveCount(0);
+			await pollUntil(async () => {
+				const d = await api("GET", "/api/memories/docs");
+				return d?.docs?.global?.profile === "" ? d : null;
+			});
+			// 备注不受影响
+			const afterReset = await api("GET", "/api/memories/docs");
+			expect(afterReset.docs.global.notes).toBe(NOTES_GLOBAL);
+			// 回滚找回（删前那版 = 最新一条 manual 修订）
+			const revs = (await api("GET", "/api/memories/curation/revisions")).revisions;
+			expect(revs[0].kind).toBe("manual");
+			await api("POST", `/api/memories/curation/revisions/${revs[0].id}/rollback`);
+			await openMemorySection(page); // 刷新后重开设置→记忆（reload 会关掉设置弹窗）
+			await expect(page.getByTestId("profile-summary-panel")).toContainText(PROFILE_V1, { timeout: 10_000 });
+		});
+
+		test("修订历史分页：每页 20 条，页脚显示总数与页码，上一页/下一页翻页（REST offset/limit/total）", async ({
+			page,
+		}) => {
+			// 种 21 条修订（同一份空快照；created_at 取未来时间，确保排在 beforeAll 种子与前序用例产生的修订之前）→ 至少 2 页
+			const snap = JSON.stringify({ docs: [], knowledge: [], sources: [] });
+			const base = Date.now() + 10_000;
+			const insert = db!.prepare(
+				`INSERT INTO memory_revisions (id, created_at, kind, run_id, model, prompt_version, snapshot)
+				 VALUES (?, ?, 'consolidation', NULL, NULL, NULL, ?)`,
+			);
+			const ids: string[] = [];
+			for (let i = 0; i < 21; i++) {
+				const id = `e2e-rev-page-${i}`;
+				insert.run(id, base + i, snap);
+				ids.push(id);
+			}
+			// REST：第一页 20 条（最新在前）+ total 总数；第二页为余数
+			const p1 = await api("GET", "/api/memories/curation/revisions?offset=0&limit=20");
+			expect(p1.total).toBeGreaterThanOrEqual(22);
+			expect(p1.limit).toBe(20);
+			expect(p1.offset).toBe(0);
+			expect(p1.revisions).toHaveLength(20);
+			expect(p1.revisions[0].id).toBe(ids[20]);
+			const p2 = await api("GET", "/api/memories/curation/revisions?offset=20&limit=20");
+			expect(p2.revisions).toHaveLength(p1.total - 20);
+			expect(p2.total).toBe(p1.total);
+
+			// UI：打开修订历史 → 20 条 + 页脚「共 N 条 · 第 1 / M 页」+ 首页上一页禁用 → 下一页 → 第 2 页
+			await page.goto("/");
+			await page.getByTestId("sidebar-tab-automation").click();
+			await page.getByTestId("automation-builtin-curation").click();
+			await page.getByTestId("curation-task-card").getByTestId("curation-revisions-btn").click();
+			const modal = page.getByTestId("curation-revisions-modal");
+			await expect(modal.getByTestId("curation-revision-item")).toHaveCount(20, { timeout: 10_000 });
+			const pages = Math.ceil(p1.total / 20);
+			const info = modal.getByTestId("curation-revisions-page-info");
+			await expect(info).toContainText(`共 ${p1.total} 条`);
+			await expect(info).toContainText(`第 1 / ${pages} 页`);
+			await expect(modal.getByTestId("curation-revisions-prev")).toBeDisabled();
+			await modal.getByTestId("curation-revisions-next").click();
+			await expect(info).toContainText(`第 2 / ${pages} 页`);
+			await expect(modal.getByTestId("curation-revisions-prev")).toBeEnabled();
+			await expect(modal.getByTestId("curation-revision-item")).toHaveCount(p1.total - 20);
+			// 清理本用例种子
+			db!.prepare("DELETE FROM memory_revisions WHERE id LIKE 'e2e-rev-page-%'").run();
 		});
 
 		test.afterAll(async () => {
