@@ -905,3 +905,29 @@ test("getDocs：返回全局画像 / 项目摘要的创建与更新时间（未�
   expect(notes.global.notes).toBe("备注");
   expect(notes.global.profileUpdatedAt).toBe(after.global.profileUpdatedAt);
 });
+
+test("并发写入不丢条目：分组快照之后写入的新条目，下次运行必须重生成并纳入摘要", async () => {
+  const h = await makeHarness();
+  seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "旧条目", createdAt: BASE_NOW - 100 });
+  const orig = (h.svc as any).collectSummaryGroups.bind(h.svc);
+  let injected = false;
+  (h.svc as any).collectSummaryGroups = async (n: number) => {
+    const out = await orig(n);
+    if (!injected) {
+      injected = true;
+      // 模拟：整理读到分组快照之后、计算指纹之前，并发写入了一条新条目
+      seedEntry(h, { id: "race", kind: "profile", scope: "global", content: "并发写入的新条目", createdAt: BASE_NOW - 5 });
+    }
+    return out;
+  };
+  h.fake.responses.push("摘要一", "摘要二");
+  const r1 = await h.svc.runNow("timer");
+  expect(r1.status).toBe("ok");
+  expect(h.fake.calls).toHaveLength(1);
+  h.advance(HOUR);
+  const r2 = await h.svc.runNow("timer");
+  // 新条目在快照之后写入：r2 必须检测到原料变化重生成（旧实现会把含 race 的指纹写进摘要 → r2 误判无变动跳过，race 永远进不了摘要）
+  expect(h.fake.calls).toHaveLength(2);
+  expect(h.fake.calls[1]!.user).toContain("并发写入的新条目");
+  expect(r2.detail!.summaries).toHaveLength(1);
+});

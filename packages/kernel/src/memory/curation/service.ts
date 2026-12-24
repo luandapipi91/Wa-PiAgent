@@ -510,7 +510,8 @@ export class MemoryCurationService {
 							windowEmpty: collectedAll.windowEmpty.filter((k) => k === targetDocKey),
 						};
 			// 记忆无变动就跳过（全局画像与项目摘要同一规则）：原料指纹一致且提示词版本为当前版本
-			const fingerprints = this.collectSourceFingerprints();
+			// （指纹与分组来自同一次查询快照，collectedAll.fingerprints 不再另查一次库）
+			const fingerprints = collectedAll.fingerprints;
 			const skipped: Array<{ docKey: string; label: string }> = [];
 			const groups: typeof collected.groups = [];
 			for (const g of collected.groups) {
@@ -605,24 +606,29 @@ export class MemoryCurationService {
 	}
 
 	/**
-	 * 窗口内零散条目分组：
-	 * - SQL：archived=0、invalidated_at IS NULL、scope/kind 合法、updated_at >= since（最近 windowDays 天，1–30 默认 14）；
-	 * - 全局 → 组 global:profile（scope=global 的 profile 条目）；
-	 * - 项目 → 按 project_id 分组得到 project:<pid>:summary（knowledge + execution）；
+	 * 窗口内零散条目分组 + 全量原料指纹（同一份查询快照）：
+	 * - SQL：archived=0、invalidated_at IS NULL、scope/kind 合法（不带窗口条件，一次取全）；
+	 * - 窗口内（updated_at >= since，最近 windowDays 天，1–30 默认 14）的条目进分组：
+	 *   全局 → global:profile（scope=global 的 profile 条目）；
+	 *   项目 → 按 project_id 分组得到 project:<pid>:summary（knowledge + execution）；
+	 * - fingerprints：每组「全部有效条目」（不受窗口限制）的 id+created_at+updated_at 哈希——
+	 *   新增 / 内容修改 / 归档 / 删除会改变指纹，窗口自然滑出不会；
+	 *   与分组来自同一查询快照：避免两次查询之间并发写入导致「摘要没含新条目、指纹却已含它」→ 之后永远跳过；
 	 * - windowEmpty：memory_docs 中已有正文、但本次不在分组内的自动摘要 docKey。
 	 */
 	private async collectSummaryGroups(now: number): Promise<{
 		groups: Array<{ docKey: string; scope: "global" | "project"; projectId: string | null; label: string; entries: SummaryEntry[] }>;
 		windowEmpty: string[];
+		fingerprints: Map<string, string>;
 	}> {
 		const windowDays = await this.summaryWindowDays();
 		const since = now - windowDays * 86_400_000;
 		const baseWhere = `archived = 0 AND invalidated_at IS NULL
 			AND ((scope = 'global' AND kind = 'profile') OR (scope = 'project' AND kind IN ('knowledge','execution')))`;
-		const sql = `SELECT id, kind, title, content, scope, project_id, created_at, updated_at FROM memories
-			WHERE ${baseWhere} AND updated_at >= ?
-			ORDER BY created_at DESC`;
-		const rows = this.deps.db.query(sql).all(since) as Array<{
+		// 一次查询：同一快照既做窗口内分组原料、又做全量原料指纹（不能拆成两次查询——中间并发写入会让指纹与原料不一致）
+		const rows = this.deps.db
+			.query(`SELECT id, kind, title, content, scope, project_id, created_at, updated_at FROM memories WHERE ${baseWhere} ORDER BY created_at DESC`)
+			.all() as Array<{
 			id: string;
 			kind: SummaryEntry["kind"];
 			title: string;
@@ -634,7 +640,17 @@ export class MemoryCurationService {
 		}>;
 		const { byRegistryId } = await this.projectIdMappings();
 		const groups = new Map<string, { docKey: string; scope: "global" | "project"; projectId: string | null; label: string; entries: SummaryEntry[] }>();
+		const fpBuckets = new Map<string, Array<{ id: string; created_at: number; updated_at: number }>>();
 		for (const r of rows) {
+			const docKey =
+				r.scope === "global" ? DOC_GLOBAL_PROFILE : r.scope === "project" && r.project_id ? `project:${r.project_id}:summary` : null;
+			if (!docKey) continue;
+			// 全量（含窗口外）有效条目 → 指纹
+			const bucket = fpBuckets.get(docKey) ?? [];
+			bucket.push({ id: r.id, created_at: r.created_at, updated_at: r.updated_at });
+			fpBuckets.set(docKey, bucket);
+			// 窗口外的条目只进指纹、不进本次摘要原料
+			if (r.updated_at < since) continue;
 			const entry: SummaryEntry = {
 				id: r.id,
 				kind: r.kind,
@@ -647,7 +663,6 @@ export class MemoryCurationService {
 				g.entries.push(entry);
 				groups.set(DOC_GLOBAL_PROFILE, g);
 			} else if (r.scope === "project" && r.project_id) {
-				const docKey = `project:${r.project_id}:summary`;
 				const g = groups.get(docKey) ?? {
 					docKey,
 					scope: "project" as const,
@@ -659,6 +674,8 @@ export class MemoryCurationService {
 				groups.set(docKey, g);
 			}
 		}
+		const fingerprints = new Map<string, string>();
+		for (const [key, list] of fpBuckets) fingerprints.set(key, computeSourceFingerprint(list));
 		// 窗口内无条目但已有正文的自动摘要文档
 		const docs = this.deps.db
 			.query("SELECT doc_key, content FROM memory_docs WHERE doc_key = 'global:profile' OR doc_key LIKE 'project:%:summary'")
@@ -667,32 +684,7 @@ export class MemoryCurationService {
 			.filter((d) => (d.content ?? "").trim().length > 0 && !groups.has(d.doc_key))
 			.map((d) => d.doc_key)
 			.sort();
-		return { groups: [...groups.values()], windowEmpty };
-	}
-
-	/**
-	 * 各摘要组的原料指纹（key = docKey）：该组全部有效原料条目的 id+created_at+updated_at 哈希。
-	 * 不带摘要窗口条件——窗口自然滑出不改变指纹（不算变动）；新增 / 修改 / 归档 / 删除会改变指纹。
-	 */
-	private collectSourceFingerprints(): Map<string, string> {
-		const rows = this.deps.db
-			.query(
-				`SELECT id, scope, project_id, created_at, updated_at FROM memories
-				 WHERE archived = 0 AND invalidated_at IS NULL
-				   AND ((scope = 'global' AND kind = 'profile') OR (scope = 'project' AND kind IN ('knowledge','execution')))`,
-			)
-			.all() as Array<{ id: string; scope: string; project_id: string | null; created_at: number; updated_at: number }>;
-		const buckets = new Map<string, Array<{ id: string; created_at: number; updated_at: number }>>();
-		for (const r of rows) {
-			const key = r.scope === "global" ? DOC_GLOBAL_PROFILE : r.project_id ? `project:${r.project_id}:summary` : null;
-			if (!key) continue;
-			const list = buckets.get(key) ?? [];
-			list.push({ id: r.id, created_at: r.created_at, updated_at: r.updated_at });
-			buckets.set(key, list);
-		}
-		const out = new Map<string, string>();
-		for (const [key, list] of buckets) out.set(key, computeSourceFingerprint(list));
-		return out;
+		return { groups: [...groups.values()], windowEmpty, fingerprints };
 	}
 
 	/** 逐组摘要：current 取当前文档正文，模型失败不抛（由 summarizeEntries 转 failed outcome） */
