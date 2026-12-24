@@ -1316,13 +1316,30 @@ document.getElementById('quit').onclick = () => window.waPiApp.quit();
 			mainWindow.webContents.send(channel, payload);
 		}
 	};
-	/** 无历史记录时的默认摆放：相对主窗口偏移，避免完全遮盖主窗口 */
+	// 无历史记录时的默认摆放：相对主窗口偏移，避免完全遮盖主窗口
 	const defaultPreviewBounds = () => {
 		const b =
 			mainWindow && !mainWindow.isDestroyed()
 				? mainWindow.getBounds()
 				: { x: 80, y: 80, width: 1280, height: 860 };
 		return { x: b.x + 64, y: b.y + 64, width: 900, height: 700 };
+	};
+	// 预览窗口防丢：窗口完全跑出所有显示器（如拖到副屏后副屏被移除）时拉回默认摆放，
+	// 保留用户尺寸；位置正常则不动。单例复用分支不会重建窗口，必须在此校验，否则窗口
+	// 停留在已消失的屏幕坐标上，表现为「窗口不见了，重开也没用」（复用主窗口防丢逻辑）
+	const ensurePreviewWindowOnScreen = (win) => {
+		try {
+			const displays =
+				typeof screen.getAllDisplays === "function"
+					? screen.getAllDisplays()
+					: undefined;
+			const b = win.getBounds();
+			if (sanitizeWindowState(b, displays)) return;
+			const d = defaultPreviewBounds();
+			win.setBounds({ x: d.x, y: d.y, width: b.width, height: b.height });
+		} catch {
+			// 校验失败不阻断正常预览流程
+		}
 	};
 	// kind: "html"（缺省，html 预览浮动窗）| "file"（文件预览独立窗口）。
 	// 两种窗口共用同一份创建代码：各自单例、各自下行通道，互不干扰可并存。
@@ -1337,6 +1354,9 @@ document.getElementById('quit').onclick = () => window.waPiApp.quit();
 		// 表现为静默失效直到重启——故文件窗口不可见时必须唤回。html 窗口保持不打扰：
 		// 它的最小化气泡态（点气泡 restore）是刻意语义，不得被 open 打破。
 		if (existing && !existing.isDestroyed()) {
+			// 先校验位置再显示：窗口可能还停在已移除的副屏坐标上（拔屏残留），
+			// 直接 show 只会换内容、窗口仍在屏外看不见
+			ensurePreviewWindowOnScreen(existing);
 			if (isFile && !existing.isVisible()) {
 				if (existing.isMinimized()) existing.restore();
 				existing.show();
@@ -1357,7 +1377,9 @@ document.getElementById('quit').onclick = () => window.waPiApp.quit();
 			return { ok: true };
 		}
 		const rect = payload.rect;
-		const bounds =
+		// 历史位置可能来自已移除的副屏：完全跑出所有显示器的位置视为无效，回退默认摆放，
+		// 防止窗口每次都开到屏幕外找不到（同主窗口 restoreWindowState 的防丢逻辑）
+		const rawBounds =
 			rect && [rect.x, rect.y, rect.w, rect.h].every((n) => Number.isFinite(n))
 				? {
 						x: Math.round(rect.x),
@@ -1365,7 +1387,21 @@ document.getElementById('quit').onclick = () => window.waPiApp.quit();
 						width: Math.round(rect.w),
 						height: Math.round(rect.h),
 					}
-				: defaultPreviewBounds();
+				: null;
+		const sanitizedBounds = sanitizeWindowState(
+			rawBounds,
+			typeof screen.getAllDisplays === "function"
+				? screen.getAllDisplays()
+				: undefined,
+		);
+		const bounds = sanitizedBounds
+			? {
+					x: sanitizedBounds.x,
+					y: sanitizedBounds.y,
+					width: sanitizedBounds.width,
+					height: sanitizedBounds.height,
+				}
+			: defaultPreviewBounds();
 		const win = new BrowserWindow({
 			...bounds,
 			minWidth: PREVIEW_MIN_W,
