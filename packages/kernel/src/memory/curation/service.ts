@@ -11,8 +11,12 @@
 // - 管线（2026-12-24 方案）：读窗口内零散条目（profile/knowledge/execution，未归档未失效），
 //   按 scope/project_id 分组 → 每组一次模型调用产出摘要文本（≤1200，超限按句界截断）→
 //   一个事务拍一版 consolidation 修订后写入 memory_docs；零散条目只读、永不改写；
+// - 无变动跳过（2026-12-24 计划 v2）：每组原料条目（全部有效条目）的 id+created_at+updated_at 哈希
+//   记为 source_fingerprint；摘要已存在、指纹一致且 prompt_version 为当前版本 → 跳过该组（不调模型）；
+//   新增 / 修改 / 归档 / 删除任一改变指纹即重生成；窗口自然滑出不算变动；
 // - 失败退避：运行失败（模型解析失败 / 全部组摘要失败）→ consecutiveFailures++、
 //   lastError；达到 CONSECUTIVE_FAILURE_PAUSE 自动 paused=true；成功重置失败退避。
+import { createHash } from "node:crypto";
 import {
 	CONSECUTIVE_FAILURE_PAUSE,
 	NOTES_MAX_CHARS,
@@ -481,7 +485,7 @@ export class MemoryCurationService {
 		const run = this.store.startRun(trigger, modelId, CURATION_PROMPT_VERSION);
 		let runError: string | null = null;
 		let revisionId: string | null = null;
-		let runDetail: MemoryRunDetail = { summaries: [], failed: [], windowEmpty: [] };
+		let runDetail: MemoryRunDetail = { summaries: [], failed: [], windowEmpty: [], skipped: [] };
 		let processed = 0;
 		try {
 			const contextWindow = resolveCurationContextWindow(modelId, providers);
@@ -493,10 +497,23 @@ export class MemoryCurationService {
 							groups: collectedAll.groups.filter((g) => g.docKey === targetDocKey),
 							windowEmpty: collectedAll.windowEmpty.filter((k) => k === targetDocKey),
 						};
-			const outcomes = await this.summarizeAll(collected.groups, contextWindow, metered, modelId, now);
-			runDetail = buildRunDetail(collected.groups, outcomes, collected.windowEmpty);
-			processed = collected.groups.reduce((n, g) => n + g.entries.length, 0);
-			const okPairs = collected.groups
+			// 记忆无变动就跳过（全局画像与项目摘要同一规则）：原料指纹一致且提示词版本为当前版本
+			const fingerprints = this.collectSourceFingerprints();
+			const skipped: Array<{ docKey: string; label: string }> = [];
+			const groups: typeof collected.groups = [];
+			for (const g of collected.groups) {
+				const existing = this.store.getDoc(g.docKey);
+				const fp = fingerprints.get(g.docKey) ?? "";
+				if (existing && fp !== "" && existing.sourceFingerprint === fp && existing.promptVersion === CURATION_PROMPT_VERSION) {
+					skipped.push({ docKey: g.docKey, label: g.label });
+					continue;
+				}
+				groups.push(g);
+			}
+			const outcomes = await this.summarizeAll(groups, contextWindow, metered, modelId, now);
+			runDetail = buildRunDetail(groups, outcomes, collected.windowEmpty, skipped);
+			processed = groups.reduce((n, g) => n + g.entries.length, 0);
+			const okPairs = groups
 				.map((g, i) => ({ group: g, outcome: outcomes[i]! }))
 				.filter((x) => x.outcome.status === "ok");
 			if (okPairs.length > 0) {
@@ -510,6 +527,7 @@ export class MemoryCurationService {
 							content: outcome.after,
 							model: modelId,
 							promptVersion: CURATION_PROMPT_VERSION,
+							sourceFingerprint: fingerprints.get(group.docKey) ?? null,
 						});
 					}
 					this.store.updateTaskState({
@@ -640,6 +658,31 @@ export class MemoryCurationService {
 		return { groups: [...groups.values()], windowEmpty };
 	}
 
+	/**
+	 * 各摘要组的原料指纹（key = docKey）：该组全部有效原料条目的 id+created_at+updated_at 哈希。
+	 * 不带摘要窗口条件——窗口自然滑出不改变指纹（不算变动）；新增 / 修改 / 归档 / 删除会改变指纹。
+	 */
+	private collectSourceFingerprints(): Map<string, string> {
+		const rows = this.deps.db
+			.query(
+				`SELECT id, scope, project_id, created_at, updated_at FROM memories
+				 WHERE archived = 0 AND invalidated_at IS NULL
+				   AND ((scope = 'global' AND kind = 'profile') OR (scope = 'project' AND kind IN ('knowledge','execution')))`,
+			)
+			.all() as Array<{ id: string; scope: string; project_id: string | null; created_at: number; updated_at: number }>;
+		const buckets = new Map<string, Array<{ id: string; created_at: number; updated_at: number }>>();
+		for (const r of rows) {
+			const key = r.scope === "global" ? DOC_GLOBAL_PROFILE : r.project_id ? `project:${r.project_id}:summary` : null;
+			if (!key) continue;
+			const list = buckets.get(key) ?? [];
+			list.push({ id: r.id, created_at: r.created_at, updated_at: r.updated_at });
+			buckets.set(key, list);
+		}
+		const out = new Map<string, string>();
+		for (const [key, list] of buckets) out.set(key, computeSourceFingerprint(list));
+		return out;
+	}
+
 	/** 逐组摘要：current 取当前文档正文，模型失败不抛（由 summarizeEntries 转 failed outcome） */
 	private async summarizeAll(
 		groups: Array<{ docKey: string; scope: "global" | "project"; projectId: string | null; label: string; entries: SummaryEntry[] }>,
@@ -711,6 +754,16 @@ export class MemoryCurationService {
 
 }
 
+/**
+ * 原料指纹：一组条目的 id + created_at + updated_at 排序后 sha256。
+ * 新增、内容修改、归档、删除都会改变指纹；不含窗口条件（窗口自然滑出不影响指纹）。
+ */
+export function computeSourceFingerprint(rows: Array<{ id: string; created_at: number; updated_at: number }>): string {
+	if (rows.length === 0) return "";
+	const lines = rows.map((r) => `${r.id}:${r.created_at}:${r.updated_at}`).sort();
+	return createHash("sha256").update(lines.join("\n")).digest("hex");
+}
+
 /** 整理模型在 providers 里的 contextWindow（按 "slug/modelId" 匹配）；找不到/非正数 → DEFAULT_CONTEXT_WINDOW */
 export function resolveCurationContextWindow(modelId: string, providers: ModelProvider[]): number {
 	const i = modelId.indexOf("/");
@@ -724,13 +777,14 @@ export function resolveCurationContextWindow(modelId: string, providers: ModelPr
 	return Number.isFinite(cw) && cw > 0 ? cw : DEFAULT_CONTEXT_WINDOW;
 }
 
-/** 组装本次运行产出明细（summaries / failed / windowEmpty） */
+/** 组装本次运行产出明细（summaries / failed / windowEmpty / skipped） */
 function buildRunDetail(
 	groups: Array<{ docKey: string; scope: "global" | "project"; projectId: string | null; label: string; entries: SummaryEntry[] }>,
 	outcomes: SummarizeOutcome[],
 	windowEmpty: string[],
+	skipped: Array<{ docKey: string; label: string }>,
 ): MemoryRunDetail {
-	const detail: MemoryRunDetail = { summaries: [], failed: [], windowEmpty };
+	const detail: MemoryRunDetail = { summaries: [], failed: [], windowEmpty, skipped };
 	groups.forEach((g, i) => {
 		const o = outcomes[i]!;
 		if (o.status === "ok") {

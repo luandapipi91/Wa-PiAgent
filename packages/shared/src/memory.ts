@@ -278,6 +278,8 @@ export interface MemoryCurationRunDetail {
   failed: Array<{ docKey: string; label: string; error: string }>;
   /** 已有旧摘要但窗口内无条目、本次未动的 docKey */
   windowEmpty: string[];
+  /** 原料记忆无变动（指纹一致）、本次跳过未生成的组 */
+  skipped: Array<{ docKey: string; label: string }>;
 }
 
 /** 整理运行记录（memory_runs 行的协议镜像） */

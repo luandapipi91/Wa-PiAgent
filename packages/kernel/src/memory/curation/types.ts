@@ -39,7 +39,8 @@ export interface MemoryRunRecord {
  * 运行产出明细（memory_runs.detail 的 JSON 形态，2026-12-24 二次摘要方案）：
  * - summaries：本次重新生成的摘要（原料条数 / 前后正文 / 是否截断 / 因预算丢弃的最旧条数）；
  * - failed：模型调用失败、未落库的组；
- * - windowEmpty：已有旧摘要但窗口内无条目、本次未动的 docKey。
+ * - windowEmpty：已有旧摘要但窗口内无条目、本次未动的 docKey；
+ * - skipped：原料记忆无变动（指纹一致）、本次跳过未生成的组。
  */
 export interface MemoryRunDetail {
   summaries: Array<{
@@ -55,6 +56,7 @@ export interface MemoryRunDetail {
   }>;
   failed: Array<{ docKey: string; label: string; error: string }>;
   windowEmpty: string[];
+  skipped: Array<{ docKey: string; label: string }>;
 }
 
 /** 内置整理任务状态（memory_task_state 单行） */

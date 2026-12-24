@@ -37,7 +37,8 @@ function parseRunDetail(raw: string | null): MemoryRunDetail | null {
   try {
     const v = JSON.parse(raw) as MemoryRunDetail;
     if (!v || typeof v !== "object" || !Array.isArray(v.summaries) || !Array.isArray(v.failed) || !Array.isArray(v.windowEmpty)) return null;
-    return v;
+    // skipped 是 2026-12-24 新增字段：旧运行的 detail 没有它，按空数组归一
+    return { ...v, skipped: Array.isArray(v.skipped) ? v.skipped : [] };
   } catch {
     return null;
   }

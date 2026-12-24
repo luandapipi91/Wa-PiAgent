@@ -229,6 +229,7 @@ test("finishRun 写 detail JSON 列；listRuns 返回解析后的 detail；无 d
       ],
       failed: [],
       windowEmpty: ["project:p2:summary"],
+      skipped: [],
     };
     store.finishRun(r1.id, { status: "ok", finishedAt: 3, detail });
     const runs = store.listRuns();
@@ -312,6 +313,20 @@ test("回滚恢复快照里的 created_at 与 source_fingerprint；旧快照缺�
     const legacy = store.getDoc("global:profile")!;
     expect(legacy.createdAt).toBe(123);
     expect(legacy.sourceFingerprint).toBeNull();
+  } finally {
+    db.close();
+  }
+});
+
+test("listRuns：旧 detail（无 skipped 字段）解析补 skipped: []；新 detail 的 skipped 原样保留", () => {
+  const db = makeDb();
+  try {
+    const store = new CurationStore(db);
+    db.run("INSERT INTO memory_runs (id, trigger, started_at, status, detail) VALUES ('r-old', 'timer', 1, 'ok', ?)", [JSON.stringify({ summaries: [], failed: [], windowEmpty: [] })]);
+    db.run("INSERT INTO memory_runs (id, trigger, started_at, status, detail) VALUES ('r-new', 'timer', 2, 'ok', ?)", [JSON.stringify({ summaries: [], failed: [], windowEmpty: [], skipped: [{ docKey: "global:profile", label: "全局" }] })]);
+    const runs = store.listRuns(10);
+    expect(runs.find((r) => r.id === "r-old")!.detail!.skipped).toEqual([]);
+    expect(runs.find((r) => r.id === "r-new")!.detail!.skipped).toEqual([{ docKey: "global:profile", label: "全局" }]);
   } finally {
     db.close();
   }

@@ -643,6 +643,8 @@ test("预算随模型上下文：模型 contextWindow 32 000 → 预算 8 000 �
 	expect(h.fake.calls[0]!.user).not.toContain("e1标记");
 	expect(h.fake.calls[0]!.user).toContain("e3标记");
 	h.setContextWindow(128_000);
+	// 原料指纹未变会被跳过：改一条更新时间让指纹变化，触发第二次重生成
+	h.db.run("UPDATE memories SET updated_at = updated_at + 1 WHERE id = 'e1'");
 	await h.svc.runNow("manual");
 	expect(h.fake.calls[1]!.user).toContain("e1标记");
 });
@@ -758,4 +760,121 @@ test("删除摘要后回滚到删前修订：文档恢复，零散条目不受�
 	expect(h.store.getDoc("global:profile")?.content).toBe("删前画像");
 	const kept = h.db.query("SELECT content FROM memories WHERE id = 'keep2'").get() as { content: string } | null;
 	expect(kept?.content).toBe("零散条目二");
+});
+
+// ---- 2026-12-24 计划 v2：记忆无变动（原料指纹一致）跳过生成 ----
+
+test("无变动跳过：摘要已存在且原料指纹一致 → 不调模型、摘要不动、不记修订；detail.skipped 列出全局与项目", async () => {
+  const h = await makeHarness();
+  seedProject(h, "pa000001", "项目 A");
+  seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "全局条目", createdAt: BASE_NOW - 100 });
+  seedEntry(h, { id: "a1", kind: "knowledge", scope: "project", projectId: "pa000001", content: "A 条目", createdAt: BASE_NOW - 90 });
+  const responder = (req: CurationModelRequest) => (req.user.includes("摘要对象：全局") ? "全局摘要一" : "项目 A 摘要一");
+  h.fake.responses.push(responder, responder);
+  const first = await h.svc.runNow("timer");
+  expect(first.status).toBe("ok");
+  expect(h.fake.calls).toHaveLength(2);
+  expect(h.store.getDoc("global:profile")?.sourceFingerprint).toBeTruthy();
+  const revs1 = h.store.listRevisions().length;
+  h.advance(HOUR);
+  const second = await h.svc.runNow("timer");
+  expect(second.status).toBe("ok");
+  expect(h.fake.calls).toHaveLength(2);
+  expect(second.tokensIn).toBe(0);
+  expect(second.revisionId).toBeNull();
+  expect(h.store.listRevisions()).toHaveLength(revs1);
+  expect(second.detail!.summaries).toEqual([]);
+  expect(second.detail!.skipped.map((s) => s.docKey).sort()).toEqual(["global:profile", "project:pa000001:summary"]);
+  expect(second.detail!.skipped.find((s) => s.docKey === "project:pa000001:summary")!.label).toBe("项目 A");
+  expect(h.store.getDoc("global:profile")!.content).toBe("全局摘要一");
+  expect(h.store.getDoc("project:pa000001:summary")!.content).toBe("项目 A 摘要一");
+});
+
+test("原料新增 / 修改 / 归档 / 删除任一都改变指纹触发重生成；未变动的组仍跳过", async () => {
+  const h = await makeHarness();
+  seedProject(h, "pa000001", "项目 A");
+  seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "全局条目", createdAt: BASE_NOW - 100 });
+  seedEntry(h, { id: "a1", kind: "knowledge", scope: "project", projectId: "pa000001", content: "A 条目", createdAt: BASE_NOW - 90 });
+  seedEntry(h, { id: "a2", kind: "knowledge", scope: "project", projectId: "pa000001", content: "A 备用条目", createdAt: BASE_NOW - 80 });
+  const responder = (req: CurationModelRequest) => (req.user.includes("摘要对象：全局") ? "全局摘要" : "项目 A 摘要");
+  h.fake.responses.push(responder, responder);
+  await h.svc.runNow("manual");
+  expect(h.fake.calls).toHaveLength(2);
+  // 新增（项目 A）
+  seedEntry(h, { id: "a3", kind: "knowledge", scope: "project", projectId: "pa000001", content: "A 新条目", createdAt: BASE_NOW - 10 });
+  h.fake.responses.push(responder);
+  let r = await h.svc.runNow("timer");
+  expect(h.fake.calls).toHaveLength(3);
+  expect(r.detail!.summaries.map((s) => s.docKey)).toEqual(["project:pa000001:summary"]);
+  expect(r.detail!.skipped.map((s) => s.docKey)).toEqual(["global:profile"]);
+  // 修改（内容 + updated_at）
+  h.db.run("UPDATE memories SET content = ?, updated_at = ? WHERE id = ?", ["A 条目改", BASE_NOW + 1000, "a1"]);
+  h.fake.responses.push(responder);
+  r = await h.svc.runNow("timer");
+  expect(h.fake.calls).toHaveLength(4);
+  expect(r.detail!.summaries.map((s) => s.docKey)).toEqual(["project:pa000001:summary"]);
+  // 归档
+  h.db.run("UPDATE memories SET archived = 1, archived_at = ? WHERE id = ?", [BASE_NOW + 2000, "a2"]);
+  h.fake.responses.push(responder);
+  r = await h.svc.runNow("timer");
+  expect(h.fake.calls).toHaveLength(5);
+  expect(r.detail!.summaries.map((s) => s.docKey)).toEqual(["project:pa000001:summary"]);
+  // 删除
+  h.db.run("DELETE FROM memories WHERE id = ?", ["a3"]);
+  h.fake.responses.push(responder);
+  r = await h.svc.runNow("timer");
+  expect(h.fake.calls).toHaveLength(6);
+  expect(r.detail!.summaries.map((s) => s.docKey)).toEqual(["project:pa000001:summary"]);
+});
+
+test("窗口自然滑出不算变动：最旧条目过期出窗口但指纹集合未变 → 跳过不调模型", async () => {
+  const h = await makeHarness();
+  seedEntry(h, { id: "old", kind: "profile", scope: "global", content: "13.5 天前", createdAt: BASE_NOW - 13.5 * DAY });
+  seedEntry(h, { id: "new", kind: "profile", scope: "global", content: "最新", createdAt: BASE_NOW - HOUR });
+  h.fake.responses.push("摘要一");
+  expect((await h.svc.runNow("timer")).status).toBe("ok");
+  h.advance(DAY);
+  const second = await h.svc.runNow("timer");
+  expect(second.status).toBe("ok");
+  expect(h.fake.calls).toHaveLength(1);
+  expect(second.detail!.skipped.map((s) => s.docKey)).toEqual(["global:profile"]);
+});
+
+test("提示词版本落后 → 视为变动重新生成并写回当前版本；旧摘要无指纹 → 首次运行重生成一次建立指纹", async () => {
+  const h = await makeHarness();
+  seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "全局条目", createdAt: BASE_NOW - 100 });
+  doc(h, "global:profile", "旧画像");
+  h.fake.responses.push("新画像一");
+  const r1 = await h.svc.runNow("timer");
+  expect(h.fake.calls).toHaveLength(1);
+  expect(r1.detail!.summaries).toHaveLength(1);
+  expect(h.store.getDoc("global:profile")!.sourceFingerprint).toBeTruthy();
+  expect(h.store.getDoc("global:profile")!.promptVersion).toBe("2026-12-24.5");
+  h.advance(HOUR);
+  expect((await h.svc.runNow("timer")).detail!.skipped.map((s) => s.docKey)).toEqual(["global:profile"]);
+  h.db.run("UPDATE memory_docs SET prompt_version = ? WHERE doc_key = ?", ["2020-01-01.1", "global:profile"]);
+  h.fake.responses.push("新画像二");
+  const r3 = await h.svc.runNow("timer");
+  expect(h.fake.calls).toHaveLength(2);
+  expect(h.store.getDoc("global:profile")!.content).toBe("新画像二");
+  expect(h.store.getDoc("global:profile")!.promptVersion).toBe("2026-12-24.5");
+  expect(r3.detail!.summaries).toHaveLength(1);
+});
+
+test("手动运行同样跳过无变动组；指定生成组时 skipped 明细只含所选组", async () => {
+  const h = await makeHarness();
+  seedProject(h, "pa000001", "项目 A");
+  seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "全局条目", createdAt: BASE_NOW - 100 });
+  seedEntry(h, { id: "a1", kind: "knowledge", scope: "project", projectId: "pa000001", content: "A 条目", createdAt: BASE_NOW - 90 });
+  const responder = (req: CurationModelRequest) => (req.user.includes("摘要对象：全局") ? "全局摘要" : "项目 A 摘要");
+  h.fake.responses.push(responder, responder);
+  await h.svc.runNow("manual");
+  expect(h.fake.calls).toHaveLength(2);
+  h.advance(HOUR);
+  const all = await h.svc.runNow("manual");
+  expect(h.fake.calls).toHaveLength(2);
+  expect(all.detail!.skipped.map((s) => s.docKey).sort()).toEqual(["global:profile", "project:pa000001:summary"]);
+  const onlyGlobal = await h.svc.runNow("manual", { group: "global" });
+  expect(onlyGlobal.detail!.skipped.map((s) => s.docKey)).toEqual(["global:profile"]);
+  expect(onlyGlobal.detail!.windowEmpty).toEqual([]);
 });
