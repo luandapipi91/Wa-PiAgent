@@ -734,6 +734,19 @@ test("resetDoc：删除画像文档 → 行消失、合并游标清空、记一�
 	expect(() => h.svc.resetDoc("memory:whatever")).toThrow();
 });
 
+test("resetDoc 只删除、本身不调模型触发重建；后续整理运行照常按窗口生成被删摘要", async () => {
+	const h = await makeHarness();
+	seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "全局条目", createdAt: BASE_NOW - 100 });
+	doc(h, "global:profile", "旧画像");
+	await h.svc.resetDoc("global:profile");
+	expect(h.store.getDoc("global:profile")).toBeNull();
+	expect(h.fake.calls).toHaveLength(0); // 删除本身不触发模型重建
+	h.fake.responses.push("重新生成的画像");
+	const r = await h.svc.runNow("manual");
+	expect(r.status).toBe("ok");
+	expect(h.store.getDoc("global:profile")?.content).toBe("重新生成的画像");
+});
+
 test("删除摘要后回滚到删前修订：文档恢复，零散条目不受影响", async () => {
 	const h = await makeHarness();
 	doc(h, "global:profile", "删前画像");

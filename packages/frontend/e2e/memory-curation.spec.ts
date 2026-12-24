@@ -572,22 +572,28 @@ test.describe
 			await expect(lockedCard.getByTestId("memory-locked-badge")).toBeVisible();
 		});
 
-		test("删除自动摘要并重新生成：确认后正文清空显示「正在重新生成」，备注不受影响，经修订历史可回滚找回", async ({
+		test("删除自动摘要：确认后只删除、不触发重新生成（正文清空显示空态），备注不受影响，经修订历史可回滚找回", async ({
 			page,
 		}) => {
 			await openMemorySection(page);
 			await expect(page.getByTestId("profile-summary-panel")).toContainText(PROFILE_V1, { timeout: 10_000 });
-			// 2026-12-23：删除自动摘要并重新生成 → 确认框 → 正文清空显示「正在重新生成」→ 经修订历史回滚找回
-			await expect(page.getByTestId("profile-summary-reset")).toBeVisible();
-			await page.getByTestId("profile-summary-reset").click();
+			// 2026-12-24：只删除、不触发重建 → 确认框 → 正文清空显示空态（无「正在重新生成」）→ 经修订历史回滚找回
+			const runsBefore = (await api("GET", "/api/memories/curation/runs")).runs.length;
+			const delBtn = page.getByTestId("profile-summary-reset");
+			await expect(delBtn).toBeVisible();
+			await expect(delBtn).toHaveText("删除");
+			await delBtn.click();
 			await expect(page.getByTestId("confirm-dialog")).toBeVisible();
 			await page.getByTestId("confirm-ok").click();
-			await expect(page.getByTestId("profile-summary-regenerating")).toBeVisible({ timeout: 10_000 });
+			await expect(page.getByTestId("profile-summary-empty")).toBeVisible({ timeout: 10_000 });
 			await expect(page.getByTestId("profile-summary-reset")).toHaveCount(0);
 			await pollUntil(async () => {
 				const d = await api("GET", "/api/memories/docs");
 				return d?.docs?.global?.profile === "" ? d : null;
 			});
+			// 不触发重建：删除前后运行记录数不变（没有 new 的整理运行）
+			const runsAfterDelete = (await api("GET", "/api/memories/curation/runs")).runs as unknown[];
+			expect(runsAfterDelete.length).toBe(runsBefore);
 			// 备注不受影响
 			const afterReset = await api("GET", "/api/memories/docs");
 			expect(afterReset.docs.global.notes).toBe(NOTES_GLOBAL);

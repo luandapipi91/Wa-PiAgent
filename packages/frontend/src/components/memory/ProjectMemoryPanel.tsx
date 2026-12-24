@@ -16,8 +16,6 @@ export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
 	const saveNotes = useMemoryStore((s) => s.saveNotes);
 	const fetchDocs = useMemoryStore((s) => s.fetchDocs);
 	const notesSaveState = useMemoryStore((s) => s.notesSaveState);
-	const regenerating = useMemoryStore((s) => s.regenerating);
-	const regenerateWindowEmpty = useMemoryStore((s) => s.regenerateWindowEmpty);
 	const [draft, setDraft] = useState<string | null>(null);
 	const notes = docs?.project?.notes ?? "";
 	const notesValue = draft ?? notes;
@@ -49,7 +47,7 @@ export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
 					{t("memory.projectPanelTitle")}
 				</span>
 			</div>
-			{/* 自动整理正文：只读；可删除并重新生成（项目备注不受影响） */}
+			{/* 自动整理正文：只读；可删除（只删除，不触发重建；项目备注不受影响） */}
 			{docs?.project?.summary ? (
 				<div className="mb-3">
 					<div className="flex justify-end mb-1">
@@ -59,20 +57,6 @@ export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
 					{docs.project.summary}
 					</p>
 				</div>
-			) : regenerateWindowEmpty === "project" ? (
-				<p
-					className="text-[calc(11px*var(--font-scale))] text-tertiary m-0 mb-3"
-					data-testid="project-summary-window-empty"
-				>
-					{t("memory.regenerateWindowEmpty")}
-				</p>
-			) : regenerating === "project" ? (
-				<p
-					className="text-[calc(11px*var(--font-scale))] text-tertiary m-0 mb-3"
-					data-testid="project-summary-regenerating"
-				>
-					⟳ {t("memory.regenerating")}
-				</p>
 			) : (
 				<p
 					className="text-[calc(11px*var(--font-scale))] text-tertiary m-0 mb-3"

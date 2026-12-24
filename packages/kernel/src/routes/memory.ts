@@ -110,7 +110,7 @@ export const registerMemoryRoutes: RouteRegistrar = (
       content: b.content,
     });
   });
-  // 删除自动生成的摘要并安排重新生成（画像 / 项目摘要；用户备注不可删）
+  // 删除自动生成的摘要（画像 / 项目摘要；用户备注不可删；只删除，不触发重新生成）
   r.add("POST", "/api/memories/docs/reset", async (req) => {
     const b = await readJsonBody(req);
     return callApi({

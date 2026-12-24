@@ -909,14 +909,15 @@ test("备注编辑框下方显示已用字数与注入剩余额度；超过 800 
 	expect(screen.getByTestId("profile-notes-meter").getAttribute("data-over")).toBe("false");
 });
 
-// ===== 2026-12-23 后续改进：删除自动摘要并重新生成 =====
+// ===== 2026-12-24：删除自动摘要 = 只删除，不触发重新生成（后续定时整理照常） =====
 
-test("画像面板：有正文时显示「删除并重新生成」；确认后 POST docs/reset(global) + 触发整理，正文清空显示空态", async () => {
+test("画像面板：有正文时显示「删除」；确认后只 POST docs/reset(global)，不触发整理、不轮询，正文清空显示空态", async () => {
 	mockWithPanelData();
 	render(<MemoryPage />);
 	await screen.findByTestId("profile-summary-panel");
 	const del = screen.getByTestId("profile-summary-reset");
 	await waitFor(() => expect((del as HTMLButtonElement).disabled).toBe(false));
+	expect(del.textContent).toBe("删除");
 
 	fireEvent.click(del);
 	await screen.findByTestId("confirm-dialog");
@@ -927,78 +928,29 @@ test("画像面板：有正文时显示「删除并重新生成」；确认后 P
 	});
 	const resetCall = postMock.mock.calls.find((c) => c[0] === "/api/memories/docs/reset")!;
 	expect(resetCall[1]).toEqual({ scope: "global" });
-	// 删完立即触发一次整理（后端单飞：若恰有运行在进行会被跳过，界面另提示）
-	await waitFor(() => {
-		expect(postMock.mock.calls.map((c) => c[0])).toContain("/api/memories/curation/run");
-	});
-	// 删后回读：服务端画像已删（空）→ 面板显示「正在重新生成」而非正文；按钮隐藏
+
+	// 删后回读：服务端画像已删（空）→ 面板显示空态而非正文；按钮消失
 	let profileAfterReset = "";
 	getMock.mockImplementation(async (url: string) => {
 		if (url.includes("/docs")) {
 			return {
 				type: "memory:docs:get",
 				docs: { global: { profile: profileAfterReset, notes: "用户备注甲" }, project: null },
-				};
+			};
 		}
 		return null;
 	});
-	// 触发 store 再拉一次 docs（轮询或手动）
 	useMemoryStore.getState().fetchDocs(null);
 	await waitFor(() => {
-		expect(screen.queryByTestId("profile-summary-reset")).toBeNull();
+		expect(screen.getByTestId("profile-summary-empty")).toBeTruthy();
 	});
-	expect(useMemoryStore.getState().regenerating).toBe("global");
-	void profileAfterReset;
+	expect(screen.queryByTestId("profile-summary-reset")).toBeNull();
+	// 不触发重新生成：不调用整理运行；之后定时整理照常
+	expect(postMock.mock.calls.map((c) => c[0])).not.toContain("/api/memories/curation/run");
+	expect(postMock.mock.calls.filter((c) => c[0] === "/api/memories/docs/reset")).toHaveLength(1);
 });
 
-test("删除后整理返回 windowEmpty：立即结束「正在重新生成」并提示窗口内暂无条目", async () => {
-	mockWithPanelData();
-	useMemoryStore.setState({ regenerating: null, regenerateWindowEmpty: null });
-	let profileAfterReset = "全局画像自动正文";
-	getMock.mockImplementation(async (url: string) => {
-		if (url.includes("/config")) return { config: { reviewEnabled: true, memoryPolicyStyle: "full" } };
-		if (url.includes("/docs")) {
-			return {
-				type: "memory:docs:get",
-				docs: { global: { profile: profileAfterReset, notes: "用户备注甲" }, project: null },
-			};
-		}
-		if (url.includes("/instructions")) return { instructions: [] };
-		if (url.includes("/api/memories?")) return pageResponseFor(url);
-		return null;
-	});
-	postMock.mockImplementation(async (url: string) => {
-		if (url === "/api/memories/docs/reset") {
-			profileAfterReset = "";
-			return { ok: true };
-		}
-		if (url === "/api/memories/curation/run") {
-			return {
-				type: "memory:curation:run",
-				run: {
-					id: "run-1",
-					status: "ok",
-					detail: { summaries: [], failed: [], windowEmpty: ["global:profile"] },
-				},
-			};
-		}
-		return { ok: true };
-	});
-	render(<MemoryPage />);
-	await screen.findByTestId("profile-summary-panel");
-	fireEvent.click(screen.getByTestId("profile-summary-reset"));
-	await screen.findByTestId("confirm-dialog");
-	fireEvent.click(screen.getByTestId("confirm-ok"));
-	await waitFor(() => {
-		expect(useMemoryStore.getState().regenerating).toBeNull();
-	});
-	expect(useMemoryStore.getState().regenerateWindowEmpty).toBe("global");
-	await waitFor(() => {
-		expect(screen.getByTestId("profile-summary-window-empty").textContent).toContain("窗口内暂无条目");
-	});
-});
-
-test("项目摘要面板：删除时 POST docs/reset 带 scope=project + projectId", async () => {
+test("项目摘要面板：删除时 POST docs/reset 带 scope=project + projectId，不触发整理", async () => {
 	mockWithPanelData();
 	useMemoryStore.setState({ memoryScope: "project" });
 	render(<MemoryPage />);
@@ -1013,24 +965,6 @@ test("项目摘要面板：删除时 POST docs/reset 带 scope=project + project
 	const resetCall = postMock.mock.calls.find((c) => c[0] === "/api/memories/docs/reset")!;
 	expect(resetCall[1].scope).toBe("project");
 	expect(typeof resetCall[1].projectId).toBe("string");
+	expect(postMock.mock.calls.map((c) => c[0])).not.toContain("/api/memories/curation/run");
 	expect(panel).toBeTruthy();
-});
-
-test("删除后轮询 docs：目标摘要重新出现时停止轮询", async () => {
-	mockWithPanelData();
-	jest.useFakeTimers({ doNotFake: ["setTimeout", "queueMicrotask", "setImmediate", "nextTick"] } as any);
-	try {
-		render(<MemoryPage />);
-		await screen.findByTestId("profile-summary-panel");
-		fireEvent.click(screen.getByTestId("profile-summary-reset"));
-		await screen.findByTestId("confirm-dialog");
-		fireEvent.click(screen.getByTestId("confirm-ok"));
-		await waitFor(() => expect(postMock.mock.calls.map((c) => c[0]).includes("/api/memories/docs/reset")).toBe(true));
-		const docsCalls = () => getMock.mock.calls.filter((c) => String(c[0]).includes("/docs")).length;
-		const before = docsCalls();
-		jest.advanceTimersByTime(10_000);
-		await waitFor(() => expect(docsCalls()).toBe(before + 1));
-	} finally {
-		jest.useRealTimers();
-	}
 });

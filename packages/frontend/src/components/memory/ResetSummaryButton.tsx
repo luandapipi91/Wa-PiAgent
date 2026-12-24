@@ -1,7 +1,7 @@
-// ResetSummaryButton.tsx — 删除自动生成的摘要并重新生成（2026-12-23 后续改进）
+// ResetSummaryButton.tsx — 删除自动生成的摘要（只删除，不触发重新生成）
 // 只对自动正文有效（画像 / 项目摘要）；用户备注不受影响。确认后走 store.resetSummary：
-// 后端删文档 + 标记待重生成 + 清合并游标（下次合并纳入全部已提取会话、只重写摘要），
-// 前端立即触发一次整理并轮询到新摘要出现。
+// 后端拍一版 manual 修订（删前快照，可在修订历史回滚找回）后删文档；
+// 前端只回读刷新为空态，不触发整理、不轮询（之后定时整理照常按窗口生成）。
 import { useState } from "react";
 import { useMemoryStore } from "../../store/memory";
 import { useToastStore } from "../../store/toast";

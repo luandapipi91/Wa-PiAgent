@@ -322,10 +322,10 @@ export class MemoryCurationService {
 	}
 
 	/**
-	 * 删除自动摘要并安排重新生成（用户主动操作）：
+	 * 删除自动摘要（用户主动操作）：只删除，不触发重新生成（由调用方决定是否跑整理）。
 	 * - 只允许 global:profile / project:<id>:summary；用户备注永不可删（store.deleteDoc 校验）；
 	 * - 先拍一版 manual 修订（= 删前状态，修订历史可回滚找回）再删行；
-	 * - 清空游标；后续运行若窗口内有条目即重新生成摘要。
+	 * - 清空游标；后续整理运行照常：窗口内有条目就会重新生成摘要。
 	 * docKey 非法 → Error（分发层转 400）。
 	 */
 	resetDoc(docKey: string): void {
