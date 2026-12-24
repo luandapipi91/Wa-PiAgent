@@ -19,7 +19,7 @@ export interface MemoryRunRecord {
   trigger: "timer" | "startup" | "manual";
   startedAt: number;
   finishedAt: number | null;
-  status: "ok" | "failed" | "held" | "skipped";
+  status: "ok" | "failed" | "held" | "skipped" | "running";
   sessionsProcessed: number;
   tokensIn: number;
   tokensOut: number;

@@ -140,6 +140,8 @@ export function CurationTaskCard() {
 				return t("curation.statusFailed");
 			case "held":
 				return t("curation.statusHeld");
+			case "running":
+				return t("curation.statusRunning");
 			default:
 				return t("curation.statusSkipped");
 		}
@@ -151,7 +153,9 @@ export function CurationTaskCard() {
 				? { icon: "✕", color: "#f87171" }
 				: r.status === "held"
 					? { icon: "⚠", color: "#eab308" }
-					: { icon: "⊘", color: "var(--text-tertiary)" };
+					: r.status === "running"
+						? { icon: "⟳", color: "#60a5fa" }
+						: { icon: "⊘", color: "var(--text-tertiary)" };
 	/** 修订类型：后端枚举 → 中文（不再原样显示 consolidation 之类）；
 	 *  manual = 用户手动删除摘要前的快照（删除入口是唯一产出该类型的操作） */
 	const kindText = (kind: string) => {

@@ -25,6 +25,12 @@ import { api } from "../api-client";
 export const CURATION_POLL_MS = 5000;
 /** 修订历史每页条数（服务端分页，limit 固定） */
 export const REVISIONS_PAGE_SIZE = 20;
+/**
+ * 立即运行请求超时：POST /api/memories/curation/run 同步执行完整一轮整理（实测约 1–4 分钟），
+ * api-client 默认 30s 会把请求掐断 → 界面误报「运行失败」而后端仍在跑。
+ * 取 240s（大于整理时长、小于 kernel Bun idleTimeout 255s 上限）。
+ */
+export const CURATION_RUN_TIMEOUT_MS = 240_000;
 interface CurationState {
 	status: MemoryCurationStatusPayload | null;
 	runs: MemoryCurationRunRecord[];
@@ -156,7 +162,7 @@ export const useCurationStore = create<CurationState>((set, get) => ({
 					: typeof group === "string" && group.startsWith("project:")
 						? { group: "project", projectId: group.slice("project:".length) }
 						: undefined;
-			const data: any = await api.post("/api/memories/curation/run", body);
+			const data: any = await api.post("/api/memories/curation/run", body, CURATION_RUN_TIMEOUT_MS);
 			await get().fetchAll();
 			// 后端单飞：已有运行进行中时直接返回 skipped（HTTP 200），不算「已触发」
 			return data?.run?.status === "skipped" ? "skipped" : "started";

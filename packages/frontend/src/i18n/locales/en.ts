@@ -850,6 +850,7 @@ const en = {
 		statusOk: "OK",
 		statusFailed: "Failed",
 		statusHeld: "Held",
+		statusRunning: "Running",
 		statusSkipped: "Skipped",
 		pauseFailed: "Operation failed, please try again",
 		modelFailed: "Failed to set model, please try again",

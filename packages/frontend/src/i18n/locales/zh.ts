@@ -828,6 +828,7 @@ const zh = {
 		statusOk: "成功",
 		statusFailed: "失败",
 		statusHeld: "已暂缓",
+		statusRunning: "执行中",
 		statusSkipped: "跳过",
 		pauseFailed: "操作失败，请稍后重试",
 		modelFailed: "设置模型失败，请稍后重试",

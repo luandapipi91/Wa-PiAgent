@@ -309,6 +309,43 @@ describe("CurationTaskCard", () => {
 		});
 	});
 
+	test("立即运行 POST 显式传长超时（整理运行 2–4 分钟，不被 api-client 默认 30s 掐断）", async () => {
+		await renderCard();
+		fireEvent.click(screen.getByTestId("curation-run-now"));
+		await waitFor(() => {
+			expect(apiPostMock.mock.calls.some((c) => c[0] === "/api/memories/curation/run")).toBe(true);
+		});
+		const call = apiPostMock.mock.calls.find((c) => c[0] === "/api/memories/curation/run") as unknown[];
+		expect(typeof call[2]).toBe("number");
+		expect(call[2]).toBeGreaterThan(30_000);
+		// 必须小于 kernel Bun idleTimeout（255s），否则连接先被内核掐断
+		expect(call[2]).toBeLessThan(255_000);
+	});
+
+	test("进行中的运行记录（status=running）显示「执行中」而非「跳过」", async () => {
+		runsData = [
+			{
+				id: "run-inflight",
+				trigger: "manual",
+				startedAt: 1_700_000_100_000,
+				finishedAt: null,
+				status: "running" as any,
+				sessionsProcessed: 0,
+				tokensIn: 0,
+				tokensOut: 0,
+				model: "m",
+				promptVersion: "v1",
+				revisionId: null,
+				detail: null,
+				error: null,
+			},
+		];
+		await renderCard();
+		const row = screen.getByTestId("curation-run-item");
+		expect(row.textContent).toContain("执行中");
+		expect(row.textContent).not.toContain("跳过");
+	});
+
 	test("生成组选择：默认全部（含全局与各项目）；选全局/项目后立即运行 POST 带 group/projectId", async () => {
 		const { useProjectsStore } = await import("../../../store/projects");
 		useProjectsStore.setState({
