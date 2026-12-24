@@ -1399,8 +1399,12 @@ document.getElementById('quit').onclick = () => window.waPiApp.quit();
 		// 文件预览窗口：URL 标记 kind=file，前端入口按 kind 分流渲染（缺省 html 向后兼容旧窗口）
 		if (isFile) params.set("kind", "file");
 		win.loadURL(`http://127.0.0.1:${actualPort}/?${params.toString()}`);
-		// 以最小化态重建（会话切回场景）：首帧 ready 保持隐藏，不自动弹窗（文件窗口无最小化，恒待显示）
+		// 立即显示窗口（非最小化态）：index.html 内联了加载骨架，bundle 就绪前先见骨架不见白屏。
+		// 此前等首帧 ready 才 show，2.5MB 主包冷加载期间点击零反馈，体感「等半天才弹出」；
+		// ready 消费处的 show 带 !isVisible() 幂等守卫，提前 show 后自然变 no-op，
+		// ready 仍保留原职责：文件窗口超时关窗兕底 + 最小化态（气泡）门控。
 		if (isFile) {
+			win.show();
 			filePreviewReadyShowPending = true;
 			// ready 超时兕底：超时未 ready → 回报主窗口 load-failed（toast 提示可重试）+ 关窗
 			// （closed 兜底清单例，下次双击重开即恢复，不再永久占位）
@@ -1425,6 +1429,8 @@ document.getElementById('quit').onclick = () => window.waPiApp.quit();
 			});
 		} else {
 			previewReadyShowPending = !payload.minimized;
+			// html 窗口同理立即显示；最小化态（会话切回重建）保持隐藏，气泡可点恢复
+			if (!payload.minimized) win.show();
 		}
 		// 位置/尺寸变化回报主窗口持久化（拖动中连续触发 → 防抖合并）
 		let rectTimer = null;
