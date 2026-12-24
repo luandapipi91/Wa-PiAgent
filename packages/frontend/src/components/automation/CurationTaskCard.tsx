@@ -205,17 +205,6 @@ export function CurationTaskCard() {
 						{paused ? t("curation.paused") : t("curation.enabled")}
 					</span>
 				</span>
-				<button
-					onClick={() => {
-						setRevisionsOpen(true);
-						// 打开即刷新当前页：记忆页删摘要 / 回滚后面板可能一直未卸载，列表不能陈旧
-						void fetchRevisions();
-					}}
-					data-testid="curation-revisions-btn"
-					className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[calc(11px*var(--font-scale))] text-secondary transition-colors cursor-pointer hover:bg-surface-hover hover:text-primary"
-				>
-					{t("curation.revisionsTitle")}
-				</button>
 				{running && (
 					<span
 						data-testid="curation-running-chip"
@@ -329,48 +318,61 @@ export function CurationTaskCard() {
 				<InfoCard label={t("curation.nextScan")} value={`⏱ ${fmtTime(status?.nextScanAt)}`} />
 			</div>
 
-			{/* 状态条：最近一次运行结果 + token 消耗 + 连续失败（与普通任务上下文状态条同款） */}
+			{/* 状态条：左「上次运行结果 + token 消耗 + 连续失败」／右「修订历史」按钮（左右一行布局） */}
 			<div
 				data-testid="curation-status-strip"
-				className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-md mb-4 border border-hairline"
+				className="flex items-center justify-between gap-2 px-3 py-2 rounded-md mb-4 border border-hairline"
 			>
-				<span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-					{t("curation.lastRunShort")}
-				</span>
-				{running ? (
-					<span className="text-[11px] inline-flex items-center gap-1" style={{ color: "#60a5fa" }}>
-						⟳ 执行中…
+				<div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+					<span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+						{t("curation.lastRunShort")}
 					</span>
-				) : lastRun ? (
-					<>
-						<span className="text-[11px]" style={{ color: "var(--text-primary)" }}>
-							{triggerText(lastRun)} · {statusText(lastRun)}
+					{running ? (
+						<span className="text-[11px] inline-flex items-center gap-1" style={{ color: "#60a5fa" }}>
+							⟳ 执行中…
 						</span>
-						<span
-							className="text-[10px] px-1.5 py-0.5 rounded"
-							style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-							data-testid="curation-last-tokens"
-						>
-							{t("curation.sessionsProcessed", { count: lastRun.sessionsProcessed })} ·{" "}
-							{t("curation.tokens", { in: lastRun.tokensIn, out: lastRun.tokensOut })}
-						</span>
-						{lastRun.error && lastRun.status !== "held" && (
-							<span className="text-[11px]" style={{ color: "#f87171" }}>
-								{lastRun.error}
+					) : lastRun ? (
+						<>
+							<span className="text-[11px]" style={{ color: "var(--text-primary)" }}>
+								{triggerText(lastRun)} · {statusText(lastRun)}
 							</span>
-						)}
-					</>
-				) : (
-					<span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-						{loading ? t("curation.loading") : t("curation.runsEmpty")}
-					</span>
-				)}
-				{(status?.consecutiveFailures ?? 0) > 0 && (
-					<span className="ml-auto text-[11px]" style={{ color: "var(--text-secondary)" }}>
-						{t("curation.failures", { count: status?.consecutiveFailures ?? 0 })}
-						{status?.lastError ? `：${status.lastError}` : ""}
-					</span>
-				)}
+							<span
+								className="text-[10px] px-1.5 py-0.5 rounded"
+								style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+								data-testid="curation-last-tokens"
+							>
+								{t("curation.sessionsProcessed", { count: lastRun.sessionsProcessed })} ·{" "}
+								{t("curation.tokens", { in: lastRun.tokensIn, out: lastRun.tokensOut })}
+							</span>
+							{lastRun.error && lastRun.status !== "held" && (
+								<span className="text-[11px]" style={{ color: "#f87171" }}>
+									{lastRun.error}
+								</span>
+							)}
+						</>
+					) : (
+						<span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+							{loading ? t("curation.loading") : t("curation.runsEmpty")}
+						</span>
+					)}
+					{(status?.consecutiveFailures ?? 0) > 0 && (
+						<span className="ml-auto text-[11px]" style={{ color: "var(--text-secondary)" }}>
+							{t("curation.failures", { count: status?.consecutiveFailures ?? 0 })}
+							{status?.lastError ? `：${status.lastError}` : ""}
+						</span>
+					)}
+				</div>
+				<button
+					onClick={() => {
+						setRevisionsOpen(true);
+						// 打开即刷新当前页：记忆页删摘要 / 回滚后面板可能一直未卸载，列表不能陈旧
+						void fetchRevisions();
+					}}
+					data-testid="curation-revisions-btn"
+					className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[calc(11px*var(--font-scale))] text-secondary transition-colors cursor-pointer hover:bg-surface-hover hover:text-primary"
+				>
+					{t("curation.revisionsTitle")}
+				</button>
 			</div>
 
 			{/* 只读提示词（样式同任务指令卡；无任何编辑入口） */}

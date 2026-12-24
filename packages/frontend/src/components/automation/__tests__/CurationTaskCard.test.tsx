@@ -351,6 +351,39 @@ describe("CurationTaskCard", () => {
 		});
 	});
 
+	test("修订历史与上次运行同一行左右布局：同处状态条容器，左上次运行信息、右修订历史按钮", async () => {
+		runsData = [
+			{
+				id: "run-row",
+				trigger: "timer",
+				startedAt: 1_700_000_100_000,
+				finishedAt: 1_700_000_160_000,
+				status: "ok",
+				sessionsProcessed: 2,
+				tokensIn: 10,
+				tokensOut: 5,
+				model: "m",
+				promptVersion: "v1",
+				revisionId: null,
+				detail: null,
+				error: null,
+			},
+		];
+		await renderCard();
+		const strip = screen.getByTestId("curation-status-strip");
+		const revBtn = screen.getByTestId("curation-revisions-btn");
+		expect(strip.contains(revBtn)).toBe(true);
+		expect(revBtn.parentElement).toBe(strip);
+		const text = strip.textContent ?? "";
+		expect(text).toContain("上次运行");
+		expect(text).toContain("修订历史");
+		// 上次运行信息在左、按钮在右：同为直接子元素且按钮排在内容块之后
+		const children = Array.from(strip.children);
+		expect(children.length).toBe(2);
+		expect(children[0].textContent).toContain("上次运行");
+		expect(children[1]).toBe(revBtn);
+	});
+
 	test("卡片内不存在任何删除入口", async () => {
 		const card = await renderCard();
 		const hit = Array.from(card.querySelectorAll("button, [role='menuitem']")).find(

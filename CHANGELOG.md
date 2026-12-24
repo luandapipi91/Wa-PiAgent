@@ -1,4 +1,5 @@
 ## 2026-12-24
+- style(frontend): 记忆整理卡片「修订历史」按钮移入状态条，与「上次运行」同处一行左右布局（左侧上次运行结果/token/连续失败，右侧修订历史）；组件测试 +1（同容器/左文右按钮）
 - feat(memory): 记忆整理「立即运行」新增生成范围选择（全部 / 全局 / 各项目）——POST /api/memories/curation/run 支持可选 body {group:"all"|"global"|"project", projectId?}（WS memory:curation:run 同步），service runNow 按目标 docKey 只跑所选摘要组（其他组不动，windowEmpty 明细同过滤；不存在的项目 project.notFound 400 且不产生运行记录）；自动化卡片新增「生成范围」下拉（默认全部，选项含全局+项目列表）；测试：service +3、路由映射 +1、REST 集成 +5 断言、组件 +1、E2E 选项断言；kernel 66 过 + 集成过 + 前端 49 过 + E2E 7/7
 - feat(memory): 摘要窗口范围改为 1–30 天、默认 14 天（取消 0 = 不限；0/越界/非整数/非数字一律回落 14）——normalizeSummaryWindowDays、curation service 校验与分组 SQL（始终带 updated_at >= now-N 天）、记忆页输入 min=1 默认值 14 与提示「天（1–30 天，默认 14 天）」同步；测试：summarize 常量默认 14、memory-store 归一化/读写、service 窗口 1/14/30/0 回落 14、MemoryPage 默认 14/改 20 PUT/0 与非数字不发请求，kernel 3 文件 99 过 + 前端 48 过
 - fix(memory): 处理二次摘要评审延后的 Minor 项——单条超预算改为保留最新一条并按预算截断正文（不丢空再调模型）、原料预算改按整行（前缀+标题+正文）+当前摘要计长、调优脚本分组 SQL 对齐生产、摘要窗口上限改用常量、清理未用入参/死类型（MemoryCurationSessionStatus、时间线 session 分支与文案）、运行历史文案「处理 N 条」、system-prompt 旧注释更新、memory-store 测试隔离回填 debounce 根治分页 flake（并发回填中途把纯词法用例切成混合检索）；kernel 10 文件 308 例全过 + 前端 48 例 + E2E 7/7
