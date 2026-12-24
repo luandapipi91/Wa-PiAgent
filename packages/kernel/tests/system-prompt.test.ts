@@ -748,10 +748,12 @@ test("DEFAULT 记忆策略点名知识类提问：项目结构 / 依赖清单 / 
 test.each([
 	["DEFAULT", DEFAULT_MEMORY_POLICY_PROMPT],
 	["COMPACT", COMPACT_MEMORY_POLICY_PROMPT],
-])("%s 记忆策略：不再引导任务收尾写 execution 执行流水（自动整理取代）", (_name, prompt) => {
-	expect(prompt).not.toContain("kind=execution");
-	expect(prompt).toContain("自动整理");
+])("%s 记忆策略：恢复任务收尾写记忆引导（execution 流水），删除自动整理会话文案", (_name, prompt) => {
 	expect(prompt).toContain("任务收尾");
+	expect(prompt).toContain("execution");
+	expect(prompt).not.toContain("自动整理会话");
+	expect(prompt).not.toContain("不再用于常规任务收尾");
+	expect(prompt).not.toContain("不再手动写执行记录");
 });
 
 test.each([
@@ -796,10 +798,10 @@ test.each([
 // 【任务 6 策略变更】kind 分层（profile/knowledge/execution）随旧 L1 渲染退役，
 // 常驻注入改为摘要文档；target 路由保留（用户写入仍分 user/memory 两侧）。
 test("DEFAULT 记忆策略用户写入路由：target=user / target=memory，不再出现 kind 分层", () => {
-	expect(DEFAULT_MEMORY_POLICY_PROMPT).not.toContain("kind=profile");
-	expect(DEFAULT_MEMORY_POLICY_PROMPT).not.toContain("kind=knowledge");
 	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("target=user");
 	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("target=memory");
+	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("memory_search");
+	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("任务收尾");
 });
 
 describe("v29 迁移：delegate-mechanism 旧判据（通用优先）→ 专项优先", () => {

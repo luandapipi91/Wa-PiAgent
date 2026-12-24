@@ -976,40 +976,47 @@ test.skipIf(modelUnavailable)("semanticEnabled=false 时只走词法通道", asy
   db.close();
 });
 
-// ── 修复轮 1（任务 6 审查重要 2）：memory_add 写入落库 origin='user' + locked=1 ──
-// 策略文案承诺「用户显式指令写入的内容标记为用户内容（origin=user、锁定），整理器不会改写」；
-// 此前 execute 硬编码 source="agent" 且不传 origin/locked → 落库为 schema 默认 origin='auto'、
-// locked=0，文案描述的保护机制在链路中不存在。现在工具层落地该机制。
+// ── 2026-12-24：方案改回「agent 写零散条目 + 定时二次摘要」 ──
+// memory_add 恢复为 agent 常规写入：origin='auto'、locked=0（摘要器只读条目、不改条目，无需锁定保护）；
+// UI 手动添加路径（MemoryStore.add/update）仍 origin='user'、locked=1。
 
-test("memory_add 落库 origin='user' + locked=1（target=user 画像同样标记）", async () => {
+test("memory_add 落库 origin='auto' + locked=0（agent 常规写入，摘要器只读条目无需锁定）", async () => {
 	const res = await call("memory_add", {
 		target: "memory",
-		content: "用户明确要求记住的选型结论",
+		content: "agent 任务收尾写入的选型结论",
 	});
 	expect(res.success).toBe(true);
 	const row = ctx.dao.db
 		.query("SELECT origin, locked FROM memories WHERE id = ?")
 		.get(res.id) as { origin: string; locked: number };
-	expect(row.origin).toBe("user");
-	expect(row.locked).toBe(1);
+	expect(row.origin).toBe("auto");
+	expect(row.locked).toBe(0);
 
 	const profile = await call("memory_add", {
 		target: "user",
-		content: "用户明确说记住的偏好",
+		content: "agent 观察到的用户偏好",
 	});
+	expect(profile.success).toBe(true);
 	const prow = ctx.dao.db
 		.query("SELECT origin, locked FROM memories WHERE id = ?")
 		.get(profile.id) as { origin: string; locked: number };
-	expect(prow.origin).toBe("user");
-	expect(prow.locked).toBe(1);
+	expect(prow.origin).toBe("auto");
+	expect(prow.locked).toBe(0);
 });
 
 test("memory_add 落库的锁定条目：整理器守卫拒绝改写（端到端验证策略承诺）", async () => {
-	const res = await call("memory_add", {
+	// 锁定条目现仅来自 UI 手动添加路径（MemoryStore.add）；此处直接按该路径落库
+	const manual = ctx.dao.insert({
+		kind: "knowledge",
 		target: "memory",
+		scope: "project",
+		projectId: "Wa-Pi",
 		content: "用户明确要求记住的结论",
+		source: "user",
+		origin: "user",
+		locked: true,
 	});
-	expect(res.success).toBe(true);
+	const res = { success: true, id: manual.id };
 	// 整理器合并校验视角：对该条的失效/改写 op 均被锁定守卫拒绝（update/merge/invalidate 共用锁定分支）
 	const cctx: ConsolidationContext = {
 		store: new CurationStore(ctx.dao.db),
