@@ -48,6 +48,45 @@ export function summaryBudgetChars(contextWindow: number): number {
   return Math.floor(cw * SUMMARY_INPUT_BUDGET_RATIO);
 }
 
+/** 本次摘要的结构预算（2026-12-24 R6）：主题数 × 每主题要点数 → 全文要点总数 */
+export interface SummaryStructureBudget {
+  themes: number;
+  perTheme: number;
+  total: number;
+  /** 注入 user 消息最后一行的预算文本 */
+  line: string;
+}
+
+/** 密料阈值：平均单条正文超过此字数的小组按中档处理（6 条 × 700 字的信息量 ≈ 40 条普通原料） */
+export const DENSE_ENTRY_AVG_CHARS = 200;
+
+/**
+ * 按条数 N 与平均单条字数查结构预算。为什么要由代码查表并注入：模型是逐主题生成的，
+ * 「全文已累计多少条」在生成时不可见，全局条数上限从未生效；它能遵守的是块级结构（主题数）与局部节奏
+ * （每主题恰好 N 条）。所以大组用「每主题 2 条、写满即换」把全局预算变成局部节奏，密度高的小组升一档。
+ */
+export function summaryBudget(n: number, avgChars: number): SummaryStructureBudget {
+  if (n <= 10 && avgChars <= DENSE_ENTRY_AVG_CHARS) {
+    return { themes: 3, perTheme: 2, total: 6, line: "## 本次预算：最多 3 个主题，每主题恰好 2 条，全文 6 条要点；全文 ≤ 1200 字。" };
+  }
+  if (n <= 40) {
+    // 密料（平均单条很长）给容量出口：硬事实多，50 字 / 条装不下，允许每条 90 字（12 × 90 = 1080 < 1200），条数不变
+    const denseOutlet = avgChars > DENSE_ENTRY_AVG_CHARS ? "原料单条很长时，每条要点可写到 90 字，条数不变；" : "";
+    return {
+      themes: 4,
+      perTheme: 3,
+      total: 12,
+      line: `## 本次预算：最多 4 个主题，每主题恰好 3 条，全文 12 条要点；${denseOutlet}全文 ≤ 1200 字。`,
+    };
+  }
+  return {
+    themes: 5,
+    perTheme: 2,
+    total: 11,
+    line: "## 本次预算：恰好 5 个主题；每主题写满 2 条就换下一主题，只有近期投入最大的进行中工作可写第 3 条，全文 10–11 条要点；第 5 个主题写完即停笔；全文 ≤ 1200 字。",
+  };
+}
+
 /** 本地时区 "YYYY-MM-DD HH:mm:ss"（个位补零；不用 toISOString——那是 UTC） */
 export function formatEntryTime(ms: number): string {
   const d = new Date(ms);
@@ -70,7 +109,7 @@ export function buildSummaryUserPrompt(input: {
   current: string;
   entries: SummaryEntry[];
   budgetChars: number;
-}): { text: string; droppedCount: number } {
+}): { text: string; droppedCount: number; budget: SummaryStructureBudget } {
   const list = [...input.entries]
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((e) => ({ ...e }));
@@ -89,14 +128,18 @@ export function buildSummaryUserPrompt(input: {
     droppedCount++;
   }
   const lines = list.map((e) => renderEntryLine(e));
+  // 最后一行注入「本次预算」：按保留下来的条数与平均单条字数查表，紧挨生成起点
+  const avgChars = list.length ? Math.round(list.reduce((s, e) => s + e.content.length, 0) / list.length) : 0;
+  const budget = summaryBudget(list.length, avgChars);
   const text = [
     `## 摘要对象：${input.label}`,
-    `## 当前摘要（可参考其结构，本次从头重写）`,
+    `## 上一版摘要（仅作参考，不要沿用其结构；本次完全依据下面的条目从头重写）`,
     input.current || "（无）",
     `## 零散记忆条目（共 ${list.length} 条，最新在前）`,
     ...lines,
+    budget.line,
   ].join("\n");
-  return { text, droppedCount };
+  return { text, droppedCount, budget };
 }
 
 /**

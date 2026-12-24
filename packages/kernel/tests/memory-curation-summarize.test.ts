@@ -13,19 +13,24 @@ import {
 
 // ── 任务 2：二次摘要提示词与常量 ──
 
-test("SUMMARY_PROMPT：要求纯文本、按时间倒叙、目标约 800 字上限 1200，不含 JSON 指令", () => {
-	expect(SUMMARY_PROMPT).toContain("时间倒叙");
+test("SUMMARY_PROMPT v.5：交接简报框架、只认注入的「本次预算」行、前提条件与位置逐字照抄、不写日期、硬上限 1200；旧的「时间倒叙」与自建档位表已移除", () => {
+	expect(SUMMARY_PROMPT).toContain("交接简报");
+	expect(SUMMARY_PROMPT).toContain("本次预算");
 	expect(SUMMARY_PROMPT).toContain("写入时间");
 	expect(SUMMARY_PROMPT).toContain("YYYY-MM-DD HH:mm:ss");
-	expect(SUMMARY_PROMPT).toContain("只输出摘要正文");
-	expect(SUMMARY_PROMPT).toContain("不要输出 JSON");
-	expect(SUMMARY_PROMPT).toContain("800");
+	expect(SUMMARY_PROMPT).toContain("不写日期");
+	expect(SUMMARY_PROMPT).toContain("前提条件");
+	expect(SUMMARY_PROMPT).toContain("逐字找到");
 	expect(SUMMARY_PROMPT).toContain("1200");
 	expect(SUMMARY_PROMPT).toContain("不超过 1200 字");
+	// 条数预算由代码注入，提示词里不能再有自建的档位表（两处数字会打架）
+	expect(SUMMARY_PROMPT).not.toContain("N > 40");
+	// 旧版要求按时间倒叙罗列——正是「流水账」的根因，不能回来
+	expect(SUMMARY_PROMPT).not.toContain("时间倒叙");
 });
 
-test("CURATION_PROMPT_VERSION 定稿为 2026-12-24.3", () => {
-	expect(CURATION_PROMPT_VERSION).toBe("2026-12-24.3");
+test("CURATION_PROMPT_VERSION 随提示词内容变更升级为 2026-12-24.5", () => {
+	expect(CURATION_PROMPT_VERSION).toBe("2026-12-24.5");
 });
 
 test("getReadonlyPrompts：冻结对象只含 version/summary，两次取值一致", () => {
@@ -47,12 +52,45 @@ test("常量：窗口默认 14、上限 30、原料预算比例 0.25、缺省上
 import {
 	summarizeEntries,
 	summaryBudgetChars,
+	summaryBudget,
 	formatEntryTime,
 	buildSummaryUserPrompt,
 	cleanSummaryText,
 	type SummaryEntry,
 } from "../src/memory/curation/summarize";
 import type { CurationModelRunner } from "../src/memory/curation/model";
+
+// ── 本次预算行（2026-12-24 R6）：代码按条数 × 密度查表，作为 user 消息最后一行注入 ──
+
+test("summaryBudget：按条数与平均单条字数分四档；小组密料升中档，大组每主题 2 条；密料中档的预算行给容量出口", () => {
+	expect(summaryBudget(4, 60)).toMatchObject({ themes: 3, perTheme: 2, total: 6 });
+	expect(summaryBudget(6, 730)).toMatchObject({ themes: 4, perTheme: 3, total: 12 });
+	expect(summaryBudget(15, 500)).toMatchObject({ themes: 4, perTheme: 3, total: 12 });
+	expect(summaryBudget(104, 530)).toMatchObject({ themes: 5, perTheme: 2, total: 11 });
+	expect(summaryBudget(1, 2000).total).toBe(12); // 1 条但 2000 字：密料升档
+	expect(summaryBudget(40, 50).themes).toBe(4);
+	expect(summaryBudget(41, 50).themes).toBe(5);
+	for (const n of [1, 6, 15, 100]) expect(summaryBudget(n, 100).line).toContain("1200");
+	// 密料中档：单条很长时每条可写到 90 字（12 × 90 = 1080 < 1200），条数不变；稀疏中档不给
+	expect(summaryBudget(4, 800).line).toContain("每条要点可写到 90 字");
+	expect(summaryBudget(15, 120).line).not.toContain("90 字");
+	expect(summaryBudget(104, 800).line).not.toContain("90 字");
+});
+
+test("buildSummaryUserPrompt：最后一行是「## 本次预算」，数字与条数 / 密度对应", () => {
+	const mk = (n: number, len: number): SummaryEntry[] =>
+		Array.from({ length: n }, (_, i) => ({ id: String(i), kind: "knowledge" as const, title: "t", content: "x".repeat(len), createdAt: i + 1 }));
+	const small = buildSummaryUserPrompt({ label: "全局", current: "", entries: mk(4, 60), budgetChars: 32000 });
+	expect(small.text.trimEnd().endsWith(summaryBudget(4, 60).line)).toBe(true);
+	expect(small.text).toContain("全文 6 条要点");
+	const dense = buildSummaryUserPrompt({ label: "hackmac", current: "", entries: mk(6, 730), budgetChars: 32000 });
+	expect(dense.text).toContain("全文 12 条要点");
+	const big = buildSummaryUserPrompt({ label: "hlk", current: "", entries: mk(104, 500), budgetChars: 32000 });
+	expect(big.text).toContain("每主题写满 2 条就换下一主题");
+	expect(big.budget.total).toBe(11);
+	// 预算行必须在原料之后（紧挨生成起点）
+	expect(big.text.lastIndexOf("## 本次预算")).toBeGreaterThan(big.text.lastIndexOf("- [knowledge]"));
+});
 
 function fakeRunner(reply: string | (() => string)) {
 	const requests: any[] = [];
@@ -89,6 +127,9 @@ test("summarizeEntries ok：user 含每条正文、每条的本地时间串且�
 	expect(out.droppedCount).toBe(0);
 	expect(requests[0].system).toBe(SUMMARY_PROMPT);
 	const user = requests[0].user;
+	// 旧摘要只作参考，不能让模型沿用其结构（否则上线后旧流水账格式会自我延续）
+	expect(user).toContain("不要沿用其结构");
+	expect(user).not.toContain("可参考其结构");
 	expect(user).toContain(formatEntryTime(2_000));
 	expect(user).toContain(formatEntryTime(1_000));
 	expect(user.indexOf(formatEntryTime(2_000))).toBeLessThan(user.indexOf(formatEntryTime(1_000)));

@@ -175,7 +175,7 @@ test("默认开启：新库 paused=false，getStatus 暴露冻结只读摘要提
 	const h = await makeHarness();
 	const st = await h.svc.getStatus();
 	expect(st.paused).toBe(false);
-	expect(st.prompts.version).toBe("2026-12-24.4");
+	expect(st.prompts.version).toBe("2026-12-24.5");
 	expect(st.prompts.summary).toBe(SUMMARY_PROMPT);
 	expect(Object.keys(st.prompts).sort()).toEqual(["summary", "version"]);
 	expect(st.model).toBe("Prov/m1");
@@ -304,7 +304,7 @@ test("成功运行：memory_runs 一条 ok、lastSuccessAt/nextScanAt 更新、r
 	expect(r.status).toBe("ok");
 	expect(r.revisionId).toBeTruthy();
 	expect(r.model).toBeTruthy();
-	expect(r.promptVersion).toBe("2026-12-24.4");
+	expect(r.promptVersion).toBe("2026-12-24.5");
 	expect(r.tokensIn).toBeGreaterThan(0);
 
 	const run = h.db.query("SELECT * FROM memory_runs WHERE id = ?").get(r.id) as any;
