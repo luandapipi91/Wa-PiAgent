@@ -503,8 +503,9 @@ const sampleDetail = {
 	],
 	failed: [{ docKey: "project:p2:summary", label: "项目二", error: "模型调用失败：boom" }],
 	windowEmpty: ["project:p3:summary"],
+	skipped: [{ docKey: "project:p4:summary", label: "项目四" }],
 };
-const emptyDetail = { summaries: [], failed: [], windowEmpty: [] };
+const emptyDetail = { summaries: [], failed: [], windowEmpty: [], skipped: [] };
 
 test("查看产出：显示每份摘要的原料条数 / 前后 / 已截断 / 已裁条目，失败组与窗口内无条目分组", async () => {
 	runsData = [
@@ -538,6 +539,9 @@ test("查看产出：显示每份摘要的原料条数 / 前后 / 已截断 / �
 	expect(text).toContain("boom");
 	expect(text).toContain("窗口内无条目");
 	expect(text).toContain("project:p3:summary");
+	expect(text).toContain("无变动，跳过");
+	expect(text).toContain("项目四");
+	expect(screen.getByTestId("curation-run-detail-skipped")).toBeTruthy();
 });
 
 test("旧记录 detail 为 null 时产出弹窗显示无明细提示", async () => {
@@ -562,6 +566,14 @@ test("旧记录 detail 为 null 时产出弹窗显示无明细提示", async () 
 	fireEvent.click(screen.getByTestId("curation-run-detail-run-legacy"));
 	const modal = await screen.findByTestId("curation-run-detail-modal");
 	expect(screen.getByTestId("curation-run-detail-empty").textContent).toContain("无产出明细");
+});
+
+test("上次/下次扫描从未运行：显示「从未」，不出现原始 i18n key", async () => {
+	statusData = { ...statusDataInit(), lastScanAt: null, nextScanAt: null };
+	await renderCard();
+	const card = screen.getByTestId("curation-task-card");
+	expect(card.textContent).toContain("从未");
+	expect(card.textContent).not.toContain("curation.never");
 });
 
 test("修订历史 kind 显示中文；每条可展开前后对比（画像 / 项目摘要 / 知识变更）", async () => {

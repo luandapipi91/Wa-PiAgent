@@ -730,6 +730,16 @@ function RunDetailBody({ detail }: { detail: MemoryCurationRunDetail }) {
 					</ul>
 				</>
 			)}
+			{detail.skipped.length > 0 && (
+				<>
+					{sectionTitle(t("curation.detailSkipped", { count: detail.skipped.length }))}
+					<ul className="m-0 p-0 list-none space-y-1" data-testid="curation-run-detail-skipped">
+						{detail.skipped.map((s) => (
+							<li key={s.docKey} style={{ color: "var(--text-secondary)" }}>{s.label}</li>
+						))}
+					</ul>
+				</>
+			)}
 		</div>
 	);
 }
