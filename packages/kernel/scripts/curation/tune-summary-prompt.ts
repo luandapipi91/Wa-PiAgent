@@ -24,11 +24,13 @@ const waPiDir = process.env.WA_PI_DIR || join(homedir(), ".pi", "agent");
 
 const db = new Database(join(waPiDir, "memories.db"), { readonly: true });
 const since = Date.now() - DEFAULT_SUMMARY_WINDOW_DAYS * 86_400_000;
+// 与生产 collectSummaryGroups 同规则：全局只取 profile、项目只取 knowledge/execution，按 updated_at 窗口过滤
 const rows = db
 	.query(
 		`SELECT id, kind, title, content, scope, project_id, created_at FROM memories
 		 WHERE archived = 0 AND invalidated_at IS NULL
-		   AND kind IN ('profile','knowledge','execution') AND updated_at >= ?`,
+		   AND ((scope = 'global' AND kind = 'profile') OR (scope = 'project' AND kind IN ('knowledge','execution')))
+		   AND updated_at >= ?`,
 	)
 	.all(since) as Array<{ id: string; kind: SummaryEntry["kind"]; title: string; content: string; scope: string; project_id: string | null; created_at: number }>;
 

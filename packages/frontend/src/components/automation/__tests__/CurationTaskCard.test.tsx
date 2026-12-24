@@ -356,9 +356,9 @@ test("运行历史每条都显示处理会话数与 token 消耗（含失败运�
 	await renderCard();
 	const items = screen.getAllByTestId("curation-run-item");
 	expect(items).toHaveLength(2);
-	expect(items[0].textContent).toContain("处理 3 会话");
+	expect(items[0].textContent).toContain("处理 3 条");
 	expect(items[0].textContent).toContain("token ↑1234 ↓567");
-	expect(items[1].textContent).toContain("处理 8 会话");
+	expect(items[1].textContent).toContain("处理 8 条");
 	expect(items[1].textContent).toContain("token ↑46175 ↓11097");
 });
 

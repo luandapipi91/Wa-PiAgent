@@ -17,6 +17,7 @@ import {
 	CONSECUTIVE_FAILURE_PAUSE,
 	NOTES_MAX_CHARS,
 	DEFAULT_SUMMARY_WINDOW_DAYS,
+	SUMMARY_WINDOW_MAX_DAYS,
 	DEFAULT_CONTEXT_WINDOW,
 } from "./constants";
 import {
@@ -546,7 +547,7 @@ export class MemoryCurationService {
 	/** 摘要窗口天数：deps 未注入时用默认值 7 */
 	private async summaryWindowDays(): Promise<number> {
 		const raw = await this.deps.getSummaryWindowDays();
-		return Number.isInteger(raw) && raw >= 0 && raw <= 30 ? raw : DEFAULT_SUMMARY_WINDOW_DAYS;
+		return Number.isInteger(raw) && raw >= 0 && raw <= SUMMARY_WINDOW_MAX_DAYS ? raw : DEFAULT_SUMMARY_WINDOW_DAYS;
 	}
 
 	/**
@@ -627,14 +628,12 @@ export class MemoryCurationService {
 		for (const g of groups) {
 			out.push(
 				await summarizeEntries({
-					docKey: g.docKey,
 					scope: g.scope,
 					label: g.label,
 					entries: g.entries,
 					current: this.store.getDoc(g.docKey)?.content ?? "",
 					model: metered,
 					modelId,
-					promptVersion: CURATION_PROMPT_VERSION,
 					contextWindow,
 				}),
 			);

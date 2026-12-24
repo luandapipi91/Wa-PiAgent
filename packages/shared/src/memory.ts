@@ -237,15 +237,6 @@ export interface MemoryListPageResult {
 // 提示词只读：协议只有查看（status 内嵌只读文本），没有任何修改提示词的事件/接口；
 // 内置任务不可删除：不存在删除事件，HTTP DELETE 由路由层直接拒绝。
 
-/** 原料层会话的处理状态（与 kernel memory_sessions.status 对齐的协议镜像） */
-export type MemoryCurationSessionStatus =
-  | "pending"
-  | "extracted"
-  | "failed"
-  | "skipped"
-  | "polluted"
-  | "pruned";
-
 /** 只读提示词（内核代码常量，随版本发布；仅 GET 暴露，无任何写路径） */
 export interface MemoryCurationPrompts {
   version: string;
@@ -331,16 +322,14 @@ export interface MemoryCurationRevisionSide {
   docs: Array<{ docKey: string; scope: string; projectId: string | null; content: string }>;
 }
 
-/** 时间线条目：原料会话摘要 + 旧 execution 行（只读视图） */
+/** 时间线条目：旧 execution 零散记录（只读视图；历史 memory_sessions 不再进入时间线） */
 export interface MemoryTimelineItem {
-  itemType: "session" | "execution";
-  /** session=memory_sessions.session_id；execution=memories.id */
+  itemType: "execution";
+  /** execution=memories.id */
   id: string;
   projectId: string | null;
-  /** session=session_summary；execution=原文 content */
+  /** execution=原文 content */
   summary: string;
-  /** 仅 itemType="session"：原料处理状态 */
-  status?: MemoryCurationSessionStatus;
   updatedAt: number;
 }
 

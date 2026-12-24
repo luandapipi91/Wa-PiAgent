@@ -793,7 +793,7 @@ test("搜索结果卡片带来源类型徽标（会话/知识）与标题", asyn
 	expect(kBadge?.textContent).toBe("知识");
 });
 
-test("时间线 tab：只读渲染会话摘要与旧执行，全文不出现「常驻」", async () => {
+test("时间线 tab：只读渲染旧 execution 零散记录，全文不出现「常驻」", async () => {
 	getMock.mockImplementation(async (url: string) => {
 		if (url.includes("/config")) return { config: { reviewEnabled: true } };
 		if (url.includes("/curation/status")) {
@@ -805,14 +805,6 @@ test("时间线 tab：只读渲染会话摘要与旧执行，全文不出现「�
 			return {
 				type: "memory:timeline:list",
 				items: [
-					{
-						itemType: "session",
-						id: "sess-1",
-						projectId: "proj-1",
-						summary: "会话摘要甲：修复了登录 bug",
-						status: "extracted",
-						updatedAt: 1754000000000,
-					},
 					{
 						itemType: "execution",
 						id: "exec-1",
@@ -834,8 +826,8 @@ test("时间线 tab：只读渲染会话摘要与旧执行，全文不出现「�
 	fireEvent.click(screen.getByTestId("tab-时间线"));
 
 	const panel = await screen.findByTestId("timeline-panel");
-	expect(panel.textContent).toContain("会话摘要甲：修复了登录 bug");
 	expect(panel.textContent).toContain("旧执行记录乙");
+	expect(panel.textContent).toContain("执行记录");
 	// 时间线是只读原料视图，绝不承诺「常驻进注入」
 	expect(document.body.textContent).not.toContain("常驻");
 });

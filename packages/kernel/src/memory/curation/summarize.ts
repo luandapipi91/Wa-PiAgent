@@ -20,7 +20,6 @@ export interface SummaryEntry {
 }
 
 export interface SummarizeInput {
-  docKey: string;
   scope: "global" | "project";
   /** 显示名：「全局」或项目名 */
   label: string;
@@ -29,9 +28,7 @@ export interface SummarizeInput {
   current: string;
   model: CurationModelRunner;
   modelId: string;
-  promptVersion: string;
   contextWindow: number;
-  now?: number;
 }
 
 export interface SummarizeOutcome {
@@ -58,35 +55,55 @@ export function formatEntryTime(ms: number): string {
   return `${String(d.getFullYear()).padStart(4, "0")}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-/** 拼摘要 user 提示词：按 createdAt 降序，累计 content.length 从最旧整条弹出直到 ≤ budgetChars */
+/** 单条条目的渲染行（前缀 + 标题 + 正文）；预算按整行长度计 */
+function renderEntryLine(e: SummaryEntry, content = e.content): string {
+  return `- [${e.kind}] [${formatEntryTime(e.createdAt)}] ${e.title}：${content}`;
+}
+
+/**
+ * 拼摘要 user 提示词：按 createdAt 降序（最新在前）。
+ * 预算按整行长度（前缀 + 标题 + 正文）加当前摘要正文长度累计；超出从最旧一条开始整条弹出直到 ≤ budgetChars。
+ * 若只剩最新一条仍超预算：保留它并按预算截断其正文（末尾加「…」，总行宽 ≤ 预算），不把原料丢空。
+ */
 export function buildSummaryUserPrompt(input: {
   label: string;
   current: string;
   entries: SummaryEntry[];
   budgetChars: number;
 }): { text: string; droppedCount: number } {
-  const sorted = [...input.entries].sort((a, b) => b.createdAt - a.createdAt);
-  let total = sorted.reduce((sum, e) => sum + e.content.length, 0);
+  const list = [...input.entries]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map((e) => ({ ...e }));
+  let total = input.current.length + list.reduce((sum, e) => sum + renderEntryLine(e).length, 0);
   let droppedCount = 0;
-  while (sorted.length > 0 && total > input.budgetChars) {
-    const removed = sorted.pop()!;
-    total -= removed.content.length;
+  while (list.length > 0 && total > input.budgetChars) {
+    if (list.length === 1) {
+      const only = list[0]!;
+      const prefixLen = renderEntryLine(only, "").length;
+      const room = input.budgetChars - input.current.length - prefixLen;
+      only.content = room > 0 ? clipToLimit(only.content, room) : "";
+      break;
+    }
+    const removed = list.pop()!;
+    total -= renderEntryLine(removed).length;
     droppedCount++;
   }
-  const lines = sorted.map(
-    (e) => `- [${e.kind}] [${formatEntryTime(e.createdAt)}] ${e.title}：${e.content}`,
-  );
+  const lines = list.map((e) => renderEntryLine(e));
   const text = [
     `## 摘要对象：${input.label}`,
     `## 当前摘要（可参考其结构，本次从头重写）`,
     input.current || "（无）",
-    `## 零散记忆条目（共 ${sorted.length} 条，最新在前）`,
+    `## 零散记忆条目（共 ${list.length} 条，最新在前）`,
     ...lines,
   ].join("\n");
   return { text, droppedCount };
 }
 
-/** 清洗模型输出：trim → 若含 ``` 代码块（整体包裹或前后带解释）则取壳内正文 → 再 trim */
+/**
+ * 清洗模型输出：trim → 若含 ``` 代码块（整体包裹或前后带解释）则取壳内正文 → 再 trim。
+ * 取舍：计划原正则只匹配「整体被围栏包裹」，实测模型常在前后加解释，这里放宽为取任意位置首个围栏块；
+ * 提示词已禁止输出代码块，正文含行内围栏被误截的风险极低。
+ */
 export function cleanSummaryText(raw: string): string {
   const trimmed = raw.trim();
   const m = trimmed.match(/```[a-zA-Z]*\s*\n([\s\S]*?)\n```/);

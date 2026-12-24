@@ -73,14 +73,12 @@ test("summarizeEntries ok：user 含每条正文、每条的本地时间串且�
 		{ id: "b", kind: "knowledge", title: "条目二", content: "部署走 Actions", createdAt: 2_000 },
 	];
 	const out = await summarizeEntries({
-		docKey: "global:profile",
 		scope: "global",
 		label: "全局",
 		entries,
 		current: "当前重点：旧摘要",
 		model: runner,
 		modelId: "test/model",
-		promptVersion: "test",
 		contextWindow: 128_000,
 	});
 	expect(out.status).toBe("ok");
@@ -110,14 +108,12 @@ test("超限截断：模型回 1300 字 → after ≤ 1200 且以 … 结尾，c
 	expect(reply.length).toBe(1300);
 	const { runner } = fakeRunner(reply);
 	const out = await summarizeEntries({
-		docKey: "global:profile",
 		scope: "global",
 		label: "全局",
 		entries: [{ id: "a", kind: "profile", title: "t", content: "c", createdAt: 1_000 }],
 		current: "",
 		model: runner,
 		modelId: "test/model",
-		promptVersion: "test",
 		contextWindow: 128_000,
 	});
 	expect(out.status).toBe("ok");
@@ -153,6 +149,33 @@ test("倒序 + 丢最旧：3 条各 25 000 字、预算 60 000 → text 顺序�
 	expect(text).not.toContain("e1标题");
 });
 
+test("单条超预算：保留最新一条并按预算截断正文（不把原料丢空），总行宽 ≤ 预算", () => {
+	const entries: SummaryEntry[] = [
+		{ id: "only", kind: "profile", title: "唯一", content: "唯一正文标记" + "啊".repeat(25_000), createdAt: 1 },
+	];
+	const { text, droppedCount } = buildSummaryUserPrompt({ label: "全局", current: "", entries, budgetChars: 8000 });
+	expect(text).toContain("唯一正文标记");
+	expect(text).toContain("摘要对象：全局");
+	expect(droppedCount).toBe(0);
+	const lines = text.split("\n").filter((l) => l.startsWith("- ["));
+	expect(lines).toHaveLength(1);
+	expect(lines[0]!.length).toBeLessThanOrEqual(8000);
+	expect(lines[0]!.endsWith("…")).toBe(true);
+});
+
+test("预算计入前缀/标题与当前摘要：正文之和未超但整行+当前摘要超 → 丢最旧", () => {
+	const entries: SummaryEntry[] = [
+		{ id: "e1", kind: "knowledge", title: "一".repeat(100), content: "x".repeat(100), createdAt: 1 },
+		{ id: "e2", kind: "knowledge", title: "二".repeat(100), content: "y".repeat(100), createdAt: 2 },
+	];
+	const current = "旧摘要".repeat(60);
+	const { text, droppedCount } = buildSummaryUserPrompt({ label: "项目 A", current, entries, budgetChars: 600 });
+	expect(droppedCount).toBe(1);
+	expect(text).not.toContain("一".repeat(100));
+	expect(text).toContain("二".repeat(100));
+	expect(text).toContain(current);
+});
+
 test("formatEntryTime：本地时区 年-月-日 时:分:秒，个位补零，与 Date 本地 getter 一致", () => {
 	const ms = new Date(2026, 11, 24, 9, 5, 7).getTime(); // 本地 2026-12-24 09:05:07
 	expect(formatEntryTime(ms)).toBe("2026-12-24 09:05:07");
@@ -173,14 +196,12 @@ test("模型调用失败 → status failed，error 含原因，不抛", async ()
 		},
 	};
 	const out = await summarizeEntries({
-		docKey: "project:p1:summary",
 		scope: "project",
 		label: "项目一",
 		entries: [{ id: "a", kind: "knowledge", title: "t", content: "c", createdAt: 1_000 }],
 		current: "旧",
 		model: runner,
 		modelId: "test/model",
-		promptVersion: "test",
 		contextWindow: 128_000,
 	});
 	expect(out.status).toBe("failed");

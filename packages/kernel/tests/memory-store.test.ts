@@ -21,6 +21,7 @@ import { CurationStore } from "../src/memory/curation/store";
 import { searchCuratedMemory } from "../src/memory/curation/search";
 import { ensureProjectByLabel, listMemoryProjects } from "../src/memory/projects";
 import { closeAllMemoryDbs, openMemoryDb } from "../src/memory/db";
+import { resetIndexSchedulerForTest, setIndexDebounceMsForTest } from "../src/memory/vector-index";
 import { KernelError } from "../src/kernel-error";
 import type { ProjectStore } from "../src/project-store";
 import type { ArchivedMemory } from "@wa-pi/shared";
@@ -31,9 +32,14 @@ let tmpDir: string;
 // 而目录被删，后续写入会落进已 unlink 的旧文件（读到的还是老数据）。
 beforeEach(() => {
   tmpDir = mkdtempSync(join(tmpdir(), "memory-store-"));
+  // 隔离写入后增量回填的 debounce：前一个用例遗留的定时器不能在本用例中途触发、
+  // 把本用例的纯词法分页用例变成混合检索（已出现 hasVectorData 中途变 true 的竞态 flake）
+  resetIndexSchedulerForTest();
+  setIndexDebounceMsForTest(60_000);
 });
 
 afterEach(() => {
+  resetIndexSchedulerForTest();
   closeAllMemoryDbs();
   rmSync(tmpDir, { recursive: true, force: true });
 });

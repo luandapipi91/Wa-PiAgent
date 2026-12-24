@@ -743,8 +743,8 @@ test("DEFAULT 记忆策略点名知识类提问：项目结构 / 依赖清单 / 
 	expect(DEFAULT_MEMORY_POLICY_PROMPT).toContain("接口与方法清单");
 });
 
-// 【任务 6 策略变更】旧断言「引导写入 kind=execution 执行流水」随「任务收尾必写执行记录」
-// 要求一并移除（系统改为后台自动整理），翻转为钉住新策略：不再引导写执行流水。
+// 2026-12-24 策略再次翻转（agent 写零散条目 + 二次摘要）：恢复「任务收尾写 execution」引导，
+// 同时钉住删除旧的「自动整理会话 / 不再用于常规任务收尾 / 不再手动写执行记录」文案。
 test.each([
 	["DEFAULT", DEFAULT_MEMORY_POLICY_PROMPT],
 	["COMPACT", COMPACT_MEMORY_POLICY_PROMPT],

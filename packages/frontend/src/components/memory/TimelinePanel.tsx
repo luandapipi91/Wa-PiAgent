@@ -1,6 +1,6 @@
 // TimelinePanel.tsx — 原料时间线面板（任务 10，只读）
-// 展示会话摘要与旧 execution 原始记录；纯只读视图，
-// 不提供任何「进注入/常驻」承诺（execution 与会话原料都不再进入系统提示词）。
+// 展示旧 execution 零散记录（历史 memory_sessions 不再进入时间线）；纯只读视图，
+// 不提供任何「进注入/常驻」承诺（execution 不再进入系统提示词）。
 import { useMemoryStore } from "../../store/memory";
 import { useTranslation } from "../../i18n/useTranslation";
 
@@ -51,15 +51,8 @@ export function TimelinePanel() {
 								}}
 								data-testid="timeline-item-type"
 							>
-								{item.itemType === "session"
-									? t("memory.timelineSession")
-									: t("memory.timelineExecution")}
+								{t("memory.timelineExecution")}
 							</span>
-							{item.status && (
-								<span className="text-[calc(10px*var(--font-scale))] text-tertiary">
-									{item.status}
-								</span>
-							)}
 							<span className="ml-auto text-[calc(10.5px*var(--font-scale))] text-tertiary">
 								{new Date(item.updatedAt).toISOString().slice(0, 10)}
 							</span>
