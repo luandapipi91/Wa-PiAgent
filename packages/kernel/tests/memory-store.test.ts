@@ -893,24 +893,11 @@ function seedSessionRow(
     status?: "pending" | "extracted";
   },
 ): void {
-  new CurationStore(db).upsertSession({
-    sessionId: opts.sessionId,
-    sourceType: "session",
-    sourceRef: "",
-    projectId: opts.projectId,
-    status: opts.status ?? "extracted",
-    rawMemory: "",
-    sessionSummary: opts.summary,
-    keywords: "",
-    extractedThrough: null,
-    usageCount: 0,
-    lastUsedAt: null,
-    model: null,
-    promptVersion: null,
-    error: null,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  });
+  db.run(
+    `INSERT INTO memory_sessions (session_id, source_type, source_ref, project_id, status, raw_memory, session_summary, keywords, usage_count, created_at, updated_at)
+     VALUES (?, 'session', '', ?, ?, '', ?, '', 0, ?, ?)`,
+    [opts.sessionId, opts.projectId, opts.status ?? "extracted", opts.summary, Date.now(), Date.now()],
+  );
 }
 
 test("search 返回带 sourceType 的结果：知识 + 会话摘要双通道", async () => {

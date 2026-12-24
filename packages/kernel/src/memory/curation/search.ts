@@ -32,7 +32,7 @@ import {
   type SearchHit,
 } from "../dao";
 import { searchHybrid } from "../hybrid-search";
-import { recordMemoryUsage } from "./retention";
+import { recordMemoryUsage } from "./usage";
 
 /** 命中来源类型：knowledge=知识/画像条目，session=原料层会话摘要 */
 export type CuratedSourceType = "knowledge" | "session";

@@ -363,24 +363,12 @@ test("GET /api/memories/search：会话摘要参与命中并带 sourceType（统
 	try {
 		await seedViaApi(port, { scope: "global", text: "sqlite 全局索引优化" });
 		// 直接往同一记忆库种一条全局会话摘要（HTTP 链路外无会话写入入口）
-		new CurationStore(openMemoryDb(tmpDir)).upsertSession({
-			sessionId: "sess-routes",
-			sourceType: "session",
-			sourceRef: "",
-			projectId: null,
-			status: "extracted",
-			rawMemory: "",
-			sessionSummary: "sqlite 会话纪要",
-			keywords: "",
-			extractedThrough: null,
-			usageCount: 0,
-			lastUsedAt: null,
-			model: null,
-			promptVersion: null,
-			error: null,
-			createdAt: Date.now(),
-			updatedAt: Date.now(),
-		});
+		const mdb = openMemoryDb(tmpDir);
+		mdb.run(
+			`INSERT INTO memory_sessions (session_id, source_type, source_ref, project_id, status, raw_memory, session_summary, keywords, usage_count, created_at, updated_at)
+			 VALUES ('sess-routes', 'session', '', NULL, 'extracted', '', 'sqlite 会话纪要', '', 0, ?, ?)`,
+			[Date.now(), Date.now()],
+		);
 
 		const res = await fetch(`http://127.0.0.1:${port}/api/memories/search?q=sqlite`);
 		expect(res.status).toBe(200);

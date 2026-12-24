@@ -11,8 +11,6 @@ import type {
   MemoryDocRecord,
   MemoryRunDetail,
   MemoryRunRecord,
-  MemorySessionRecord,
-  MemorySessionStatus,
   MemoryTaskState,
 } from "./types";
 
@@ -42,17 +40,6 @@ function parseRunDetail(raw: string | null): MemoryRunDetail | null {
   }
 }
 
-/** memory_task_state.regenerate_docs（JSON 数组列）→ string[]；损坏 / NULL 按空数组 */
-function parseDocKeyList(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const v: unknown = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
 /** memory_task_state 行缺失时的默认值（与 DDL DEFAULT 对齐） */
 const DEFAULT_TASK_STATE: MemoryTaskState = {
   paused: false,
@@ -63,7 +50,6 @@ const DEFAULT_TASK_STATE: MemoryTaskState = {
   consecutiveFailures: 0,
   lastError: null,
   consolidationCursor: null,
-  regenerateDocs: [],
 };
 
 /** 自动摘要文档 key：global:profile 或 project:<id>:summary（可删除并由整理器重新生成；notes 不算） */
@@ -100,59 +86,6 @@ function toDoc(r: RawDocRow): MemoryDocRecord {
   };
 }
 
-interface RawSessionRow {
-  session_id: string;
-  source_type: string;
-  source_ref: string | null;
-  project_id: string | null;
-  status: string;
-  raw_memory: string;
-  session_summary: string;
-  keywords: string;
-  profile_hints: string | null;
-  extracted_through: string | null;
-  usage_count: number;
-  last_used_at: number | null;
-  model: string | null;
-  prompt_version: string | null;
-  error: string | null;
-  created_at: number;
-  updated_at: number;
-}
-
-/** profile_hints 列（JSON 数组）→ string[]；损坏 / NULL 按空数组处理 */
-function parseHints(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const v: unknown = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function toSession(r: RawSessionRow): MemorySessionRecord {
-  return {
-    sessionId: r.session_id,
-    sourceType: r.source_type as MemorySessionRecord["sourceType"],
-    sourceRef: r.source_ref ?? "",
-    projectId: r.project_id,
-    status: r.status as MemorySessionStatus,
-    rawMemory: r.raw_memory,
-    sessionSummary: r.session_summary,
-    keywords: r.keywords,
-    profileHints: parseHints(r.profile_hints),
-    extractedThrough: r.extracted_through,
-    usageCount: r.usage_count,
-    lastUsedAt: r.last_used_at,
-    model: r.model,
-    promptVersion: r.prompt_version,
-    error: r.error,
-    createdAt: r.created_at,
-    updatedAt: r.updated_at,
-  };
-}
-
 interface RawTaskRow {
   paused: number;
   curation_model: string | null;
@@ -162,7 +95,6 @@ interface RawTaskRow {
   consecutive_failures: number;
   last_error: string | null;
   consolidation_cursor: string | null;
-  regenerate_docs: string | null;
 }
 
 function toTask(r: RawTaskRow): MemoryTaskState {
@@ -175,7 +107,6 @@ function toTask(r: RawTaskRow): MemoryTaskState {
     consecutiveFailures: r.consecutive_failures,
     lastError: r.last_error,
     consolidationCursor: r.consolidation_cursor,
-    regenerateDocs: parseDocKeyList(r.regenerate_docs),
   };
 }
 
@@ -250,8 +181,8 @@ export class CurationStore {
     const next: MemoryTaskState = { ...this.getTaskState(), ...patch };
     this.db.run(
       `INSERT INTO memory_task_state
-         (id, paused, curation_model, last_scan_at, next_scan_at, last_success_at, consecutive_failures, last_error, consolidation_cursor, regenerate_docs)
-       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (id, paused, curation_model, last_scan_at, next_scan_at, last_success_at, consecutive_failures, last_error, consolidation_cursor)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          paused = excluded.paused,
          curation_model = excluded.curation_model,
@@ -260,8 +191,7 @@ export class CurationStore {
          last_success_at = excluded.last_success_at,
          consecutive_failures = excluded.consecutive_failures,
          last_error = excluded.last_error,
-         consolidation_cursor = excluded.consolidation_cursor,
-         regenerate_docs = excluded.regenerate_docs`,
+         consolidation_cursor = excluded.consolidation_cursor`,
       [
         next.paused ? 1 : 0,
         next.curationModel,
@@ -271,7 +201,6 @@ export class CurationStore {
         next.consecutiveFailures,
         next.lastError,
         next.consolidationCursor,
-        JSON.stringify(next.regenerateDocs ?? []),
       ],
     );
     return next;

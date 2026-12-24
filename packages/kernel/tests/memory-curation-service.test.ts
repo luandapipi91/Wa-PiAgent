@@ -82,7 +82,6 @@ async function makeHarness(opts?: { providers?: ProviderFixture[]; contextWindow
 		modelRunner: fake,
 		loadProviders: async () => providers as never[],
 		getSummaryWindowDays: async () => windowDays,
-		readSessionTranscript: async () => null,
 		now: () => now,
 		scanIntervalMs: HOUR,
 		startupDelayMs: 1000,
@@ -346,7 +345,6 @@ function makeCacheHarness(loadProviders: () => Promise<unknown[]>, nowRef: () =>
 		modelRunner: makeFakeRunner(),
 		loadProviders: loadProviders as never,
 		getSummaryWindowDays: async () => 7,
-		readSessionTranscript: async () => null,
 		now: nowRef,
 	});
 	return { dir, svc };
@@ -632,46 +630,39 @@ test("getRevisionDiff 不再有 knowledgeChanges；docsChanged 仍正确", async
 
 // ---- resetDoc（删除摘要并重新生成；任务 8 收尾移除 regenerateDocs 标记） ----
 
-test("resetDoc：删除画像文档 → 行消失、标记待重生成、合并游标清空、记一版 manual 修订；notes 不可删", async () => {
+test("resetDoc：删除画像文档 → 行消失、合并游标清空、记一版 manual 修订；notes 不可删；零散条目不动", async () => {
 	const h = await makeHarness();
-	doc(h, "global:profile", "旧拼接稿");
+	doc(h, "global:profile", "旧摘要");
 	doc(h, "global:notes", "我的补充");
+	seedEntry(h, { id: "keep-me", kind: "profile", scope: "global", content: "agent 写的零散条目", createdAt: BASE_NOW - 1000 });
 	h.store.updateTaskState({ consolidationCursor: "999" });
 
 	await h.svc.resetDoc("global:profile");
 	expect(h.store.getDoc("global:profile")).toBeNull();
 	expect(h.store.getDoc("global:notes")?.content).toBe("我的补充");
-	const st = h.store.getTaskState();
-	expect(st.regenerateDocs).toEqual(["global:profile"]);
-	expect(st.consolidationCursor).toBeNull();
+	expect(h.store.getTaskState().consolidationCursor).toBeNull();
 	const revs = h.store.listRevisions();
 	expect(revs).toHaveLength(1);
 	expect(revs[0].kind).toBe("manual");
 	h.store.restoreRevision(revs[0].id);
-	expect(h.store.getDoc("global:profile")?.content).toBe("旧拼接稿");
+	expect(h.store.getDoc("global:profile")?.content).toBe("旧摘要");
+	const kept = h.db.query("SELECT content FROM memories WHERE id = 'keep-me'").get() as { content: string } | null;
+	expect(kept?.content).toBe("agent 写的零散条目");
 
 	expect(() => h.svc.resetDoc("global:notes")).toThrow();
 	expect(() => h.svc.resetDoc("project:x:notes")).toThrow();
 	expect(() => h.svc.resetDoc("memory:whatever")).toThrow();
 });
 
-test("删除摘要后回滚到删前修订：文档恢复，且「待重新生成」标记一并清除", async () => {
+test("删除摘要后回滚到删前修订：文档恢复，零散条目不受影响", async () => {
 	const h = await makeHarness();
 	doc(h, "global:profile", "删前画像");
+	seedEntry(h, { id: "keep2", kind: "profile", scope: "global", content: "零散条目二", createdAt: BASE_NOW - 1000 });
 	h.store.updateTaskState({ consolidationCursor: "123" });
 	await h.svc.resetDoc("global:profile");
-	expect(h.store.getTaskState().regenerateDocs).toEqual(["global:profile"]);
 	const revId = h.store.listRevisions()[0].id;
 	h.svc.rollback(revId);
 	expect(h.store.getDoc("global:profile")?.content).toBe("删前画像");
-	expect(h.store.getTaskState().regenerateDocs).toEqual([]);
-});
-
-test("resetDoc 是事务：写标记失败（事故现场——缺 regenerate_docs 列）→ 抛错，但文档不删、修订不写", async () => {
-	const h = await makeHarness();
-	doc(h, "global:profile", "删前画像");
-	h.db.exec("ALTER TABLE memory_task_state DROP COLUMN regenerate_docs");
-	expect(() => h.svc.resetDoc("global:profile")).toThrow();
-	expect(h.store.getDoc("global:profile")?.content).toBe("删前画像");
-	expect(h.store.listRevisions()).toHaveLength(0);
+	const kept = h.db.query("SELECT content FROM memories WHERE id = 'keep2'").get() as { content: string } | null;
+	expect(kept?.content).toBe("零散条目二");
 });

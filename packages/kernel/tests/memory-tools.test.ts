@@ -7,11 +7,6 @@ import {
   parseTimeBound,
   type MemoryToolContext,
 } from "../src/memory/tools";
-import {
-  validateConsolidationPlan,
-  type ConsolidationContext,
-} from "../src/memory/curation/consolidate";
-import { CurationStore } from "../src/memory/curation/store";
 import { renderSnapshot } from "../src/memory/snapshot";
 import {
   loadVectorExtension,
@@ -1004,70 +999,6 @@ test("memory_add 落库 origin='auto' + locked=0（agent 常规写入，摘要�
 	expect(prow.locked).toBe(0);
 });
 
-test("memory_add 落库的锁定条目：整理器守卫拒绝改写（端到端验证策略承诺）", async () => {
-	// 锁定条目现仅来自 UI 手动添加路径（MemoryStore.add）；此处直接按该路径落库
-	const manual = ctx.dao.insert({
-		kind: "knowledge",
-		target: "memory",
-		scope: "project",
-		projectId: "Wa-Pi",
-		content: "用户明确要求记住的结论",
-		source: "user",
-		origin: "user",
-		locked: true,
-	});
-	const res = { success: true, id: manual.id };
-	// 整理器合并校验视角：对该条的失效/改写 op 均被锁定守卫拒绝（update/merge/invalidate 共用锁定分支）
-	const cctx: ConsolidationContext = {
-		store: new CurationStore(ctx.dao.db),
-		model: {
-			async run() {
-				throw new Error("validate 阶段不应调模型");
-			},
-		},
-		modelId: "test",
-		promptVersion: "test",
-		projects: [
-			{
-				projectId: "Wa-Pi",
-				projectName: "Wa-Pi",
-				existingKnowledge: [],
-				userNotes: "",
-				summary: "",
-			},
-		],
-		globalProfile: { content: "", userNotes: "" },
-		newExtractions: [],
-		profileHints: [],
-		deletedSessionIds: [],
-	};
-	const invalidate = validateConsolidationPlan(
-		{
-			profile: null,
-			projectSummaries: [],
-			knowledgeOps: [{ op: "invalidate", id: res.id, reason: "过时" }],
-		},
-		cctx,
-		Date.now(),
-	);
-	expect(invalidate.ok).toBe(false);
-	if (!invalidate.ok) expect(invalidate.error).toContain("锁定");
-
-	const update = validateConsolidationPlan(
-		{
-			profile: null,
-			projectSummaries: [],
-			knowledgeOps: [
-				{ op: "update", id: res.id, content: "改写", sources: [] },
-			],
-		},
-		cctx,
-		Date.now(),
-	);
-	expect(update.ok).toBe(false);
-	if (!update.ok) expect(update.error).toContain("锁定");
-});
-
 // ── 任务 7：统一混合检索——会话摘要通道 + sourceType + 默认排除旧执行流水 ──
 
 /** 经 CurationStore 在 ctx 库种一条原料层会话摘要 */
@@ -1075,24 +1006,11 @@ function seedCurationSession(
   sessionId: string,
   opts: { projectId?: string | null; summary?: string; status?: "pending" | "extracted" } = {},
 ): void {
-  new CurationStore(ctx.dao.db).upsertSession({
-    sessionId,
-    sourceType: "session",
-    sourceRef: "",
-    projectId: opts.projectId ?? "Wa-Pi",
-    status: opts.status ?? "extracted",
-    rawMemory: "用户：我们讨论了部署演练的细节",
-    sessionSummary: opts.summary ?? "",
-    keywords: "",
-    extractedThrough: null,
-    usageCount: 0,
-    lastUsedAt: null,
-    model: null,
-    promptVersion: null,
-    error: null,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  });
+  ctx.dao.db.run(
+    `INSERT INTO memory_sessions (session_id, source_type, source_ref, project_id, status, raw_memory, session_summary, keywords, usage_count, model, prompt_version, error, created_at, updated_at)
+     VALUES (?, 'session', '', ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?)`,
+    [sessionId, opts.projectId ?? "Wa-Pi", opts.status ?? "extracted", "用户：我们讨论了部署演练的细节", opts.summary ?? "", null, null, null, Date.now(), Date.now()],
+  );
 }
 
 function sessionUsage(sessionId: string): number {
@@ -1103,7 +1021,7 @@ function sessionUsage(sessionId: string): number {
   ).n;
 }
 
-test("memory_search 命中会话摘要：sourceType=session、kind=execution 兼容、命中记弱使用", async () => {
+test("memory_search 命中会话摘要：sourceType=session、kind=execution 兼容（历史只读表不写 usage）", async () => {
   seedCurationSession("sess-t7", { summary: "会话摘要：部署演练质量检查" });
 
   const res = await call("memory_search", { query: "质量检查" });
@@ -1115,8 +1033,8 @@ test("memory_search 命中会话摘要：sourceType=session、kind=execution 兼
   expect(hit.scope).toBe("project");
   expect(hit.projectId).toBe("Wa-Pi");
   expect(hit.archived).toBe(false);
-  // 检索命中记弱使用：usage_count 0 → 1
-  expect(sessionUsage("sess-t7")).toBe(1);
+  // memory_sessions 为历史只读表：命中会话不再写 usage_count
+  expect(sessionUsage("sess-t7")).toBe(0);
 });
 
 test("memory_search 默认不再返回旧执行流水；显式 kind=execution 仍可检索", async () => {
@@ -1148,8 +1066,8 @@ test("memory_read 读会话摘要：返回摘要与 raw memory、读取记强使
   expect(res.content).toContain("部署演练");
   expect(res.rawMemory).toContain("部署演练");
   expect(res.sources).toEqual([]);
-  // memory_read 记强使用
-  expect(sessionUsage("sess-read")).toBe(1);
+  // memory_sessions 为历史只读表：读取会话不再写 usage_count
+  expect(sessionUsage("sess-read")).toBe(0);
 
   // 会话归属：带项目的会话不能被别的项目上下文读到
   ctx = { ...ctx, projectId: "Other" };
@@ -1161,8 +1079,7 @@ test("memory_read 读会话摘要：返回摘要与 raw memory、读取记强使
 
 test("memory_read 返回知识的失效状态与整理来源", async () => {
   const added = await call("memory_add", { target: "memory", content: "带来源的质量检查结论" });
-  const store = new CurationStore(ctx.dao.db);
-  store.setSources(added.id, [{ type: "session", id: "sess-src" }]);
+  ctx.dao.db.run("INSERT INTO memory_sources (memory_id, source_type, source_id) VALUES (?, 'session', 'sess-src')", [added.id]);
 
   // 未失效：invalidated=false
   const fresh = await call("memory_read", { id: added.id });
@@ -1171,7 +1088,7 @@ test("memory_read 返回知识的失效状态与整理来源", async () => {
   expect(fresh.sources).toEqual([{ type: "session", id: "sess-src" }]);
 
   // 软失效后：invalidated=true + 原因
-  store.invalidateKnowledge(added.id, "被新结论取代", Date.now());
+  ctx.dao.db.run("UPDATE memories SET invalidated_at = ?, invalidated_reason = ? WHERE id = ?", [Date.now(), "被新结论取代", added.id]);
   const stale = await call("memory_read", { id: added.id });
   expect(stale.invalidated).toBe(true);
   expect(stale.invalidatedReason).toBe("被新结论取代");

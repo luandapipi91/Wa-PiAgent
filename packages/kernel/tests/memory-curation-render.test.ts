@@ -251,7 +251,7 @@ test("buildInjection：截断点落在代理对中间时码点安全回退（emo
 
 // ── 记忆策略段（system-prompt.ts）──
 
-test("策略段 full：含 memory_search / memory_read，不含「任务收尾必写执行记录」", () => {
+test("策略段 full：含 memory_search / memory_read，并恢复任务收尾写 execution 引导", () => {
 	const full = resolveMemoryPolicyPrompt({
 		policyEnabled: true,
 		memoryPolicyStyle: "full",
@@ -259,24 +259,26 @@ test("策略段 full：含 memory_search / memory_read，不含「任务收尾�
 	expect(full).toBe(DEFAULT_MEMORY_POLICY_PROMPT);
 	expect(full).toContain("memory_search");
 	expect(full).toContain("memory_read");
-	expect(full).not.toContain("任务收尾必写执行记录");
-	expect(full).not.toContain("kind=execution");
+	expect(full).toContain("任务收尾");
+	expect(full).toContain('kind: "execution"');
+	expect(full).not.toContain("自动整理会话");
 });
 
-test("策略段 compact：含 memory_search，不含「任务收尾必写执行记录」与 execution 必记句", () => {
+test("策略段 compact：含 memory_search 与任务收尾 execution 引导", () => {
 	const compact = resolveMemoryPolicyPrompt({
 		policyEnabled: true,
 		memoryPolicyStyle: "compact",
 	});
 	expect(compact).toBe(COMPACT_MEMORY_POLICY_PROMPT);
 	expect(compact).toContain("memory_search");
-	expect(compact).not.toContain("任务收尾必写执行记录");
-	expect(compact).not.toContain("kind=execution");
+	expect(compact).toContain("任务收尾");
+	expect(compact).toContain("execution");
 });
 
-test("策略段说明系统自动整理，写入仅保留用户显式指令场景", () => {
+test("策略段说明零散条目定期摘要成近期记忆，并保留用户显式指令场景", () => {
 	const full = resolveMemoryPolicyPrompt({ policyEnabled: true });
-	expect(full).toContain("自动整理");
+	expect(full).toContain("近期记忆");
+	expect(full).toContain("摘要");
 	expect(full).toContain("记住");
 	expect(full).toContain("忘掉");
 	expect(full).toContain("纠正");

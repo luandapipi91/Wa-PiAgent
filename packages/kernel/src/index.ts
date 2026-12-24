@@ -1,11 +1,9 @@
 import { ConfigStore } from "./config-store";
 import { detectBash } from "./shell-detect";
 import { createCascadingProjectStore } from "./subagent-cascade-store";
-import { createMemoryAwareProjectStore } from "./memory/curation/project-hooks";
 import { MemoryCurationService } from "./memory/curation/service";
 import { createPiCurationModelRunner } from "./memory/curation/model-adapter";
 import { DEFAULT_SUMMARY_WINDOW_DAYS } from "./memory/curation/constants";
-import { readSessionHistory } from "./session-history";
 import { ProviderStore } from "./provider-store";
 import { syncCompactionOverrides } from "./compaction-overrides";
 import { AgentManager, IDLE_REAP_THRESHOLD_MS } from "./agent-manager";
@@ -129,63 +127,6 @@ async function ensureWebSearchConfig(waPiDir: string): Promise<void> {
 	}
 }
 
-/**
- * 生产 SessionReader（整理任务的 readSessionTranscript deps）。
- * - 普通会话：projectStore 查会话记录 → readSessionHistory 读当前分支消息
- *   （压缩感知）→ 拼 "role: 正文" 文本；来源按会话 source 归类；
- * - legacy 原料行（sessionId 以 legacy: 开头）：ref 是旧 execution memory id，
- *   正文直读 memories 表；来源归 scheduler（非本地交互，不作画像候选）。
- * 任何失败（文件缺失/损坏/无正文）返回 null，调用方跳过该候选，不写库。
- */
-async function readCurationTranscript(
-	sessionId: string,
-	ref: string,
-	projectStore: { load(): Promise<{ sessions: SessionEntity[] }> },
-): Promise<{
-	content: string;
-	source: "interactive" | "scheduler" | "im";
-	projectId: string;
-} | null> {
-	try {
-		if (sessionId.startsWith("legacy:")) {
-			const row = openMemoryDb(WA_PI_DIR)
-				.query("SELECT content, project_id FROM memories WHERE id = ? AND kind = 'execution'")
-				.get(ref) as { content: string; project_id: string | null } | null;
-			if (!row?.content?.trim()) return null;
-			return {
-				content: String(row.content),
-				source: "scheduler",
-				projectId: row.project_id ?? "",
-			};
-		}
-		const { sessions } = await projectStore.load();
-		const s = sessions.find((x) => x.id === sessionId);
-		if (!s) return null;
-		const msgs = await readSessionHistory(ref || s.piSessionFile);
-		const lines: string[] = [];
-		for (const m of msgs) {
-			const c = (m as { content?: unknown }).content;
-			const body =
-				typeof c === "string"
-					? c
-					: Array.isArray(c)
-						? c
-							.filter((x: { type?: string }) => x?.type === "text")
-							.map((x: { text?: string }) => x.text ?? "")
-							.join("\n")
-						: "";
-			if (!body.trim()) continue;
-			lines.push(`${m.role}: ${body}`);
-		}
-		const content = lines.join("\n\n");
-		if (!content.trim()) return null;
-		const source = s.source === "im" ? "im" : s.source === "scheduler" ? "scheduler" : "interactive";
-		return { content, source, projectId: s.projectId };
-	} catch {
-		return null;
-	}
-}
-
 export async function startKernel(opts?: {
 	staticDir?: string;
 	port?: number;
@@ -280,14 +221,7 @@ export async function startKernel(opts?: {
 	const configStore = new ConfigStore();
 	// 永久删除会话时级联清理其子代理转录目录（规格 §10；软删除不清理）。
 	// 这是生产环境唯一的 store 构造点，装饰器挂在这里即覆盖全部永久删除入口。
-	// 记忆整理：外层再包记忆感知装饰——软删会话传播知识失效、回收站恢复撤销失效（§4.3.1）。
-	// 记忆库打不开（磁盘满/库损坏）时退回纯级联 store：只损失失效即时性，不影响启动。
-	let projectStore = createCascadingProjectStore();
-	try {
-		projectStore = createMemoryAwareProjectStore(projectStore, openMemoryDb(WA_PI_DIR));
-	} catch (err) {
-		console.warn("[kernel] 记忆库打开失败，会话删除不传播知识失效（不影响启动）:", err);
-	}
+	const projectStore = createCascadingProjectStore();
 	const providerStore = new ProviderStore();
 	// 压缩预算同步（pi 0.86+ modelOverrides）：失败不影响启动；写在 pi 子进程 spawn 前以保证首个会话生效
 	await syncCompactionOverrides().catch(() => {});
@@ -1259,8 +1193,6 @@ export async function startKernel(opts?: {
 				const cfg = await memoryStore.getConfig();
 				return cfg.summaryWindowDays ?? DEFAULT_SUMMARY_WINDOW_DAYS;
 			},
-			readSessionTranscript: (sessionId, ref) =>
-				readCurationTranscript(sessionId, ref, projectStore),
 		});
 		// 启动延迟补偿扫描 + 每小时定时扫描（service 内部自带 startupDelayMs=30s 延迟）
 		curationService.start();

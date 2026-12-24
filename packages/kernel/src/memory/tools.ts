@@ -35,8 +35,7 @@ import type {
 } from "./dao";
 import { firstThreatMessage } from "./threat-patterns";
 import { searchCuratedMemory } from "./curation/search";
-import { CurationStore } from "./curation/store";
-import { recordMemoryUsage } from "./curation/retention";
+import { recordMemoryUsage } from "./curation/usage";
 import { deriveTitle } from "./dao";
 import { scheduleIndexPendingMemories } from "./vector-index";
 
@@ -500,7 +499,6 @@ export function createMemoryTools(ctx: MemoryToolContext): ToolDefinition[] {
         const id = str(params.id).trim();
         if (!id)
           return jsonResult({ success: false, error: "id is required." });
-        const curation = new CurationStore(ctx.dao.db);
         const row = ctx.dao.getById(id);
         if (row) {
           // 归属校验：项目条目不能被别的项目 / 无项目上下文读到（与 replace/remove 的 id 路径同款）
@@ -533,15 +531,39 @@ export function createMemoryTools(ctx: MemoryToolContext): ToolDefinition[] {
                 }
               : {}),
             // 整理来源（memory_sources；legacy 迁移行可能为空数组）
-            sources: curation.getSources(id).map((s) => ({
-              type: s.type,
-              id: s.id,
-            })),
+            sources: (
+              ctx.dao.db
+                .query("SELECT source_type AS type, source_id AS id FROM memory_sources WHERE memory_id = ? ORDER BY rowid")
+                .all(id) as Array<{ type: string; id: string }>
+            ),
           });
         }
         // 会话摘要路径：memory_sessions.session_id（整理后记忆的另一半，
         // memory_search 的 sourceType=session 命中即由此读取全文）
-        const session = curation.getSession(id);
+        const sessionRow = ctx.dao.db
+          .query(
+            "SELECT session_id, project_id, status, raw_memory, session_summary, created_at, updated_at FROM memory_sessions WHERE session_id = ?",
+          )
+          .get(id) as {
+          session_id: string;
+          project_id: string | null;
+          status: string;
+          raw_memory: string;
+          session_summary: string;
+          created_at: number;
+          updated_at: number;
+        } | null;
+        const session = sessionRow
+          ? {
+              sessionId: sessionRow.session_id,
+              projectId: sessionRow.project_id,
+              status: sessionRow.status,
+              rawMemory: sessionRow.raw_memory ?? "",
+              sessionSummary: sessionRow.session_summary ?? "",
+              createdAt: sessionRow.created_at,
+              updatedAt: sessionRow.updated_at,
+            }
+          : null;
         if (!session)
           return jsonResult({
             success: false,
@@ -555,7 +577,6 @@ export function createMemoryTools(ctx: MemoryToolContext): ToolDefinition[] {
             error: `该会话属于另一个项目（projectId ${session.projectId}），不能在项目 ${ctx.projectId ?? "无"} 下读取`,
           });
         }
-        recordMemoryUsage(ctx.dao.db, session.sessionId, "session");
         const summary = session.sessionSummary.trim();
         const text = summary || session.rawMemory;
         return jsonResult({

@@ -26,10 +26,12 @@ export interface PiCurationModelRunnerOptions {
 	authFile?: string;
 	/** 用户自定义 provider 配置（providers.json）；按 slug 匹配注册 */
 	loadProviders: () => Promise<ModelProvider[]>;
-	/** 整理调用固定低温（规格"模型调用参数固定低温"），默认 0.2 */
+	/** 整理调用固定低温（规格"模型调用参数固定低温"），默认 0.1（2026-12-24 摘要调优：0.2 输出偏长且不稳定，降到 0.1） */
 	temperature?: number;
 	/** 单次调用超时 ms，默认 120s */
 	timeoutMs?: number;
+	/** 观测钩子（调优脚本用）：拿到 pi-ai 返回的原始响应 message */
+	onMessage?: (message: unknown) => void;
 }
 
 /** pi-ai 模块集合（内部 API 按 any 使用：版本演进快，仅在本文件内隔离） */
@@ -43,7 +45,7 @@ interface PiModules {
 
 const MODELS_IMPORT_TIMEOUT_MS = 15_000;
 const DEFAULT_CALL_TIMEOUT_MS = 120_000;
-const DEFAULT_TEMPERATURE = 0.2;
+const DEFAULT_TEMPERATURE = 0.0;
 
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
@@ -176,6 +178,13 @@ export function createPiCurationModelRunner(opts: PiCurationModelRunnerOptions):
 				throw new Error(`找不到模型 ${req.model}（provider 未配置或模型不存在）`);
 			}
 			const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+			// pi-ai 的 clampThinkingLevel 会把 off 钳到模型可用档：deepseek 格式模型的
+			// thinkingLevelMap.off 为 null 时 off 被视为不可用 → 被抬到 low 开启思考。
+			// 这类模型显式在 samplingParams 里压掉（samplingParams 最后合并，优先于内置 thinking 分支）。
+			const forceDisableDeepseekThinking =
+				model.reasoning === true &&
+				model.compat?.thinkingFormat === "deepseek" &&
+				(model.thinkingLevelMap?.off ?? null) === null;
 			const message: any = await withTimeout(
 				pi.models.completeSimple(
 					model,
@@ -189,13 +198,17 @@ export function createPiCurationModelRunner(opts: PiCurationModelRunnerOptions):
 						// OpenCode Go/Zen 网关要求请求带 x-opencode-session 路由头（pi-ai 仅在收到
 						// sessionId 时注入）；整理是一次性调用，给一个稳定会话 ID 即可。
 						sessionId: `memory-curation-${crypto.randomUUID()}`,
-						// 整理是短结构化任务：思考模型压到最低思考档，避免思考耗尽输出 token 导致空文本
-						...(model.reasoning ? { reasoning: "minimal" as const } : {}),
+						// 摘要调用关闭思考（用户要求；避免思考耗尽输出 token）
+						...(model.reasoning ? { reasoning: "off" as const } : {}),
+						...(forceDisableDeepseekThinking
+							? { samplingParams: { thinking: { type: "disabled" }, reasoning_effort: undefined } }
+							: {}),
 					},
 				),
 				timeoutMs,
 				"整理模型调用",
 			);
+			opts.onMessage?.(message);
 			const content = Array.isArray(message?.content) ? message.content : [];
 			const usage = (message?.usage ?? {}) as {
 				input?: number;

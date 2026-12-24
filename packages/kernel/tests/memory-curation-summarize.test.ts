@@ -21,6 +21,11 @@ test("SUMMARY_PROMPT：要求纯文本、按时间倒叙、目标约 800 字上�
 	expect(SUMMARY_PROMPT).toContain("不要输出 JSON");
 	expect(SUMMARY_PROMPT).toContain("800");
 	expect(SUMMARY_PROMPT).toContain("1200");
+	expect(SUMMARY_PROMPT).toContain("不超过 1200 字");
+});
+
+test("CURATION_PROMPT_VERSION 定稿为 2026-12-24.3", () => {
+	expect(CURATION_PROMPT_VERSION).toBe("2026-12-24.3");
 });
 
 test("getReadonlyPrompts：冻结对象只含 version/summary，两次取值一致", () => {

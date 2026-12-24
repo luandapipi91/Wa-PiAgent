@@ -26,7 +26,6 @@ import {
   probeModelAvailability,
   registerModelGateFailure,
 } from "./helpers/model-gate";
-import type { MemorySessionStatus } from "../src/memory/curation/types";
 
 // 模型可用性门：只有「断言依赖语义通道真的产出候选」的用例挂门（与
 // memory-tools.test.ts / memory-hybrid-search.test.ts 同款三态约定）。
@@ -75,29 +74,16 @@ function seedSession(
     sessionId: string;
     projectId?: string | null;
     summary: string;
-    status?: MemorySessionStatus;
+    status?: "pending" | "extracted" | "failed" | "skipped" | "polluted" | "pruned";
     rawMemory?: string;
     updatedAt?: number;
   },
 ): string {
-  new CurationStore(db).upsertSession({
-    sessionId: opts.sessionId,
-    sourceType: "session",
-    sourceRef: "",
-    projectId: opts.projectId ?? null,
-    status: opts.status ?? "extracted",
-    rawMemory: opts.rawMemory ?? "",
-    sessionSummary: opts.summary,
-    keywords: "",
-    extractedThrough: null,
-    usageCount: 0,
-    lastUsedAt: null,
-    model: null,
-    promptVersion: null,
-    error: null,
-    createdAt: opts.updatedAt ?? NOW,
-    updatedAt: opts.updatedAt ?? NOW,
-  });
+  db.run(
+    `INSERT INTO memory_sessions (session_id, source_type, source_ref, project_id, status, raw_memory, session_summary, keywords, usage_count, created_at, updated_at)
+     VALUES (?, 'session', '', ?, ?, ?, ?, '', 0, ?, ?)`,
+    [opts.sessionId, opts.projectId ?? null, opts.status ?? "extracted", opts.rawMemory ?? "", opts.summary, opts.updatedAt ?? NOW, opts.updatedAt ?? NOW],
+  );
   return opts.sessionId;
 }
 
@@ -148,7 +134,8 @@ test("知识 + 会话双通道同时命中，sourceType 区分且字段齐全", 
   expect(res.hasMore).toBe(false);
 
   // 使用信号：会话命中记弱使用；知识命中由 dao 的 touchHits 记账
-  expect(sessionUsage(db, "sess-1")).toBe(1);
+  // memory_sessions 为历史只读表：命中会话不再写 usage_count
+  expect(sessionUsage(db, "sess-1")).toBe(0);
   expect(new MemoryDao(db).getById(kId)!.useCount).toBe(1);
   db.close();
 });
@@ -185,7 +172,7 @@ test("失效（invalidated_at）与归档知识默认不返回；pending 会话�
   const archived = seedKnowledge(db, { projectId: "proj-1", content: "归档的质量检查条目" });
   const invalidated = seedKnowledge(db, { projectId: "proj-1", content: "失效的质量检查条目" });
   new MemoryDao(db).archive(archived);
-  store.invalidateKnowledge(invalidated, "已被新结论取代", NOW);
+  db.run("UPDATE memories SET invalidated_at = ?, invalidated_reason = ?, updated_at = ? WHERE id = ?", [NOW, "已被新结论取代", NOW, invalidated]);
   seedSession(db, { sessionId: "s-pending", projectId: "proj-1", summary: "待提取质量检查", status: "pending" });
   seedSession(db, { sessionId: "s-ok", projectId: "proj-1", summary: "已提取质量检查会话" });
 
@@ -233,7 +220,7 @@ test("includeInvalidated 为 UI 展示兼容放行失效条目（默认仍排除
   const db = makeDb();
   const store = new CurationStore(db);
   const invalidated = seedKnowledge(db, { projectId: "proj-1", content: "失效质量检查条目" });
-  store.invalidateKnowledge(invalidated, "被取代", NOW);
+  db.run("UPDATE memories SET invalidated_at = ?, invalidated_reason = ?, updated_at = ? WHERE id = ?", [NOW, "被取代", NOW, invalidated]);
 
   expect((await search(db, { query: "质量检查", projectScope: "proj-1", limit: 10 })).hits).toHaveLength(0);
   const withInvalidated = await search(db, {

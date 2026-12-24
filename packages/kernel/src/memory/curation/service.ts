@@ -1,4 +1,4 @@
-// 内置记忆整理任务服务（内置自动化任务「记忆整理」，规格 §4.4.1/4.4.6）。
+// 内置记忆整理任务服务（内置自动化任务「记忆整理」）。
 //
 // 任务形态（用户拍板）：
 // - 默认开启（paused=false）、可暂停（持久化到 memory_task_state）、不可删除
@@ -7,25 +7,12 @@
 //   running 运行标记失败，保证 memory_runs 中无悬挂）；
 // - 触发：启动后延迟 startupDelayMs 做一次补偿扫描（startup），之后每
 //   scanIntervalMs 定时扫描（timer）；manual 可随时手动运行（含暂停期间），
-//   但仍受单飞锁约束；暂停时 timer/startup 直接返回 skipped，不发起任何
-//   提取/合并模型调用；
-// - 管线：先 runRetentionSweep，再 Phase1 提取（候选来自 projectStore 会话
-//   记录 + memory_sessions 现状 + deps.readSessionTranscript，每批 ≤
-//   EXTRACTION_BATCH_LIMIT，逐条 extractSession），有新提取才做 Phase2 合并
-//   （每项目+全局 consolidate）；所有模型调用经计量 runner 记录 model/
-//   promptVersion/tokens 到 memory_runs；
-// - 失败退避：运行失败（模型解析失败 / 全部候选提取失败 / 合并失败）→
-//   consecutiveFailures++、lastError；达到 CONSECUTIVE_FAILURE_PAUSE 自动
-//   paused=true；成功重置 consecutiveFailures=0、lastSuccessAt、lastError=null。
-//
-// 衔接裁定（任务 8 上下文）：
-// 1) extractSession 返回 {ok:false} 时由本层写入/更新 memory_sessions 为
-//    status='failed' + error + updated_at=now（下一轮按 EXTRACT_RETRY_BACKOFF_MS
-//    退避跳过，见 extract.selectExtractionCandidates）；
-// 2) 合并上下文 newExtractions 的 interactive 标志由本层按会话来源填充
-//    （interactive=true / scheduler、legacy、im=false），非 interactive 不得
-//    作为画像重写来源（consolidate 守卫强制）；
-// 3) SessionReader 与 modelRunner 均经 deps 注入（单测 fake；生产 model-adapter）。
+//   但仍受单飞锁约束；暂停时 timer/startup 直接返回 skipped；
+// - 管线（2026-12-24 方案）：读窗口内零散条目（profile/knowledge/execution，未归档未失效），
+//   按 scope/project_id 分组 → 每组一次模型调用产出摘要文本（≤1200，超限按句界截断）→
+//   一个事务拍一版 consolidation 修订后写入 memory_docs；零散条目只读、永不改写；
+// - 失败退避：运行失败（模型解析失败 / 全部组摘要失败）→ consecutiveFailures++、
+//   lastError；达到 CONSECUTIVE_FAILURE_PAUSE 自动 paused=true；成功重置失败退避。
 import {
 	CONSECUTIVE_FAILURE_PAUSE,
 	NOTES_MAX_CHARS,
@@ -65,14 +52,6 @@ export interface CurationServiceDeps {
 	loadProviders: () => Promise<ModelProvider[]>;
 	/** 摘要窗口天数（0 = 不限；记忆配置 summaryWindowDays 归一后的值） */
 	getSummaryWindowDays: () => Promise<number>;
-	readSessionTranscript: (
-		sessionId: string,
-		ref: string,
-	) => Promise<{
-		content: string;
-		source: "interactive" | "scheduler" | "im";
-		projectId: string;
-	} | null>;
 	now?: () => number;
 	scanIntervalMs?: number; // 默认 1h
 	startupDelayMs?: number; // 默认 30s
@@ -80,7 +59,7 @@ export interface CurationServiceDeps {
 
 export type CurationServiceStatus = MemoryCurationStatusPayload;
 
-/** 摘要文档 docKey 常量（与 render.ts / consolidate.ts 的写入侧同源） */
+/** 摘要文档 docKey 常量（与 render.ts 同源） */
 const DOC_GLOBAL_PROFILE = "global:profile";
 const DOC_GLOBAL_NOTES = "global:notes";
 /** 时间线合并池上限：两类来源各取最多 N 条后内存排序分页（UI 时间线场景足够） */
@@ -326,7 +305,7 @@ export class MemoryCurationService {
 	}
 
 	/**
-	 * 回滚到修订快照（restoreRevision 一个事务恢复 docs/knowledge/sources，notes 永不覆盖），
+	 * 回滚到修订快照（restoreRevision 只恢复 docs，notes 永不覆盖；零散条目永不触碰），
 	 * 回滚本身也记一版（kind=rollback）。修订不存在/快照损坏 → Error（分发层转 400）。
 	 */
 	/** UI 侧入口：global → global:profile；project → project:<登记 id>:summary（项目不可解析 → project.notFound） */
@@ -345,8 +324,7 @@ export class MemoryCurationService {
 	 * 删除自动摘要并安排重新生成（用户主动操作）：
 	 * - 只允许 global:profile / project:<id>:summary；用户备注永不可删（store.deleteDoc 校验）；
 	 * - 先拍一版 manual 修订（= 删前状态，修订历史可回滚找回）再删行；
-	 * - 标记到 task_state.regenerateDocs、清空合并游标：下一次合并纳入全部已提取会话、只重写这些文档，
-	 *   不碰知识与列表外的摘要（见 consolidate 守卫）；成功后标记自动清除。
+	 * - 清空游标；后续运行若窗口内有条目即重新生成摘要。
 	 * docKey 非法 → Error（分发层转 400）。
 	 */
 	resetDoc(docKey: string): void {
@@ -358,16 +336,13 @@ export class MemoryCurationService {
 		this.store.runInTransaction(() => {
 			this.store.createRevision("manual");
 			this.store.deleteDoc(docKey);
-			const cur = this.store.getTaskState();
-			const regenerateDocs = [...new Set([...cur.regenerateDocs, docKey])];
-			this.store.updateTaskState({ regenerateDocs, consolidationCursor: null });
+			this.store.updateTaskState({ consolidationCursor: null });
 		});
 	}
 
 	/**
-	 * 修订前后对比：修订前 = 该修订快照（合并前状态）；修订后 = 时间上更晚的下一版修订快照，
-	 * 若该修订已是最新则取当前库整理态。知识变更按 id 比对（新增 / 改写 / 失效 / 移除），
-	 * 文档变更按 docKey 比对 content。修订不存在抛 Error（分发层转 400）。
+	 * 修订前后对比：修订前 = 该修订快照；修订后 = 时间上更晚的下一版修订快照，
+	 * 若该修订已是最新则取当前库整理态。文档变更按 docKey 比对 content。修订不存在抛 Error（分发层转 400）。
 	 */
 	async getRevisionDiff(revisionId: string): Promise<MemoryCurationRevisionDiff> {
 		const list = this.store.listRevisions();
@@ -391,8 +366,6 @@ export class MemoryCurationService {
 
 	rollback(revisionId: string): string {
 		this.store.restoreRevision(revisionId);
-		// 用户显式回滚 = 不要再重新生成：清掉「待重生成」标记，否则下次整理会把找回的版本再重写一遍
-		this.store.updateTaskState({ regenerateDocs: [] });
 		const id = this.store.createRevision("rollback");
 		scheduleIndexPendingMemories(new MemoryDao(this.deps.db));
 		return id;
