@@ -51,7 +51,7 @@ export interface CurationServiceDeps {
 	projectStore: ProjectStore;
 	modelRunner: CurationModelRunner;
 	loadProviders: () => Promise<ModelProvider[]>;
-	/** 摘要窗口天数（0 = 不限；记忆配置 summaryWindowDays 归一后的值） */
+	/** 摘要窗口天数（1–30 天，默认 14；记忆配置 summaryWindowDays 归一后的值） */
 	getSummaryWindowDays: () => Promise<number>;
 	now?: () => number;
 	scanIntervalMs?: number; // 默认 1h
@@ -547,12 +547,12 @@ export class MemoryCurationService {
 	/** 摘要窗口天数：deps 未注入时用默认值 7 */
 	private async summaryWindowDays(): Promise<number> {
 		const raw = await this.deps.getSummaryWindowDays();
-		return Number.isInteger(raw) && raw >= 0 && raw <= SUMMARY_WINDOW_MAX_DAYS ? raw : DEFAULT_SUMMARY_WINDOW_DAYS;
+		return Number.isInteger(raw) && raw >= 1 && raw <= SUMMARY_WINDOW_MAX_DAYS ? raw : DEFAULT_SUMMARY_WINDOW_DAYS;
 	}
 
 	/**
 	 * 窗口内零散条目分组：
-	 * - SQL：archived=0、invalidated_at IS NULL、scope/kind 合法、updated_at >= since（windowDays=0 不加该条件）；
+	 * - SQL：archived=0、invalidated_at IS NULL、scope/kind 合法、updated_at >= since（最近 windowDays 天，1–30 默认 14）；
 	 * - 全局 → 组 global:profile（scope=global 的 profile 条目）；
 	 * - 项目 → 按 project_id 分组得到 project:<pid>:summary（knowledge + execution）；
 	 * - windowEmpty：memory_docs 中已有正文、但本次不在分组内的自动摘要 docKey。
@@ -562,13 +562,13 @@ export class MemoryCurationService {
 		windowEmpty: string[];
 	}> {
 		const windowDays = await this.summaryWindowDays();
-		const since = windowDays > 0 ? now - windowDays * 86_400_000 : null;
+		const since = now - windowDays * 86_400_000;
 		const baseWhere = `archived = 0 AND invalidated_at IS NULL
 			AND ((scope = 'global' AND kind = 'profile') OR (scope = 'project' AND kind IN ('knowledge','execution')))`;
 		const sql = `SELECT id, kind, title, content, scope, project_id, created_at, updated_at FROM memories
-			WHERE ${baseWhere}${since !== null ? " AND updated_at >= ?" : ""}
+			WHERE ${baseWhere} AND updated_at >= ?
 			ORDER BY created_at DESC`;
-		const rows = (since !== null ? this.deps.db.query(sql).all(since) : this.deps.db.query(sql).all()) as Array<{
+		const rows = this.deps.db.query(sql).all(since) as Array<{
 			id: string;
 			kind: SummaryEntry["kind"];
 			title: string;

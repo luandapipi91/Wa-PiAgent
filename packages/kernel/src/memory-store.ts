@@ -82,9 +82,9 @@ function parseTagsJson(raw: string): string[] {
   }
 }
 
-/** 摘要窗口天数合法值：0..30 的整数 → 原值；其余（含非数字/小数/越界/undefined/null）→ 默认 7 */
+/** 摘要窗口天数合法值：1..30 的整数 → 原值；其余（含 0/非数字/小数/越界/undefined/null）→ 默认 14 */
 export function normalizeSummaryWindowDays(v: unknown): number {
-  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= SUMMARY_WINDOW_MAX_DAYS
+  return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= SUMMARY_WINDOW_MAX_DAYS
     ? v
     : DEFAULT_SUMMARY_WINDOW_DAYS;
 }

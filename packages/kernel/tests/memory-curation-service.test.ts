@@ -72,7 +72,7 @@ async function makeHarness(opts?: { providers?: ProviderFixture[]; contextWindow
 	const projectStore = new ProjectStore(join(dir, "projects.json"));
 	const fake = makeFakeRunner();
 	let now = BASE_NOW;
-	let windowDays = opts?.windowDays ?? 7;
+	let windowDays = opts?.windowDays ?? 14;
 	let providers: ProviderFixture[] = opts?.providers ?? [
 		{ ...DEFAULT_PROVIDER, models: [{ id: "m1", contextWindow: opts?.contextWindow ?? 128000, maxTokens: 4096 }] },
 	];
@@ -478,10 +478,10 @@ test("按项目分组：全局 3 条 profile + 项目 A 2 条 knowledge/executio
 	expect(b.entries.map((e: any) => e.id).sort()).toEqual(["b1"]);
 });
 
-test("窗口过滤：8 天前的条目不进组；归档/失效的条目不进组", async () => {
+test("窗口过滤（默认 14 天）：13 天前的条目进组、15 天前的不进组；归档/失效的条目不进组", async () => {
 	const h = await makeHarness();
-	seedEntry(h, { id: "in-window", kind: "profile", scope: "global", content: "x", createdAt: BASE_NOW - 6 * DAY });
-	seedEntry(h, { id: "too-old", kind: "profile", scope: "global", content: "x", createdAt: BASE_NOW - 8 * DAY });
+	seedEntry(h, { id: "in-window", kind: "profile", scope: "global", content: "x", createdAt: BASE_NOW - 13 * DAY });
+	seedEntry(h, { id: "too-old", kind: "profile", scope: "global", content: "x", createdAt: BASE_NOW - 15 * DAY });
 	seedEntry(h, { id: "archived", kind: "profile", scope: "global", content: "x", createdAt: BASE_NOW - DAY, archived: 1 });
 	seedEntry(h, { id: "invalid", kind: "profile", scope: "global", content: "x", createdAt: BASE_NOW - DAY, invalidatedAt: BASE_NOW - 100 });
 	const { groups } = await (h.svc as any).collectSummaryGroups(BASE_NOW);
@@ -598,15 +598,22 @@ test("预算随模型上下文：模型 contextWindow 32 000 → 预算 8 000 �
 	expect(h.fake.calls[1]!.user).toContain("e1标记");
 });
 
-test("窗口 0 = 不限：getSummaryWindowDays 返回 0 → 30 天前的条目也进组", async () => {
+test("窗口范围 1–30 天、默认 14 天：设 1 只留最近 1 天；设 30 含 30 天内、排除 31 天前；非法 0 回落 14 天", async () => {
 	const h = await makeHarness();
+	seedEntry(h, { id: "recent1", kind: "profile", scope: "global", content: "12 小时前", createdAt: BASE_NOW - 12 * 3_600_000 });
+	seedEntry(h, { id: "old2", kind: "profile", scope: "global", content: "2 天前", createdAt: BASE_NOW - 2 * DAY });
 	seedEntry(h, { id: "old30", kind: "profile", scope: "global", content: "30 天前", createdAt: BASE_NOW - 30 * DAY });
-	h.setWindowDays(0);
-	const { groups } = await (h.svc as any).collectSummaryGroups(BASE_NOW);
-	expect(groups.flatMap((g: any) => g.entries.map((e: any) => e.id))).toContain("old30");
-	h.setWindowDays(7);
-	const { groups: g7 } = await (h.svc as any).collectSummaryGroups(BASE_NOW);
-	expect(g7.flatMap((g: any) => g.entries.map((e: any) => e.id))).not.toContain("old30");
+	seedEntry(h, { id: "old31", kind: "profile", scope: "global", content: "31 天前", createdAt: BASE_NOW - 31 * DAY });
+	const idsOf = async (days: number) => {
+		h.setWindowDays(days);
+		const { groups } = await (h.svc as any).collectSummaryGroups(BASE_NOW);
+		return groups.flatMap((g: any) => g.entries.map((e: any) => e.id)).sort();
+	};
+	expect(await idsOf(1)).toEqual(["recent1"]);
+	expect(await idsOf(14)).toEqual(["old2", "recent1"]);
+	expect(await idsOf(30)).toEqual(["old2", "old30", "recent1"]);
+	// 0 不再是「不限」：非法值回落默认 14 天
+	expect(await idsOf(0)).toEqual(["old2", "recent1"]);
 });
 
 test("getRevisionDiff 不再有 knowledgeChanges；docsChanged 仍正确", async () => {

@@ -86,7 +86,7 @@ export interface MemoryConfig {
   policyEnabled?: boolean;
   /** 是否启用本地语义检索（默认 true；模型或扩展不可用时自动降级） */
   semanticEnabled?: boolean;
-  /** 摘要窗口天数（0–30；0 = 不限；缺省/非法回落 7） */
+  /** 摘要窗口天数（1–30 天；缺省/非法回落默认 14 天） */
   summaryWindowDays?: number;
 }
 
@@ -166,7 +166,7 @@ export interface MemoryConfigSetEvent {
   policyEnabled?: boolean;
   /** 是否启用本地语义检索（缺省 true；false 时 memory_search 只走词法） */
   semanticEnabled?: boolean;
-  /** 摘要窗口天数（0–30；0 = 不限；缺省/非法回落 7） */
+  /** 摘要窗口天数（1–30 天；缺省/非法回落默认 14 天） */
   summaryWindowDays?: number;
 }
 

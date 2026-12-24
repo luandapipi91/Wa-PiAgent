@@ -797,7 +797,7 @@ const en = {
 		notesMeter: "{{used}} / {{limit}} used · ~{{remaining}} chars left in injection budget",
 		notesOverLimit: "{{used}} / {{limit}} · over the limit, cannot save",
 		summaryWindowLabel: "Summary window",
-		summaryWindowHint: "days (0 = unlimited, up to 30)",
+		summaryWindowHint: "days (1–30, default 14)",
 		resetSummary: "Delete & regenerate",
 		resetSummaryHint: "Delete this auto-generated summary; the curator will regenerate it from recent entries within the summary window. Your notes are untouched.",
 		resetSummaryConfirmTitle: "Delete this auto summary?",

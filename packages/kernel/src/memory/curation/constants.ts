@@ -14,9 +14,9 @@ export const INJECTION_OVERHEAD_CHARS = MEMORY_INJECTION_OVERHEAD_CHARS;
 export const NOTES_MAX_CHARS = MEMORY_NOTES_MAX_CHARS;
 export const CONSECUTIVE_FAILURE_PAUSE = 3;
 // ---- 2026-12-24 新方案：二次摘要（滚动窗口）常量 ----
-/** 摘要窗口默认天数 */
-export const DEFAULT_SUMMARY_WINDOW_DAYS = 7;
-/** 摘要窗口上限天数（记忆页可设 0–30；0 = 不限） */
+/** 摘要窗口默认天数（1–30 天范围，默认 14 天） */
+export const DEFAULT_SUMMARY_WINDOW_DAYS = 14;
+/** 摘要窗口上限天数（记忆页可设 1–30 天） */
 export const SUMMARY_WINDOW_MAX_DAYS = 30;
 /** 原料预算比例：条目正文总量 ≤ 当前整理模型 contextWindow × 该比例（按字符计） */
 export const SUMMARY_INPUT_BUDGET_RATIO = 0.25;

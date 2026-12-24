@@ -36,8 +36,8 @@ test("getReadonlyPrompts：冻结对象只含 version/summary，两次取值一�
 	expect(p.version).toBe(CURATION_PROMPT_VERSION);
 });
 
-test("常量：窗口默认 7、上限 30、原料预算比例 0.25、缺省上下文 128000", () => {
-	expect(DEFAULT_SUMMARY_WINDOW_DAYS).toBe(7);
+test("常量：窗口默认 14、上限 30、原料预算比例 0.25、缺省上下文 128000", () => {
+	expect(DEFAULT_SUMMARY_WINDOW_DAYS).toBe(14);
 	expect(SUMMARY_WINDOW_MAX_DAYS).toBe(30);
 	expect(SUMMARY_INPUT_BUDGET_RATIO).toBe(0.25);
 	expect(DEFAULT_CONTEXT_WINDOW).toBe(128_000);

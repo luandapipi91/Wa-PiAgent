@@ -552,7 +552,7 @@ test("点策略注入开关 → PUT /api/memories/config 带 policyEnabled", asy
 	expect(body.policyEnabled).toBe(false);
 });
 
-test("更多菜单含摘要窗口输入：默认显示 7；改为 14 失焦 → PUT config 含 summaryWindowDays: 14；清空/非数字不发请求", async () => {
+test("更多菜单含摘要窗口输入：默认显示 14；改为 20 失焦 → PUT config 含 summaryWindowDays: 20；0/清空/非数字/越界不发请求", async () => {
 	putMock.mockReset();
 	putMock.mockImplementation(async () => ({}));
 	mockWithPanelData();
@@ -562,25 +562,25 @@ test("更多菜单含摘要窗口输入：默认显示 7；改为 14 失焦 → 
 	fireEvent.click(screen.getByTestId("memory-more-menu"));
 	await screen.findByTestId("memory-more-popup");
 	const input = screen.getByTestId("memory-summary-window-input") as HTMLInputElement;
-	expect(input.value).toBe("7");
+	expect(input.value).toBe("14");
+	expect(input.min).toBe("1");
+	expect(input.max).toBe("30");
 
-	fireEvent.change(input, { target: { value: "14" } });
+	fireEvent.change(input, { target: { value: "20" } });
 	fireEvent.blur(input);
 	await waitFor(() => {
 		expect(putMock.mock.calls.length).toBeGreaterThan(0);
 	});
 	const [url, body] = putMock.mock.calls.at(-1)! as [string, Record<string, unknown>];
 	expect(url).toBe("/api/memories/config");
-	expect(body.summaryWindowDays).toBe(14);
+	expect(body.summaryWindowDays).toBe(20);
 
-	// 清空/非数字 → 不发请求，输入重置回当前值
+	// 0（不再是「不限」）/清空/非数字/越界 → 不发请求，输入重置回当前值
 	const before = putMock.mock.calls.length;
-	fireEvent.change(input, { target: { value: "" } });
-	fireEvent.blur(input);
-	fireEvent.change(input, { target: { value: "abc" } });
-	fireEvent.blur(input);
-	fireEvent.change(input, { target: { value: "99" } });
-	fireEvent.blur(input);
+	for (const bad of ["0", "", "abc", "31", "99", "3.5"]) {
+		fireEvent.change(input, { target: { value: bad } });
+		fireEvent.blur(input);
+	}
 	expect(putMock.mock.calls.length).toBe(before);
 });
 

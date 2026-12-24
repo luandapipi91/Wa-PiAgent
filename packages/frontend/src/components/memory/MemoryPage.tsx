@@ -438,7 +438,7 @@ export function MemoryPage() {
 									onChange={(v) => setConfigValue({ policyEnabled: v })}
 								/>
 							</label>
-							{/* 摘要窗口：0–30 天整数，0 = 不限；失焦/回车且值合法且与当前不同才保存 */}
+							{/* 摘要窗口：1–30 天整数（默认 14）；失焦/回车且值合法且与当前不同才保存 */}
 							<div className="flex flex-col gap-1" data-testid="memory-summary-window-row">
 								<label className="flex items-center justify-between gap-2">
 									<span className="text-[calc(12px*var(--font-scale))] text-primary">
@@ -446,11 +446,11 @@ export function MemoryPage() {
 									</span>
 									<input
 										type="number"
-										min={0}
+										min={1}
 										max={30}
 										step={1}
-										key={config?.summaryWindowDays ?? 7}
-										defaultValue={config?.summaryWindowDays ?? 7}
+										key={config?.summaryWindowDays ?? 14}
+										defaultValue={config?.summaryWindowDays ?? 14}
 										data-testid="memory-summary-window-input"
 										className="w-16 px-1.5 py-0.5 rounded text-right text-[calc(12px*var(--font-scale))]"
 										style={{
@@ -461,8 +461,8 @@ export function MemoryPage() {
 										onBlur={(e) => {
 											const raw = e.currentTarget.value.trim();
 											const n = Number(raw);
-											const current = config?.summaryWindowDays ?? 7;
-											if (raw !== "" && Number.isInteger(n) && n >= 0 && n <= 30) {
+											const current = config?.summaryWindowDays ?? 14;
+											if (raw !== "" && Number.isInteger(n) && n >= 1 && n <= 30) {
 												if (n !== current) setConfigValue({ summaryWindowDays: n });
 											} else {
 												e.currentTarget.value = String(current);

@@ -775,7 +775,7 @@ const zh = {
 		notesMeter: "已用 {{used}} / {{limit}} · 注入剩余额度约 {{remaining}} 字符",
 		notesOverLimit: "已用 {{used}} / {{limit}} · 超过上限，无法保存",
 		summaryWindowLabel: "摘要窗口",
-		summaryWindowHint: "天（0 = 不限，最远 30 天）",
+		summaryWindowHint: "天（1–30 天，默认 14 天）",
 		resetSummary: "删除并重新生成",
 		resetSummaryHint: "删除这份自动生成的摘要，整理器会基于摘要窗口内的近期零散条目重新生成；你的补充备注不受影响",
 		resetSummaryConfirmTitle: "删除这份自动摘要？",

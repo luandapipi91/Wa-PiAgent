@@ -1,5 +1,5 @@
 // 摘要提示词调优脚本（开发用，不进生产）。
-// 读 WA_PI_DIR/memories.db（缺省 ~/.pi/agent/memories.db）最近 7 天未归档未失效条目，
+// 读 WA_PI_DIR/memories.db（缺省 ~/.pi/agent/memories.db）最近 DEFAULT_SUMMARY_WINDOW_DAYS（默认 14）天未归档未失效条目，
 // 按 scope/project_id 分组，用 buildSummaryUserPrompt 拼输入，经生产 runner 调真实模型 N 次，
 // 输出每组每次的字数 / 是否超 1200 / 是否空 / 是否含代码块 / 思考项数 / token 用量。
 //
