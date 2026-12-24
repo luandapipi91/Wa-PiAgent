@@ -57,7 +57,7 @@ function parseRunDetail(raw: string | null): MemoryRunDetail | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw) as MemoryRunDetail;
-    if (!v || typeof v !== "object" || !Array.isArray(v.extractedSessions)) return null;
+    if (!v || typeof v !== "object" || !Array.isArray(v.summaries) || !Array.isArray(v.failed) || !Array.isArray(v.windowEmpty)) return null;
     return v;
   } catch {
     return null;

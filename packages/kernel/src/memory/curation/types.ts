@@ -57,29 +57,26 @@ export interface MemoryRunRecord {
 }
 
 /**
- * 运行产出明细（memory_runs.detail 的 JSON 形态）：让用户看到「这次整理到底干了什么」。
- * - extractedSessions：Phase 1 本次提取 / 增量提取的会话（各带一句话摘要）；
- * - profile / projectSummaries：修订前后正文（仅列本次有改动的）；未改动则 profile 为 null、数组为空；
- * - knowledge：已应用的知识增删改明细（被守卫拒绝的 op 不在这里，见 rejectedOps）；
- * - held：改动过大被暂缓时的提案与原因（未落库，仅供审阅）；
- * - rejectedOps：守卫丢弃的 op 及原因（模型提了什么、为什么没生效）。
+ * 运行产出明细（memory_runs.detail 的 JSON 形态，2026-12-24 二次摘要方案）：
+ * - summaries：本次重新生成的摘要（原料条数 / 前后正文 / 是否截断 / 因预算丢弃的最旧条数）；
+ * - failed：模型调用失败、未落库的组；
+ * - windowEmpty：已有旧摘要但窗口内无条目、本次未动的 docKey。
  */
 export interface MemoryRunDetail {
-  extractedSessions: Array<{ sessionId: string; title: string; projectId: string; summary: string }>;
-  profile: { before: string; after: string } | null;
-  projectSummaries: Array<{ projectId: string; projectName: string; before: string; after: string }>;
-  knowledge: {
-    added: Array<{ id: string; title: string; projectId: string }>;
-    updated: Array<{ id: string; title: string; projectId: string }>;
-    invalidated: Array<{ id: string; title: string; projectId: string; reason: string; replacedBy?: string }>;
-    merged: Array<{ id: string; title: string; projectId: string; fromIds: string[] }>;
-  };
-  held: { proposal: unknown; reason: string } | null;
-  rejectedOps: Array<{ op: string; index: number; reason: string }>;
+  summaries: Array<{
+    docKey: string;
+    scope: "global" | "project";
+    projectId: string | null;
+    label: string;
+    entryCount: number;
+    before: string;
+    after: string;
+    clipped: boolean;
+    droppedCount: number;
+  }>;
+  failed: Array<{ docKey: string; label: string; error: string }>;
+  windowEmpty: string[];
 }
-
-/** 合并阶段的产出明细（不含 extractedSessions，那由编排层从提取结果累积） */
-export type ConsolidationDetail = Omit<MemoryRunDetail, "extractedSessions">;
 
 /** 内置整理任务状态（memory_task_state 单行） */
 export interface MemoryTaskState {

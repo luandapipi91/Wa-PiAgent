@@ -406,12 +406,21 @@ test("finishRun 写 detail JSON 列；listRuns 返回解析后的 detail；无 d
     store.finishRun(legacy.id, { status: "ok", finishedAt: 1 });
     const r1 = store.startRun("manual", "m", "v");
     const detail = {
-      extractedSessions: [{ sessionId: "s1", title: "会话 1", projectId: "p", summary: "摘要" }],
-      profile: { before: "旧", after: "新" },
-      projectSummaries: [],
-      knowledge: { added: [], updated: [], invalidated: [], merged: [] },
-      held: null,
-      rejectedOps: [],
+      summaries: [
+        {
+          docKey: "global:profile",
+          scope: "global" as const,
+          projectId: null,
+          label: "全局",
+          entryCount: 2,
+          before: "旧",
+          after: "新",
+          clipped: false,
+          droppedCount: 0,
+        },
+      ],
+      failed: [],
+      windowEmpty: ["project:p2:summary"],
     };
     store.finishRun(r1.id, { status: "ok", finishedAt: 2, detail });
     const runs = store.listRuns();

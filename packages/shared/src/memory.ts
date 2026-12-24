@@ -265,25 +265,24 @@ export interface MemoryCurationStatusPayload {
   prompts: MemoryCurationPrompts;
 }
 
-/** 运行产出明细（memory_runs.detail 的协议镜像）：让用户看到「这次整理到底干了什么」 */
+/** 运行产出明细（memory_runs.detail 的协议镜像，2026-12-24 二次摘要方案） */
 export interface MemoryCurationRunDetail {
-  /** Phase 1 本次提取 / 增量提取的会话（各带一句话摘要） */
-  extractedSessions: Array<{ sessionId: string; title: string; projectId: string; summary: string }>;
-  /** 画像修订前后正文；本次未改动则为 null */
-  profile: { before: string; after: string } | null;
-  /** 仅列本次有改动的项目 */
-  projectSummaries: Array<{ projectId: string; projectName: string; before: string; after: string }>;
-  /** 已应用的知识增删改明细（被守卫拒绝的 op 不在这里，见 rejectedOps） */
-  knowledge: {
-    added: Array<{ id: string; title: string; projectId: string }>;
-    updated: Array<{ id: string; title: string; projectId: string }>;
-    invalidated: Array<{ id: string; title: string; projectId: string; reason: string; replacedBy?: string }>;
-    merged: Array<{ id: string; title: string; projectId: string; fromIds: string[] }>;
-  };
-  /** 改动过大被暂缓时的提案与原因（未落库，仅供审阅） */
-  held: { proposal: unknown; reason: string } | null;
-  /** 守卫丢弃的 op 及原因 */
-  rejectedOps: Array<{ op: string; index: number; reason: string }>;
+  /** 本次重新生成的摘要（原料条数 / 前后正文 / 是否截断 / 因预算丢弃的最旧条数） */
+  summaries: Array<{
+    docKey: string;
+    scope: "global" | "project";
+    projectId: string | null;
+    label: string;
+    entryCount: number;
+    before: string;
+    after: string;
+    clipped: boolean;
+    droppedCount: number;
+  }>;
+  /** 模型调用失败、未落库的组 */
+  failed: Array<{ docKey: string; label: string; error: string }>;
+  /** 已有旧摘要但窗口内无条目、本次未动的 docKey */
+  windowEmpty: string[];
 }
 
 /** 整理运行记录（memory_runs 行的协议镜像） */
