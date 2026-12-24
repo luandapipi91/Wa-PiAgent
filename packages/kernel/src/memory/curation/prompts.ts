@@ -5,7 +5,7 @@
 // 每次运行与修订记录 CURATION_PROMPT_VERSION，便于追溯"哪版提示词产出的结果"。
 
 /** 提示词版本：随提示词内容变更而更新，写入 memory_runs / memory_revisions / memory_sessions */
-export const CURATION_PROMPT_VERSION = "2026-12-24.1";
+export const CURATION_PROMPT_VERSION = "2026-12-24.2";
 
 /** Phase 1 会话提取提示词：要求严格 JSON（raw_memory / session_summary / keywords / profile_hints?） */
 export const EXTRACTION_PROMPT = `你是 Wa-Pi 的记忆提取助手。请从给定的会话摘录中提取值得长期保留的记忆。
@@ -65,14 +65,24 @@ export const CONSOLIDATION_PROMPT = `你是 Wa-Pi 的记忆整理助手。请基
 - update/invalidate/merge 的 id / sourceIds 必须指向真实存在的条目或会话；
 - 不要输出任何涉及删除原始会话、物理删除知识行的操作。`;
 
+/** 二次摘要提示词（2026-12-24 新方案）：零散条目 → 一段「近期记忆」纯文本摘要 */
+export const SUMMARY_PROMPT = `你是 Wa-Pi 的「近期记忆摘要助手」。你会收到同一摘要对象（全局或某个项目）的一组零散记忆条目，请把它们整理成一段「近期记忆」摘要。
+
+输入格式：每条一行，形如 "- [kind] [YYYY-MM-DD HH:mm:ss] 标题：正文"。方括号里的时间是该条目的写入时间（本地时间），据此判断事项的新旧与远近。
+
+输出要求（严格遵守）：
+1. 只输出摘要正文，不要输出 JSON、代码块或前后的解释说明。
+2. 按时间倒叙组织，最新的事项在前；同类信息可以合并成一句，不要求固定小节；提及具体事项时可标注其日期。
+3. 目标约 800 字，上限 1200 字；内容不足以支撑时如实写短，不得注水、重复或填充空话。
+4. 只依据给定的条目内容，不编造、不推测未提及的事实。`;
+
 /** 冻结的只读提示词视图（模块级缓存：每次调用返回同一冻结实例） */
 const READONLY_PROMPTS = Object.freeze({
   version: CURATION_PROMPT_VERSION,
-  extraction: EXTRACTION_PROMPT,
-  consolidation: CONSOLIDATION_PROMPT,
+  summary: SUMMARY_PROMPT,
 });
 
-/** 读取全部提示词（只读视图：冻结对象，无任何 setter/override） */
-export function getReadonlyPrompts(): { version: string; extraction: string; consolidation: string } {
+/** 读取只读提示词（冻结对象，无任何 setter/override） */
+export function getReadonlyPrompts(): { version: string; summary: string } {
   return READONLY_PROMPTS;
 }

@@ -40,3 +40,15 @@ export const KNOWLEDGE_CONTENT_MAX_CHARS = 300;
 /** 合并输入里会话 raw_memory 的总预算（字符）：超出时最旧的会话只带一句话摘要、最新的保留完整原料；
  *  重新生成摘要（纳入历史全量）时尤其需要，防原料随会话数无限增长撑爆上下文 */
 export const CONSOLIDATION_INPUT_MAX_CHARS = 80_000;
+
+// ---- 2026-12-24 新方案：二次摘要（滚动窗口）常量 ----
+/** 摘要窗口默认天数 */
+export const DEFAULT_SUMMARY_WINDOW_DAYS = 7;
+/** 摘要窗口上限天数（记忆页可设 0–30；0 = 不限） */
+export const SUMMARY_WINDOW_MAX_DAYS = 30;
+/** 原料预算比例：条目正文总量 ≤ 当前整理模型 contextWindow × 该比例（按字符计） */
+export const SUMMARY_INPUT_BUDGET_RATIO = 0.25;
+/** 模型信息缺 contextWindow 时的缺省上下文（token） */
+export const DEFAULT_CONTEXT_WINDOW = 128_000;
+/** 摘要调用单次输出 token 上限 */
+export const SUMMARY_MAX_OUTPUT_TOKENS = 8192;

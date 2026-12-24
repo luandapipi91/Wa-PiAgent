@@ -245,8 +245,7 @@ export type MemoryCurationSessionStatus =
 /** 只读提示词（内核代码常量，随版本发布；仅 GET 暴露，无任何写路径） */
 export interface MemoryCurationPrompts {
   version: string;
-  extraction: string;
-  consolidation: string;
+  summary: string;
 }
 
 /** 内置任务状态（GET /api/memories/curation/status 的 status 字段） */
