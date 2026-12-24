@@ -319,7 +319,8 @@ export interface MemoryCurationRevisionDiff {
   docsChanged: string[];
 }
 export interface MemoryCurationRevisionSide {
-  docs: Array<{ docKey: string; scope: string; projectId: string | null; content: string }>;
+  /** label：项目文档的项目显示名（区分多个项目变更）；全局文档与旧后端可能缺省 */
+  docs: Array<{ docKey: string; scope: string; projectId: string | null; content: string; label?: string }>;
 }
 
 /** 时间线条目：旧 execution 零散记录（只读视图；历史 memory_sessions 不再进入时间线） */

@@ -175,7 +175,7 @@ test("默认开启：新库 paused=false，getStatus 暴露冻结只读摘要提
 	const h = await makeHarness();
 	const st = await h.svc.getStatus();
 	expect(st.paused).toBe(false);
-	expect(st.prompts.version).toBe("2026-12-24.3");
+	expect(st.prompts.version).toBe("2026-12-24.4");
 	expect(st.prompts.summary).toBe(SUMMARY_PROMPT);
 	expect(Object.keys(st.prompts).sort()).toEqual(["summary", "version"]);
 	expect(st.model).toBe("Prov/m1");
@@ -304,7 +304,7 @@ test("成功运行：memory_runs 一条 ok、lastSuccessAt/nextScanAt 更新、r
 	expect(r.status).toBe("ok");
 	expect(r.revisionId).toBeTruthy();
 	expect(r.model).toBeTruthy();
-	expect(r.promptVersion).toBe("2026-12-24.3");
+	expect(r.promptVersion).toBe("2026-12-24.4");
 	expect(r.tokensIn).toBeGreaterThan(0);
 
 	const run = h.db.query("SELECT * FROM memory_runs WHERE id = ?").get(r.id) as any;
@@ -682,6 +682,30 @@ test("getRevisionDiff 不再有 knowledgeChanges；docsChanged 仍正确", async
 	expect(d2.docsChanged).toEqual([]);
 	expect(d2.after.docs.find((x) => x.docKey === "global:profile")!.content).toBe("B");
 	await expect(h.svc.getRevisionDiff("nope")).rejects.toThrow("修订不存在");
+});
+
+test("getRevisionDiff 项目摘要文档带项目名 label（区分多个项目变更）", async () => {
+	const h = await makeHarness();
+	seedProjectStore(h);
+	const rid = await registryIdOf(h);
+	doc(h, `project:${rid}:summary`, "项目一摘要前");
+	doc(h, "global:profile", "画像前");
+	const r1 = h.store.createRevision("consolidation");
+	doc(h, `project:${rid}:summary`, "项目一摘要后");
+	doc(h, "global:profile", "画像后");
+	const r2 = h.store.createRevision("consolidation");
+	const d1 = await h.svc.getRevisionDiff(r1);
+	const b = d1.before.docs.find((x) => x.docKey === `project:${rid}:summary`)!;
+	const a = d1.after.docs.find((x) => x.docKey === `project:${rid}:summary`)!;
+	expect(b.label).toBe("项目一");
+	expect(a.label).toBe("项目一");
+	expect(b.content).toBe("项目一摘要前");
+	expect(a.content).toBe("项目一摘要后");
+	// 全局文档不带项目 label
+	expect(d1.before.docs.find((x) => x.docKey === "global:profile")!.label).toBeUndefined();
+	// 最新修订 vs 当前库同样带 label
+	const d2 = await h.svc.getRevisionDiff(r2);
+	expect(d2.after.docs.find((x) => x.docKey === `project:${rid}:summary`)!.label).toBe("项目一");
 });
 
 // ---- resetDoc（删除摘要并重新生成；任务 8 收尾移除 regenerateDocs 标记） ----

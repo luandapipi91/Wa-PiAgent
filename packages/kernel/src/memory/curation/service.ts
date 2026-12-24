@@ -353,12 +353,13 @@ export class MemoryCurationService {
 		const before = this.store.readRevisionSnapshot(revisionId);
 		const after = idx > 0 ? this.store.readRevisionSnapshot(list[idx - 1].id) : this.store.currentSnapshot();
 		const keys = [...new Set([...before.docs, ...after.docs].map((d) => d.doc_key))];
+		const { byRegistryId } = await this.projectIdMappings();
 		return {
 			id: meta.id,
 			createdAt: meta.createdAt,
 			kind: meta.kind,
-			before: toDiffSide(before),
-			after: toDiffSide(after),
+			before: toDiffSide(before, byRegistryId),
+			after: toDiffSide(after, byRegistryId),
 			docsChanged: keys.filter(
 				(key) => (before.docs.find((d) => d.doc_key === key)?.content ?? null) !== (after.docs.find((d) => d.doc_key === key)?.content ?? null),
 			),
@@ -752,8 +753,20 @@ function buildRunDetail(
 }
 
 /** 快照 → 协议侧（camelCase，只带对比需要的字段） */
-function toDiffSide(snap: RevisionSnapshot): MemoryCurationRevisionDiff["before"] {
+function toDiffSide(
+	snap: RevisionSnapshot,
+	byRegistryId: Map<string, { name: string }>,
+): MemoryCurationRevisionDiff["before"] {
 	return {
-		docs: snap.docs.map((d) => ({ docKey: d.doc_key, scope: d.scope, projectId: d.project_id, content: d.content })),
+		docs: snap.docs.map((d) => ({
+			docKey: d.doc_key,
+			scope: d.scope,
+			projectId: d.project_id,
+			content: d.content,
+			// 项目摘要/备注带项目名（区分多个项目变更）；找不到显示名时回退项目 id 前 8 位
+			...(d.scope === "project" && d.project_id
+				? { label: byRegistryId.get(d.project_id)?.name ?? d.project_id.slice(0, 8) }
+				: {}),
+		})),
 	};
 }

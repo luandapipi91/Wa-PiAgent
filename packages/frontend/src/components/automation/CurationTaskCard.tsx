@@ -733,11 +733,13 @@ function RunDetailBody({ detail }: { detail: MemoryCurationRunDetail }) {
 /** 修订前后对比：只展示有变化的摘要文档（按 docKey 分块）；零散条目永不被回滚触碰，无知识变更段 */
 function RevisionDiffView({ diff, testId }: { diff: MemoryCurationRevisionDiff; testId: string }) {
 	const { t } = useTranslation();
-	const labelOf = (d: { docKey: string }) => {
+	const labelOf = (d: { docKey: string; projectId?: string | null; label?: string }) => {
 		if (d.docKey === "global:profile") return t("curation.docProfile");
 		if (d.docKey === "global:notes") return t("curation.docGlobalNotes");
-		if (d.docKey.endsWith(":summary")) return t("curation.docProjectSummary");
-		if (d.docKey.endsWith(":notes")) return t("curation.docProjectNotes");
+		// 多个项目变更时标题必须能看出是哪个项目：项目名来自后端 label（缺省/旧数据回退 id 前 8 位）
+		const projectSuffix = d.label ? ` · ${d.label}` : d.projectId ? ` · ${d.projectId.slice(0, 8)}` : "";
+		if (d.docKey.endsWith(":summary")) return `${t("curation.docProjectSummary")}${projectSuffix}`;
+		if (d.docKey.endsWith(":notes")) return `${t("curation.docProjectNotes")}${projectSuffix}`;
 		return d.docKey;
 	};
 	const changed = new Set(diff.docsChanged);

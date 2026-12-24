@@ -543,16 +543,18 @@ test("修订历史 kind 显示中文；每条可展开前后对比（画像 / �
 					before: {
 						docs: [
 							{ docKey: "global:profile", scope: "global", projectId: null, content: "画像前" },
-							{ docKey: "project:p1:summary", scope: "project", projectId: "p1", content: "摘要前" },
+							{ docKey: "project:p1:summary", scope: "project", projectId: "p1", content: "摘要前", label: "项目一" },
+							{ docKey: "project:p2:summary", scope: "project", projectId: "p2", content: "二项目摘要前", label: "项目二" },
 						],
 					},
 					after: {
 						docs: [
 							{ docKey: "global:profile", scope: "global", projectId: null, content: "画像后" },
-							{ docKey: "project:p1:summary", scope: "project", projectId: "p1", content: "摘要后" },
+							{ docKey: "project:p1:summary", scope: "project", projectId: "p1", content: "摘要后", label: "项目一" },
+							{ docKey: "project:p2:summary", scope: "project", projectId: "p2", content: "二项目摘要后", label: "项目二" },
 						],
 					},
-					docsChanged: ["global:profile", "project:p1:summary"],
+					docsChanged: ["global:profile", "project:p1:summary", "project:p2:summary"],
 				},
 			});
 		}
@@ -573,6 +575,11 @@ test("修订历史 kind 显示中文；每条可展开前后对比（画像 / �
 	expect(diff.textContent).toContain("画像后");
 	expect(diff.textContent).toContain("摘要前");
 	expect(diff.textContent).toContain("摘要后");
+	// 多个项目变更时每块标题带项目名，能看出是哪个项目
+	expect(diff.textContent).toContain("项目摘要 · 项目一");
+	expect(diff.textContent).toContain("项目摘要 · 项目二");
+	expect(diff.textContent).toContain("二项目摘要前");
+	expect(diff.textContent).toContain("二项目摘要后");
 	expect(screen.queryByText(/知识条目/)).toBeNull();
 });
 

@@ -1,4 +1,5 @@
 ## 2026-12-24
+- fix(frontend,memory): 修订历史多个项目变更分不清——GET revisions/:id 的 before/after.docs 项目文档补项目显示名 label（后端按项目登记表解析，找不到回退项目 id 前 8 位）；修订对比每块标题显示「项目摘要 · 项目名」/「项目备注 · 项目名」；测试：service getRevisionDiff 项目 label +1、组件多项目变更标题断言
 - style(frontend): 记忆整理卡片「修订历史」按钮移入状态条，与「上次运行」同处一行左右布局（左侧上次运行结果/token/连续失败，右侧修订历史）；组件测试 +1（同容器/左文右按钮）
 - feat(memory): 记忆整理「立即运行」新增生成范围选择（全部 / 全局 / 各项目）——POST /api/memories/curation/run 支持可选 body {group:"all"|"global"|"project", projectId?}（WS memory:curation:run 同步），service runNow 按目标 docKey 只跑所选摘要组（其他组不动，windowEmpty 明细同过滤；不存在的项目 project.notFound 400 且不产生运行记录）；自动化卡片新增「生成范围」下拉（默认全部，选项含全局+项目列表）；测试：service +3、路由映射 +1、REST 集成 +5 断言、组件 +1、E2E 选项断言；kernel 66 过 + 集成过 + 前端 49 过 + E2E 7/7
 - feat(memory): 摘要窗口范围改为 1–30 天、默认 14 天（取消 0 = 不限；0/越界/非整数/非数字一律回落 14）——normalizeSummaryWindowDays、curation service 校验与分组 SQL（始终带 updated_at >= now-N 天）、记忆页输入 min=1 默认值 14 与提示「天（1–30 天，默认 14 天）」同步；测试：summarize 常量默认 14、memory-store 归一化/读写、service 窗口 1/14/30/0 回落 14、MemoryPage 默认 14/改 20 PUT/0 与非数字不发请求，kernel 3 文件 99 过 + 前端 48 过
