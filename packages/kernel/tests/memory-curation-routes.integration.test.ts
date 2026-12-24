@@ -107,13 +107,13 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 		return (await res.json()) as any;
 	};
 
-	// ① 默认态：paused=false + 只读提示词文本（version/extraction/consolidation）
+	// ① 默认态：paused=false + 只读摘要提示词文本（version/summary）
 	let st = await status();
 	expect(st.type).toBe("memory:curation:status:get");
 	expect(st.status.paused).toBe(false);
 	expect(st.status.prompts.version.length).toBeGreaterThan(0);
-	expect(st.status.prompts.extraction.length).toBeGreaterThan(50);
-	expect(st.status.prompts.consolidation.length).toBeGreaterThan(50);
+	expect(Object.keys(st.status.prompts).sort()).toEqual(["summary", "version"]);
+	expect(st.status.prompts.summary.length).toBeGreaterThan(50);
 
 	// ② pause 持久化：置 true → 再读仍 true
 	let res = await post(`${base}/curation/pause`, { paused: true });
@@ -190,14 +190,27 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	expect(Array.isArray(tl.items)).toBe(true);
 	expect(tl.hasMore).toBe(false);
 
-	// ⑦ run + runs：无候选（空库）→ manual 运行快速完成（无 provider 时 failed 落库也算通路）
+	// ⑦ run + runs：种 2 条窗口内 profile 条目 → 无可用模型 → 本次运行 failed，detail.failed[0].docKey = global:profile
+	{
+		const wdb = new DatabaseSync(join(TMP_ROOT, "memories.db"));
+		wdb.exec("PRAGMA busy_timeout = 5000");
+		const ins = wdb.prepare(
+			`INSERT INTO memories (id, kind, target, scope, project_id, content, title, tags, source, created_at, updated_at, origin, locked)
+			 VALUES (?, 'profile', 'user', 'global', NULL, ?, ?, '[]', 'agent', ?, ?, 'auto', 0)`,
+		);
+		const now = Date.now();
+		ins.run("it-e1", "集成测试零散画像一", "画像一", now - 1000, now - 1000);
+		ins.run("it-e2", "集成测试零散画像二", "画像二", now - 500, now - 500);
+		wdb.close();
+	}
 	const runRes = await post(`${base}/curation/run`);
 	expect(runRes.status).toBe(200);
 	const runBody = (await runRes.json()) as any;
 	expect(runBody.type).toBe("memory:curation:run");
 	expect(typeof runBody.run.id).toBe("string");
 	expect(runBody.run.trigger).toBe("manual");
-	expect(["ok", "failed", "held", "skipped"]).toContain(runBody.run.status);
+	expect(runBody.run.status).toBe("failed");
+	expect(runBody.run.detail.failed[0].docKey).toBe("global:profile");
 	const runsRes = await fetch(`${base}/curation/runs?limit=5`);
 	expect(runsRes.status).toBe(200);
 	const runs = (await runsRes.json()) as any;
@@ -206,10 +219,9 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	expect(runs.runs[0].trigger).toBe("manual");
 	// 2026-12-23：每条运行记录都带 detail 字段（null = 无产出 / 旧记录；对象 = 产出明细）
 	expect("detail" in runs.runs[0]).toBe(true);
-	if (runs.runs[0].detail !== null) {
-		expect(Array.isArray(runs.runs[0].detail.extractedSessions)).toBe(true);
-		expect(Array.isArray(runs.runs[0].detail.rejectedOps)).toBe(true);
-	}
+	expect(Array.isArray(runs.runs[0].detail.summaries)).toBe(true);
+	expect(Array.isArray(runs.runs[0].detail.failed)).toBe(true);
+	expect(Array.isArray(runs.runs[0].detail.windowEmpty)).toBe(true);
 
 	// ⑧ revisions 列表（分页：total/offset/limit）+ 回滚不存在 id → 400（修订不存在）
 	const revsRes = await fetch(`${base}/curation/revisions`);
@@ -237,7 +249,7 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 		expect(Array.isArray(diff.diff.before.docs)).toBe(true);
 		expect(Array.isArray(diff.diff.after.docs)).toBe(true);
 		expect(Array.isArray(diff.diff.docsChanged)).toBe(true);
-			expect(Array.isArray(diff.diff.knowledgeChanges.added)).toBe(true);
+		expect("knowledgeChanges" in diff.diff).toBe(false);
 	}
 
 	// 2026-12-23：删除自动摘要并安排重新生成 → 文档清空、记一版 manual（删前快照）→ 回滚找回；非法 scope 400

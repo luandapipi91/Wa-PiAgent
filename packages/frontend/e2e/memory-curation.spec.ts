@@ -183,12 +183,19 @@ test.describe
 				now + 1000,
 				MODEL_ID,
 				JSON.stringify({
-					extractedSessions: [{ sessionId: "e2e-curation-sess-global", title: RUN_DETAIL_SESSION_TITLE, projectId: null, summary: SESS_GLOBAL_SUMMARY }],
-					profile: { before: PROFILE_V1, after: RUN_DETAIL_PROFILE_AFTER },
-					projectSummaries: [],
-					knowledge: { added: [], updated: [], invalidated: [], merged: [] },
-					held: null,
-					rejectedOps: [{ op: "add", index: 0, reason: "e2e 拒绝原因（锚点词飞马座）" }],
+					summaries: [{
+						docKey: "global:profile",
+						scope: "global",
+						projectId: null,
+						label: "全局",
+						entryCount: 5,
+						before: PROFILE_V1,
+						after: RUN_DETAIL_PROFILE_AFTER,
+						clipped: true,
+						droppedCount: 0,
+					}],
+					failed: [{ docKey: "project:e2e-p2:summary", label: "E2E项目二", error: "模型调用失败（锚点词飞马座）" }],
+					windowEmpty: ["project:e2e-p3:summary"],
 				}),
 			);
 		// ⑤ 时间线原料：两条会话摘要（全局 1 + 项目 1，status=extracted 可被检索）
@@ -280,14 +287,13 @@ test.describe
 				return s?.status?.paused === false ? s : null;
 			});
 
-			// 只读提示词：展开后提取/合并文本非空，且整个提示词区无任何编辑控件
+			// 只读提示词：展开后摘要提示词文本非空，且整个提示词区无任何编辑控件
 			await card.getByTestId("curation-prompts-toggle").click();
-			const extraction = card.getByTestId("curation-prompt-extraction");
-			const consolidation = card.getByTestId("curation-prompt-consolidation");
-			await expect(extraction).toBeVisible();
-			await expect(extraction.textContent()).resolves.toContain("提取");
-			await expect(consolidation).toBeVisible();
-			await expect((await consolidation.textContent())!.length).toBeGreaterThan(20);
+			const summaryPrompt = card.getByTestId("curation-prompt-summary");
+			await expect(summaryPrompt).toBeVisible();
+			expect((await summaryPrompt.textContent())!.length).toBeGreaterThan(20);
+			await expect(card.getByTestId("curation-prompt-extraction")).toHaveCount(0);
+			await expect(card.getByTestId("curation-prompt-consolidation")).toHaveCount(0);
 			expect(
 				await card
 					.getByTestId("curation-prompts")
@@ -382,37 +388,34 @@ test.describe
 			expect(docs.docs.global.notes).toBe(NOTES_GLOBAL);
 		});
 
-		test("记忆页项目作用域：项目摘要/备注 + 时间线（会话摘要与旧 execution，只读）", async ({
+		test("记忆页项目作用域：项目近期记忆/备注 + 时间线（仅旧 execution 零散记录，只读）", async ({
 			page,
 		}) => {
 			await openMemorySection(page);
 
-			// 切到项目作用域 → 项目摘要 + 项目备注（beforeAll 种入）
+			// 切到项目作用域 → 项目近期记忆 + 项目备注（beforeAll 种入）
 			await switchScope(page, `memory-scope-option-project-${PROJECT_UI_ID}`);
 			const projectPanel = page.getByTestId("project-memory-panel");
 			await expect(projectPanel).toBeVisible({ timeout: 10_000 });
+			await expect(projectPanel).toContainText("项目近期记忆");
 			await expect(projectPanel).toContainText(PROJECT_SUMMARY);
 			await expect(projectPanel).toContainText(NOTES_PROJECT);
 
-			// 时间线 tab：项目会话摘要 + 旧 execution 原料，带类型徽标、无任何编辑控件
+			// 时间线 tab：只列旧 execution 零散记录（历史 memory_sessions 不再进入时间线），无任何编辑控件
 			await page.getByTestId("tab-时间线").click();
 			const timeline = page.getByTestId("timeline-panel");
 			await expect(timeline).toBeVisible({ timeout: 10_000 });
-			const projItem = page.getByTestId("timeline-item-session-e2e-curation-sess-proj");
-			await expect(projItem).toContainText(SESS_PROJ_SUMMARY);
-			await expect(projItem.getByTestId("timeline-item-type")).toHaveText("会话摘要");
 			const execItem = page.getByTestId("timeline-item-execution-e2e-curation-exec-1");
 			await expect(execItem).toContainText(EXEC_TEXT);
 			await expect(execItem.getByTestId("timeline-item-type")).toHaveText("执行记录");
+			await expect(page.getByTestId("timeline-item-session-e2e-curation-sess-proj")).toHaveCount(0);
 			expect(await timeline.locator("input, textarea, button").count()).toBe(0);
 
-			// REST 同源：全局时间线（不带 projectId）合并会话×2 + 旧 execution×1，按时间倒序；
-			// UI 侧时间线跟随「当前查看项目」（activeProjectId），全局/项目无关原料由服务层本接口统一暴露
+			// REST 同源：全局时间线（不带 projectId）仅旧 execution 行，按时间倒序
 			const tl = await api("GET", "/api/memories/timeline");
 			const ids = (tl.items ?? []).map((i: any) => `${i.itemType}:${i.id}`);
-			expect(ids).toContain("session:e2e-curation-sess-global");
-			expect(ids).toContain("session:e2e-curation-sess-proj");
 			expect(ids).toContain("execution:e2e-curation-exec-1");
+			expect(ids.some((id: string) => id.startsWith("session:"))).toBe(false);
 			const updatetimes = (tl.items ?? []).map((i: any) => i.updatedAt as number);
 			expect([...updatetimes].sort((a, b) => b - a)).toEqual(updatetimes);
 			expect(tl.hasMore).toBe(false);
@@ -522,14 +525,16 @@ test.describe
 			await revisionsModal.getByTestId("curation-revisions-close").click();
 			await expect(revisionsModal).toHaveCount(0);
 
-			// 2026-12-23：运行历史每条有「查看产出」，弹窗显示提取会话 / 画像前后 / 被拒 op
+			// 运行历史每条有「查看产出」，弹窗显示重新生成的摘要（原料条数 / 前后 / 已截断）+ 失败组 + 窗口内无条目
 			await card.getByTestId(`curation-run-detail-${RUN_DETAIL_ID}`).click();
 			const runDetail = page.getByTestId("curation-run-detail-modal");
 			await expect(runDetail).toBeVisible({ timeout: 10_000 });
-			await expect(runDetail).toContainText(RUN_DETAIL_SESSION_TITLE);
+			await expect(runDetail).toContainText("原料 5 条");
+			await expect(runDetail).toContainText("已截断");
 			await expect(runDetail).toContainText(PROFILE_V1);
 			await expect(runDetail).toContainText(RUN_DETAIL_PROFILE_AFTER);
 			await expect(runDetail).toContainText("飞马座");
+			await expect(runDetail).toContainText("窗口内无条目");
 			await runDetail.getByRole("button", { name: "关闭" }).click();
 			await expect(runDetail).toHaveCount(0);
 
