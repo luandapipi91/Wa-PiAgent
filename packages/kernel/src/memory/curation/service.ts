@@ -268,29 +268,13 @@ export class MemoryCurationService {
 		});
 	}
 
-	/**
-	 * 原料时间线（只读）：memory_sessions 摘要 + 旧 execution 行合并按 updated_at 倒序，
-	 * 内存分页。两类来源各最多拉 TIMELINE_POOL_LIMIT 条参与排序。
-	 */
+	/** 时间线（只读）：仅 memories.kind='execution' 的旧执行流水，按 updated_at 倒序内存分页 */
 	async listTimeline(
 		uiProjectId: string | undefined,
 		limit?: number,
 		offset?: number,
 	): Promise<{ items: import("@wa-pi/shared").MemoryTimelineItem[]; hasMore: boolean }> {
 		const rid = await this.resolveRegistryId(uiProjectId);
-		const sessions = this.store
-			.listSessions({
-				...(rid ? { projectId: rid } : {}),
-				limit: TIMELINE_POOL_LIMIT,
-			})
-			.map((s) => ({
-				itemType: "session" as const,
-				id: s.sessionId,
-				projectId: s.projectId,
-				summary: s.sessionSummary,
-				status: s.status,
-				updatedAt: s.updatedAt,
-			}));
 		const executions = new MemoryDao(this.deps.db)
 			.list({
 				kind: "execution",
@@ -305,9 +289,7 @@ export class MemoryCurationService {
 				summary: r.content,
 				updatedAt: r.updatedAt,
 			}));
-		const merged = [...sessions, ...executions].sort(
-			(a, b) => b.updatedAt - a.updatedAt,
-		);
+		const merged = executions.sort((a, b) => b.updatedAt - a.updatedAt);
 		const cap =
 			typeof limit === "number" && Number.isInteger(limit) && limit > 0
 				? Math.min(limit, TIMELINE_POOL_LIMIT)
@@ -404,7 +386,6 @@ export class MemoryCurationService {
 			docsChanged: keys.filter(
 				(key) => (before.docs.find((d) => d.doc_key === key)?.content ?? null) !== (after.docs.find((d) => d.doc_key === key)?.content ?? null),
 			),
-			knowledgeChanges: diffKnowledge(before.knowledge, after.knowledge),
 		};
 	}
 
@@ -779,36 +760,5 @@ function buildRunDetail(
 function toDiffSide(snap: RevisionSnapshot): MemoryCurationRevisionDiff["before"] {
 	return {
 		docs: snap.docs.map((d) => ({ docKey: d.doc_key, scope: d.scope, projectId: d.project_id, content: d.content })),
-		knowledge: snap.knowledge.map((k) => ({
-			id: k.id,
-			title: k.title,
-			content: k.content,
-			projectId: k.project_id,
-			tags: k.tags ?? "",
-			invalidatedAt: k.invalidated_at,
-			invalidatedReason: k.invalidated_reason,
-		})),
 	};
-}
-
-/** 按 id 比对两份快照的知识行：新增 / 改写 / 失效 / 移除 */
-function diffKnowledge(before: RevisionSnapshot["knowledge"], after: RevisionSnapshot["knowledge"]): MemoryCurationRevisionDiff["knowledgeChanges"] {
-	const b = new Map(before.map((k) => [k.id, k]));
-	const a = new Map(after.map((k) => [k.id, k]));
-	const brief = (k: RevisionSnapshot["knowledge"][number]) => ({ id: k.id, title: k.title, projectId: k.project_id ?? "" });
-	const out: MemoryCurationRevisionDiff["knowledgeChanges"] = { added: [], updated: [], invalidated: [], removed: [] };
-	for (const k of after) {
-		const prev = b.get(k.id);
-		if (!prev) {
-			out.added.push(brief(k));
-		} else if (prev.content !== k.content || prev.title !== k.title || prev.tags !== k.tags) {
-			out.updated.push(brief(k));
-		} else if (prev.invalidated_at === null && k.invalidated_at !== null) {
-			out.invalidated.push({ ...brief(k), reason: k.invalidated_reason ?? "" });
-		}
-	}
-	for (const k of before) {
-		if (!a.has(k.id)) out.removed.push(brief(k));
-	}
-	return out;
 }

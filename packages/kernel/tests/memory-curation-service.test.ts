@@ -611,6 +611,25 @@ test("窗口 0 = 不限：getSummaryWindowDays 返回 0 → 30 天前的条目�
 	expect(g7.flatMap((g: any) => g.entries.map((e: any) => e.id))).not.toContain("old30");
 });
 
+test("getRevisionDiff 不再有 knowledgeChanges；docsChanged 仍正确", async () => {
+	const h = await makeHarness();
+	doc(h, "global:profile", "A");
+	const r1 = h.store.createRevision("consolidation");
+	doc(h, "global:profile", "B");
+	const r2 = h.store.createRevision("consolidation");
+	const d1 = await h.svc.getRevisionDiff(r1);
+	expect(d1.before.docs.find((x) => x.docKey === "global:profile")!.content).toBe("A");
+	expect(d1.after.docs.find((x) => x.docKey === "global:profile")!.content).toBe("B");
+	expect(d1.docsChanged).toEqual(["global:profile"]);
+	expect("knowledgeChanges" in d1).toBe(false);
+	expect("knowledge" in d1.before).toBe(false);
+	expect("knowledge" in d1.after).toBe(false);
+	const d2 = await h.svc.getRevisionDiff(r2);
+	expect(d2.docsChanged).toEqual([]);
+	expect(d2.after.docs.find((x) => x.docKey === "global:profile")!.content).toBe("B");
+	await expect(h.svc.getRevisionDiff("nope")).rejects.toThrow("修订不存在");
+});
+
 // ---- resetDoc（删除摘要并重新生成；任务 8 收尾移除 regenerateDocs 标记） ----
 
 test("resetDoc：删除画像文档 → 行消失、标记待重生成、合并游标清空、记一版 manual 修订；notes 不可删", async () => {

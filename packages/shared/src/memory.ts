@@ -326,24 +326,9 @@ export interface MemoryCurationRevisionDiff {
   after: MemoryCurationRevisionSide;
   /** content 有变化的 docKey（画像 / 项目摘要 / 备注） */
   docsChanged: string[];
-  knowledgeChanges: {
-    added: Array<{ id: string; title: string; projectId: string }>;
-    updated: Array<{ id: string; title: string; projectId: string }>;
-    invalidated: Array<{ id: string; title: string; projectId: string; reason: string }>;
-    removed: Array<{ id: string; title: string; projectId: string }>;
-  };
 }
 export interface MemoryCurationRevisionSide {
   docs: Array<{ docKey: string; scope: string; projectId: string | null; content: string }>;
-  knowledge: Array<{
-    id: string;
-    title: string;
-    content: string;
-    projectId: string | null;
-    tags: string | null;
-    invalidatedAt: number | null;
-    invalidatedReason: string | null;
-  }>;
 }
 
 /** 时间线条目：原料会话摘要 + 旧 execution 行（只读视图） */
