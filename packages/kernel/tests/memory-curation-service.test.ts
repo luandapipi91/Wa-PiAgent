@@ -514,6 +514,55 @@ test("运行：两组 ok 落库、一组模型失败 → run ok，失败组不�
 	expect(h.store.listRevisions()).toHaveLength(1);
 });
 
+test("指定生成组：group=global 只调模型生成全局摘要，项目组不动", async () => {
+	const h = await makeHarness();
+	seedProjectStore(h);
+	const rid = await registryIdOf(h);
+	seedProject(h, "pb000002", "项目 B");
+	seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "全局条目", createdAt: BASE_NOW - 100 });
+	seedEntry(h, { id: "a1", kind: "knowledge", scope: "project", projectId: rid, content: "项目一 A", createdAt: BASE_NOW - 90 });
+	seedEntry(h, { id: "b1", kind: "knowledge", scope: "project", projectId: "pb000002", content: "项目 B 条目", createdAt: BASE_NOW - 80 });
+	h.fake.responses.push("全局新摘要");
+	const r = await h.svc.runNow("manual", { group: "global" });
+	expect(r.status).toBe("ok");
+	expect(h.fake.calls).toHaveLength(1);
+	expect(h.fake.calls[0]!.user).toContain("摘要对象：全局");
+	expect(h.store.getDoc("global:profile")?.content).toBe("全局新摘要");
+	expect(h.store.getDoc(`project:${rid}:summary`)).toBeNull();
+	expect(h.store.getDoc("project:pb000002:summary")).toBeNull();
+	expect(r.detail!.summaries.map((s) => s.docKey)).toEqual(["global:profile"]);
+});
+
+test("指定生成组：group=project + projectId 只生成该项目摘要（projectId 为 UI 项目 id，经登记映射）", async () => {
+	const h = await makeHarness();
+	seedProjectStore(h);
+	const rid = await registryIdOf(h);
+	seedProject(h, "pb000002", "项目 B");
+	seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "全局条目", createdAt: BASE_NOW - 100 });
+	seedEntry(h, { id: "a1", kind: "knowledge", scope: "project", projectId: rid, content: "项目一 A", createdAt: BASE_NOW - 90 });
+	seedEntry(h, { id: "b1", kind: "knowledge", scope: "project", projectId: "pb000002", content: "项目 B 条目", createdAt: BASE_NOW - 80 });
+	h.store.upsertDoc({ docKey: "project:pb000002:summary", scope: "project", projectId: "pb000002", content: "项目 B 旧摘要", model: null, promptVersion: null });
+	h.fake.responses.push("项目一新摘要");
+	const r = await h.svc.runNow("manual", { group: "project", projectId: "proj-1" });
+	expect(r.status).toBe("ok");
+	expect(h.fake.calls).toHaveLength(1);
+	expect(h.fake.calls[0]!.user).toContain("摘要对象：项目一");
+	expect(h.store.getDoc(`project:${rid}:summary`)?.content).toBe("项目一新摘要");
+	expect(h.store.getDoc("global:profile")).toBeNull();
+	expect(h.store.getDoc("project:pb000002:summary")?.content).toBe("项目 B 旧摘要");
+	// windowEmpty 也只按所选组过滤（未选中的项目 B 不列入本次明细）
+	expect(r.detail!.summaries.map((s) => s.docKey)).toEqual([`project:${rid}:summary`]);
+	expect(r.detail!.windowEmpty).toEqual([]);
+});
+
+test("指定生成组：项目不存在 → project.notFound，不产生运行记录", async () => {
+	const h = await makeHarness();
+	seedProjectStore(h);
+	await expect(h.svc.runNow("manual", { group: "project", projectId: "ghost" })).rejects.toMatchObject({ code: "project.notFound" });
+	expect(h.fake.calls).toHaveLength(0);
+	expect((h.db.query("SELECT COUNT(*) AS n FROM memory_runs").get() as { n: number }).n).toBe(0);
+});
+
 test("全部组失败 → run failed，consecutiveFailures+1；成功组为零时不写修订", async () => {
 	const h = await makeHarness();
 	seedEntry(h, { id: "g1", kind: "profile", scope: "global", content: "x", createdAt: BASE_NOW - 100 });

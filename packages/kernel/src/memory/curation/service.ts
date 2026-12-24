@@ -375,8 +375,12 @@ export class MemoryCurationService {
 	/**
 	 * 运行一次整理。paused 且非 manual → skipped（合成记录，不落库）；
 	 * 已有运行进行中（单飞）→ skipped；manual 允许在暂停时手动跑。
+	 * filter.group：all（缺省）/ global / project（配 projectId=UI 项目 id）→ 只生成指定摘要组。
 	 */
-	async runNow(trigger: "timer" | "startup" | "manual" = "timer"): Promise<MemoryRunRecord> {
+	async runNow(
+		trigger: "timer" | "startup" | "manual" = "timer",
+		filter?: { group?: "all" | "global" | "project"; projectId?: string },
+	): Promise<MemoryRunRecord> {
 		if (this.running) return this.skippedRecord(trigger, "已有整理运行进行中（单飞）");
 		const state = this.store.getTaskState();
 		if (state.paused && trigger !== "manual") {
@@ -384,7 +388,7 @@ export class MemoryCurationService {
 		}
 		this.running = true;
 		try {
-			return await this.scan(trigger);
+			return await this.scan(trigger, filter);
 		} finally {
 			this.running = false;
 		}
@@ -414,8 +418,20 @@ export class MemoryCurationService {
 	 * 扫描执行体：崩溃恢复（清悬挂 running）→ 模型解析 → startRun →
 	 * 窗口内零散条目分组二次摘要 → 落库与修订 → 终态与任务状态落库。
 	 */
-	private async scan(trigger: MemoryRunRecord["trigger"]): Promise<MemoryRunRecord> {
+	private async scan(
+		trigger: MemoryRunRecord["trigger"],
+		filter?: { group?: "all" | "global" | "project"; projectId?: string },
+	): Promise<MemoryRunRecord> {
 		const now = this.nowFn();
+		// 指定生成组：解析目标 docKey（null = 全部分组）；project 不存在直接拒绝，不产生运行记录
+		let targetDocKey: string | null = null;
+		if (filter?.group === "global") {
+			targetDocKey = DOC_GLOBAL_PROFILE;
+		} else if (filter?.group === "project") {
+			const rid = filter.projectId ? await this.resolveRegistryId(filter.projectId) : null;
+			if (!rid) throw new KernelError("project.notFound", { id: filter.projectId ?? "" });
+			targetDocKey = `project:${rid}:summary`;
+		}
 		// DB 锁：上次进程崩溃遗留的悬挂 running 一律标记失败（下次扫描重试）
 		this.deps.db.run(
 			"UPDATE memory_runs SET status = 'failed', error = ?, finished_at = ? WHERE status = 'running'",
@@ -468,7 +484,14 @@ export class MemoryCurationService {
 		let processed = 0;
 		try {
 			const contextWindow = resolveCurationContextWindow(modelId, providers);
-			const collected = await this.collectSummaryGroups(now);
+			const collectedAll = await this.collectSummaryGroups(now);
+			const collected =
+				targetDocKey === null
+					? collectedAll
+					: {
+							groups: collectedAll.groups.filter((g) => g.docKey === targetDocKey),
+							windowEmpty: collectedAll.windowEmpty.filter((k) => k === targetDocKey),
+						};
 			const outcomes = await this.summarizeAll(collected.groups, contextWindow, metered, modelId, now);
 			runDetail = buildRunDetail(collected.groups, outcomes, collected.windowEmpty);
 			processed = collected.groups.reduce((n, g) => n + g.entries.length, 0);

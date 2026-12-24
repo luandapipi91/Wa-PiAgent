@@ -627,6 +627,28 @@ test("POST /api/memories/curation/run 映射 memory:curation:run", async () => {
 	expect(seen).toEqual([{ type: "memory:curation:run" }]);
 });
 
+test("POST /api/memories/curation/run 透传 group / projectId（指定生成组）", async () => {
+	const { r, seen } = makeRecordingRouter();
+	await r.handle(
+		new Request("http://x/api/memories/curation/run", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ group: "global" }),
+		}),
+	);
+	await r.handle(
+		new Request("http://x/api/memories/curation/run", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ group: "project", projectId: "p1" }),
+		}),
+	);
+	expect(seen).toEqual([
+		{ type: "memory:curation:run", group: "global" },
+		{ type: "memory:curation:run", group: "project", projectId: "p1" },
+	]);
+});
+
 test("GET /api/memories/curation/runs 映射 memory:curation:runs:list（limit 非法回落 20）", async () => {
 	const { r, seen } = makeRecordingRouter();
 	await r.handle(new Request("http://x/api/memories/curation/runs?limit=3"));

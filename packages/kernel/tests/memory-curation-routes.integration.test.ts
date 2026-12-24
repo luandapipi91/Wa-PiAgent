@@ -223,6 +223,25 @@ test("记忆整理 REST 全链路：status/pause/model/删除拒绝/notes 写读
 	expect(Array.isArray(runs.runs[0].detail.failed)).toBe(true);
 	expect(Array.isArray(runs.runs[0].detail.windowEmpty)).toBe(true);
 
+	// ⑦' 指定生成组：group=global 只跑全局组（无可用模型 → failed 仍只含 global:profile）；
+	//     group=project+projectId 只跑该项目组（暂无条目/旧摘要 → ok 无产出）；不存在项目 → 400
+	const runGlobalRes = await post(`${base}/curation/run`, { group: "global" });
+	expect(runGlobalRes.status).toBe(200);
+	const runGlobalBody = (await runGlobalRes.json()) as any;
+	expect(runGlobalBody.run.status).toBe("failed");
+	expect(runGlobalBody.run.detail.failed.map((f: any) => f.docKey)).toEqual(["global:profile"]);
+	expect(runGlobalBody.run.detail.summaries).toEqual([]);
+
+	const runProjRes = await post(`${base}/curation/run`, { group: "project", projectId: "proj-it-1" });
+	expect(runProjRes.status).toBe(200);
+	const runProjBody = (await runProjRes.json()) as any;
+	expect(runProjBody.run.status).toBe("ok");
+	expect(runProjBody.run.detail.summaries).toEqual([]);
+	expect(runProjBody.run.detail.failed).toEqual([]);
+
+	const runGhostRes = await post(`${base}/curation/run`, { group: "project", projectId: "ghost-project" });
+	expect(runGhostRes.status).toBe(400);
+
 	// ⑧ revisions 列表（分页：total/offset/limit）+ 回滚不存在 id → 400（修订不存在）
 	const revsRes = await fetch(`${base}/curation/revisions`);
 	expect(revsRes.status).toBe(200);

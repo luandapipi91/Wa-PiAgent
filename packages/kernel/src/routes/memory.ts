@@ -146,10 +146,19 @@ export const registerMemoryRoutes: RouteRegistrar = (
       model: typeof b.model === "string" && b.model.length > 0 ? b.model : null,
     });
   });
-  // 立即运行一次（manual 触发，暂停时也可跑）
-  r.add("POST", "/api/memories/curation/run", async () =>
-    callApi({ type: "memory:curation:run" }),
-  );
+  // 立即运行一次（manual 触发，暂停时也可跑）；可选 body {group:"all"|"global"|"project", projectId?} 指定生成哪些摘要组
+  r.add("POST", "/api/memories/curation/run", async (req) => {
+    const b = await readJsonBody(req);
+    const group =
+      b.group === "global" || b.group === "project" || b.group === "all" ? b.group : undefined;
+    return callApi({
+      type: "memory:curation:run",
+      ...(group !== undefined ? { group } : {}),
+      ...(group === "project" && typeof b.projectId === "string" && b.projectId
+        ? { projectId: b.projectId }
+        : {}),
+    });
+  });
   // 最近运行记录
   r.add("GET", "/api/memories/curation/runs", async (req) => {
     const limit = Number(new URL(req.url).searchParams.get("limit") ?? "");

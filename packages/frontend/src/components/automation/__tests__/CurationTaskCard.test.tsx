@@ -309,6 +309,48 @@ describe("CurationTaskCard", () => {
 		});
 	});
 
+	test("生成组选择：默认全部（含全局与各项目）；选全局/项目后立即运行 POST 带 group/projectId", async () => {
+		const { useProjectsStore } = await import("../../../store/projects");
+		useProjectsStore.setState({
+			projects: [
+				{ id: "p1", name: "项目一", cwd: "/p1", createdAt: 0 },
+				{ id: "p2", name: "项目二", cwd: "/p2", createdAt: 0 },
+			],
+		});
+		await renderCard();
+		const sel = screen.getByTestId("curation-run-group-select") as HTMLSelectElement;
+		expect(Array.from(sel.options).map((o) => [o.value, o.textContent])).toEqual([
+			["all", "全部"],
+			["global", "全局"],
+			["project:p1", "项目一"],
+			["project:p2", "项目二"],
+		]);
+		expect(sel.value).toBe("all");
+
+		fireEvent.change(sel, { target: { value: "global" } });
+		fireEvent.click(screen.getByTestId("curation-run-now"));
+		await waitFor(() => {
+			expect(
+				apiPostMock.mock.calls.some(
+					(c) => c[0] === "/api/memories/curation/run" && c[1]?.group === "global",
+				),
+			).toBe(true);
+		});
+
+		fireEvent.change(sel, { target: { value: "project:p1" } });
+		fireEvent.click(screen.getByTestId("curation-run-now"));
+		await waitFor(() => {
+			expect(
+				apiPostMock.mock.calls.some(
+					(c) =>
+						c[0] === "/api/memories/curation/run" &&
+						c[1]?.group === "project" &&
+						c[1]?.projectId === "p1",
+				),
+			).toBe(true);
+		});
+	});
+
 	test("卡片内不存在任何删除入口", async () => {
 		const card = await renderCard();
 		const hit = Array.from(card.querySelectorAll("button, [role='menuitem']")).find(

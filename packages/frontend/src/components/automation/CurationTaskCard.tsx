@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CURATION_POLL_MS, REVISIONS_PAGE_SIZE, useCurationStore } from "../../store/curation";
 import { useProvidersStore } from "../../store/providers";
+import { useProjectsStore } from "../../store/projects";
 import { useToastStore } from "../../store/toast";
 import { useTranslation } from "../../i18n/useTranslation";
 import { formatApiError } from "../../util/kernel-error";
@@ -50,6 +51,9 @@ export function CurationTaskCard() {
 		fetchRevisions,
 	} = useCurationStore();
 	const providers = useProvidersStore((s) => s.providers);
+	const projects = useProjectsStore((s) => s.projects);
+	/** 立即运行要生成的摘要组：all（默认全部）/ global / project:<UI 项目 id> */
+	const [runGroup, setRunGroup] = useState<string>("all");
 	// 只读提示词折叠默认收起（无编辑入口）
 	const [promptsOpen, setPromptsOpen] = useState(false);
 	const [revisionsOpen, setRevisionsOpen] = useState(false);
@@ -105,7 +109,7 @@ export function CurationTaskCard() {
 	};
 
 	const onRunNow = () => {
-		void runNow().then((result) => {
+		void runNow(runGroup).then((result) => {
 			if (result === "started") useToastStore.getState().add(t("curation.runDone"), "success");
 			else if (result === "skipped") useToastStore.getState().add(t("curation.runSkipped"), "info");
 			else fail(new Error("run"), t("curation.runFailed"));
@@ -221,6 +225,34 @@ export function CurationTaskCard() {
 						⟳ 执行中
 					</span>
 				)}
+				<label
+					className="inline-flex items-center gap-1 text-[10px]"
+					style={{ color: "var(--text-tertiary)" }}
+					title={t("curation.runGroupLabel")}
+				>
+					<span>{t("curation.runGroupLabel")}</span>
+					<select
+						value={runGroup}
+						onChange={(e) => setRunGroup(e.target.value)}
+						disabled={acting || running}
+						data-testid="curation-run-group-select"
+						aria-label={t("curation.runGroupLabel")}
+						className="rounded-md px-1.5 py-0.5 text-[10px] outline-none border cursor-pointer disabled:opacity-50"
+						style={{
+							background: "var(--surface)",
+							borderColor: "var(--hairline)",
+							color: "var(--text-primary)",
+						}}
+					>
+						<option value="all">{t("curation.runGroupAll")}</option>
+						<option value="global">{t("curation.runGroupGlobal")}</option>
+						{projects.map((p) => (
+							<option key={p.id} value={`project:${p.id}`}>
+								{p.name}
+							</option>
+						))}
+					</select>
+				</label>
 				<button
 					onClick={onRunNow}
 					disabled={acting || running}

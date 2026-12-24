@@ -355,6 +355,10 @@ export interface MemoryCurationModelSetEvent {
 }
 export interface MemoryCurationRunEvent {
   type: "memory:curation:run";
+  /** 本次要生成的摘要组：all（缺省）= 全部；global = 仅全局；project = 仅 projectId 指定项目 */
+  group?: "all" | "global" | "project";
+  /** group=project 时必填（UI 项目 id，由后端解析为记忆登记 id） */
+  projectId?: string;
 }
 export interface MemoryCurationRunsListEvent {
   type: "memory:curation:runs:list";

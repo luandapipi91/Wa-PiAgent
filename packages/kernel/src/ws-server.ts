@@ -3545,7 +3545,10 @@ export class WSServer {
 						case "memory:curation:run": {
 							reply({
 								type: "memory:curation:run",
-								run: await cur.runNow("manual"),
+								run: await cur.runNow("manual", {
+									group: event.group,
+									projectId: event.projectId,
+								}),
 							});
 							break;
 						}

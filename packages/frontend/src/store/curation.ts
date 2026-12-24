@@ -51,8 +51,8 @@ interface CurationState {
 	setPaused: (paused: boolean) => Promise<boolean>;
 	/** 设置整理模型（模型必选，无「跟随默认」；PUT model）；返回是否成功 */
 	setModel: (model: string) => Promise<boolean>;
-	/** 立即运行一次（POST run）：started = 已执行完一轮；skipped = 后端已有运行进行中（单飞），本次未触发；failed = 请求失败 */
-	runNow: () => Promise<"started" | "skipped" | "failed">;
+	/** 立即运行一次（POST run）：group 可选 "all"（默认全部）/ "global" / "project:<UI 项目 id>"；started = 已执行完一轮；skipped = 后端已有运行进行中（单飞），本次未触发；failed = 请求失败 */
+	runNow: (group?: string) => Promise<"started" | "skipped" | "failed">;
 	/** 回滚到修订（POST revisions/:id/rollback，回滚本身也记一版）；返回是否成功 */
 	rollback: (revisionId: string) => Promise<boolean>;
 	/** 拉取某条修订的前后对比（GET revisions/:id）；已缓存直接返回；失败返回 null */
@@ -146,11 +146,17 @@ export const useCurationStore = create<CurationState>((set, get) => ({
 		}
 	},
 
-	runNow: async () => {
+	runNow: async (group) => {
 		// 本地先置 running 做即时反馈；POST 返回时后端 scan 已结束，最终以 fetchAll 的 status.running 为准
 		set({ acting: true, running: true });
 		try {
-			const data: any = await api.post("/api/memories/curation/run");
+			const body =
+				group === "global"
+					? { group: "global" }
+					: typeof group === "string" && group.startsWith("project:")
+						? { group: "project", projectId: group.slice("project:".length) }
+						: undefined;
+			const data: any = await api.post("/api/memories/curation/run", body);
 			await get().fetchAll();
 			// 后端单飞：已有运行进行中时直接返回 skipped（HTTP 200），不算「已触发」
 			return data?.run?.status === "skipped" ? "skipped" : "started";

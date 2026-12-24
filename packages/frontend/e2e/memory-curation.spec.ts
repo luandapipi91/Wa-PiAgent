@@ -263,6 +263,14 @@ test.describe
 				`${PROVIDER_SLUG}/${MODEL_ID}`,
 			);
 
+			// 生成范围选择：默认「全部」，可选「全局」与各项目
+			const groupSelect = card.getByTestId("curation-run-group-select");
+			await expect(groupSelect).toHaveValue("all");
+			const groupOptions = await groupSelect.locator("option").allTextContents();
+			expect(groupOptions[0]).toBe("全部");
+			expect(groupOptions).toContain("全局");
+			expect(groupOptions.length).toBeGreaterThanOrEqual(2);
+
 			// 立即运行：无候选（种入会话非 legacy_execution、projectStore 无会话）→ 不调模型，
 			// 只新增一条运行记录（手动触发出现在运行历史）
 			const runsBefore = (await api("GET", "/api/memories/curation/runs")).runs.length;
