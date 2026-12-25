@@ -2113,7 +2113,7 @@ test("compaction_end：aborted / errorMessage 不显示 token 结果，分别显
 	);
 	expect((cancelledMsg!.message as any).content).toBe("压缩已取消");
 
-	// 失败：errorMessage 存在
+	// 失败：errorMessage 存在（去掉 pi 自带的 "Compaction failed: " 前缀，避免重复「压缩失败」）
 	useSessionStore.getState().handleSDKEvent(
 		"s1",
 		envelope({
@@ -2122,16 +2122,42 @@ test("compaction_end：aborted / errorMessage 不显示 token 结果，分别显
 			result: null,
 			aborted: false,
 			willRetry: false,
-			errorMessage: "Nothing to compact (session too small)",
+			errorMessage: "Compaction failed: API error 500",
 		}),
 	);
 	const failed = useSessionStore.getState().messagesBySession["s1"];
 	const failedMsg = failed.find(
 		(m) => (m.message as any).customType === "compaction_status",
 	);
-	expect((failedMsg!.message as any).content).toBe(
-		"压缩失败：Nothing to compact (session too small)",
-	);
+	expect((failedMsg!.message as any).content).toBe("压缩失败：API error 500");
+});
+
+test("compaction_end：无需压缩（会话太小/已压缩过）不显示失败，提示「当前不需要压缩」", async () => {
+	for (const errorMessage of [
+		"Compaction failed: Nothing to compact (session too small)",
+		"Compaction failed: Already compacted",
+		"Nothing to compact (session too small)",
+	]) {
+		useSessionStore.setState({ messagesBySession: {}, tokenTotals: {} });
+		mockMessages.messages = [];
+		useSessionStore.getState().handleSDKEvent(
+			"s1",
+			envelope({
+				type: "compaction_end",
+				reason: "manual",
+				result: null,
+				aborted: false,
+				willRetry: false,
+				errorMessage,
+			}),
+		);
+		const msg = useSessionStore
+			.getState()
+			.messagesBySession["s1"].find(
+				(m) => (m.message as any).customType === "compaction_status",
+			);
+		expect((msg!.message as any).content).toBe("当前不需要压缩");
+	}
 });
 
 test("compaction_end 自动压缩（reason=threshold）同样触发 token 刷新（不依赖 /compact 文本）", async () => {

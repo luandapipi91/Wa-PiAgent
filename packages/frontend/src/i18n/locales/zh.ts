@@ -48,6 +48,7 @@ const zh = {
 		compactionBefore: " · 压缩前 {{count}} token",
 		compactionProgress: "正在压缩上下文…",
 		compactionAborted: "压缩已取消",
+		compactionNotNeeded: "当前不需要压缩",
 		compactionFailed: "压缩失败：{{error}}",
 		compactionDone: "已压缩早期上下文 · 压缩前 {{count}} token",
 		compactionDoneNoToken: "已压缩早期上下文",

@@ -48,6 +48,7 @@ const en = {
 		compactionBefore: " · {{count}} tokens before compaction",
 		compactionProgress: "Compacting context…",
 		compactionAborted: "Compaction canceled",
+		compactionNotNeeded: "No compaction needed",
 		compactionFailed: "Compaction failed: {{error}}",
 		compactionDone:
 			"Early context compacted · {{count}} tokens before compaction",

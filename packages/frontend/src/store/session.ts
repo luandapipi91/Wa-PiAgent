@@ -378,6 +378,17 @@ export interface SessionStatsPayload {
 	} | null;
 }
 
+/**
+ * 压缩「无需压缩」判定：会话太小或已压缩过时 pi 同样上报 errorMessage，
+ * 对用户不是失败（如刚压缩过又点一次），改为提示「当前不需要压缩」。
+ */
+const COMPACTION_NOT_NEEDED_RE = /Nothing to compact|Already compacted/i;
+
+/** 去掉 pi 自带的失败前缀，避免出现「压缩失败：Compaction failed: ...」的重复文案 */
+function formatCompactionError(errorMessage: string): string {
+	return errorMessage.replace(/^(?:Auto-)?Compaction failed:\s*/i, "");
+}
+
 // 流式标识：同 agent 同时刻同 role 视为同一条流式增量
 function msgKey(m: SessionMessage): string {
 	const inner = m.message as any;
@@ -1815,10 +1826,14 @@ export const useSessionStore = create<SessionState>((set) => {
 					// 取消/失败的消息服务端没有，需保留在本地）。
 					let compactionDone = false;
 					if (e.aborted) content = i18n.t("message.compactionAborted");
-					else if (e.errorMessage)
-						content = i18n.t("message.compactionFailed", {
-							error: e.errorMessage,
-						});
+					else if (e.errorMessage) {
+						const error = String(e.errorMessage);
+						content = COMPACTION_NOT_NEEDED_RE.test(error)
+							? i18n.t("message.compactionNotNeeded")
+							: i18n.t("message.compactionFailed", {
+									error: formatCompactionError(error),
+								});
+					}
 					else if (result && typeof result.tokensBefore === "number") {
 						// 与历史重载的 compactionSummary 渲染保持同一文案（jsonl 不持久化
 						// estimatedTokensAfter，两边只能一致地展示 tokensBefore）
