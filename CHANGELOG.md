@@ -1,4 +1,5 @@
 ## 2026-12-25
+- chore(release): 0.14.1 正式版发布完成（GitHub Actions「Release」run 51714217546 全绿：attempt 4 成功；attempt 1/3 失败于无关存量 flaky 测试——background-tasks 超时、memory-write-index-trigger 关闭库竞态，attempt 2 排队时 job 被取消未启动；全量测试门禁 → 签名构建 → 上传 OSS → tag v0.14.1（a748190d）+ GitHub Release 496914444；线上清单与版本历史为 0.14.1，5 个安装包大小与 sha512 一致）
 - chore(release): 0.14.1 发版物料——版本号 0.14.0→0.14.1；RELEASE_NOTES.md 与 version-history.json 首条按 v0.14.0..HEAD 用户可感知改动编写：供应商预设默认 OpenAI 兼容地址与 API 格式、切换 API 格式时 Base URL 跟着切换且只显示预设支持的格式、记忆页「我的补充」区分展示与编辑及剩余字数提示改正
 - feat(frontend): 供应商表单选预设后只显示该预设支持的 API 格式——按预设 baseUrls 的协议族（含预设默认 api）屏蔽不支持的选项（如 OpenCode Go 不再显示 pi-messages、Radius 只显示 pi-messages）；当前已选格式始终保留，自定义/清除预设后恢复全部选项；测试：ProviderForm +3 例（OpenCode Go 隐藏 pi-messages、Radius 仅显示 pi-messages、清除预设恢复全部）
 - feat(frontend,kernel): 供应商表单切换 API 格式时 Base URL 跟着协议族切换——model:presets 为每家预设新增 baseUrls（各 api 分节地址，如 opencode-go：openai-completions → /inference/go/openai/v1、anthropic-messages → /inference/go/anthropic）；切到 Anthropic / OpenAI 兼容时，若当前 Base URL 仍是预设的任一协议地址（或为空）就换成对应地址，用户手改过的自定义地址不动；编辑已有供应商优先按 slug 匹配预设；测试：kernel model-presets 补 baseUrls 断言、ProviderForm 新增 3 例
