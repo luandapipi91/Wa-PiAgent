@@ -3087,10 +3087,14 @@ export class WSServer {
 								name: (await getProviderDisplayName(k)) || k,
 								baseUrl: m.baseUrl || "",
 								api: m.api || "openai-completions",
+								baseUrls: {} as Record<string, string>,
 								supportsOAuth: providerSupportsOAuth(k),
 								models: [] as any[],
 							});
 						const e = map.get(k)!;
+						// 各协议族的 baseUrl 全量带给前端：前端切 API 格式时按所选协议族换 URL
+						// （如 OpenCode Go：OpenAI 兼容 /go/openai/v1 ↔ Anthropic /go/anthropic）。
+						if (m.api && m.baseUrl && !e.baseUrls[m.api]) e.baseUrls[m.api] = m.baseUrl;
 						// 预设统一优先采用 openai-completions 分节的 baseUrl/api：目录按 api 分节排列
 						// （如 opencode-go 第一节是 anthropic-messages），取第一条会把预设填成
 						// Anthropic 格式 + /go/anthropic，而多数模型实际走 OpenAI 兼容。

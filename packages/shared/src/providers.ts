@@ -227,6 +227,8 @@ export interface ModelPreset {
  name: string;
  baseUrl: string;
  api: string;
+ /** 各 API 协议族对应的 baseUrl（api → baseUrl）；前端切 API 格式时据此换 URL，缺省只用 baseUrl */
+ baseUrls?: Record<string, string>;
  models: Array<{
   id: string;
   contextWindow: number;

@@ -31,7 +31,12 @@ test("model:presets：混用协议的供应商预设优先采用 openai-completi
 	const ws = makeStubServer();
 	const res = await ws.callApi({ type: "model:presets" });
 	const body = (await res.json()) as {
-		presets: Array<{ key: string; api: string; baseUrl: string }>;
+		presets: Array<{
+			key: string;
+			api: string;
+			baseUrl: string;
+			baseUrls?: Record<string, string>;
+		}>;
 	};
 	const byKey = new Map(body.presets.map((p) => [p.key, p]));
 	// 目录按 api 分节排列（anthropic-messages 在最前），预设不能因此填成 Anthropic 地址
@@ -42,6 +47,16 @@ test("model:presets：混用协议的供应商预设优先采用 openai-completi
 	expect(byKey.get("opencode")?.api).toBe("openai-completions");
 	expect(byKey.get("opencode")?.baseUrl).toBe(
 		"https://opencode.ai/inference/openai/v1",
+	);
+	// 前端切 API 格式时要按协议族跟着换 URL：预设带全各分节的 baseUrl
+	expect(byKey.get("opencode-go")?.baseUrls?.["openai-completions"]).toBe(
+		"https://opencode.ai/inference/go/openai/v1",
+	);
+	expect(byKey.get("opencode-go")?.baseUrls?.["anthropic-messages"]).toBe(
+		"https://opencode.ai/inference/go/anthropic",
+	);
+	expect(byKey.get("opencode")?.baseUrls?.["anthropic-messages"]).toBe(
+		"https://opencode.ai/inference/anthropic",
 	);
 });
 

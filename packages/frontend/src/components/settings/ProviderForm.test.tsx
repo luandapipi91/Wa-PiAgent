@@ -9,8 +9,12 @@ const presets = [
 	{
 		key: "opencode-go",
 		name: "OpenCode Go",
-		baseUrl: "https://opencode.ai/inference/go/anthropic",
-		api: "anthropic-messages",
+		baseUrl: "https://opencode.ai/inference/go/openai/v1",
+		api: "openai-completions",
+		baseUrls: {
+			"openai-completions": "https://opencode.ai/inference/go/openai/v1",
+			"anthropic-messages": "https://opencode.ai/inference/go/anthropic",
+		},
 		models: [
 			{
 				id: "claude-haiku-5-5",
@@ -159,6 +163,49 @@ test("API 格式可选 pi-messages", async () => {
 	render(<ProviderForm onSaved={() => {}} />);
 	await act(async () => {});
 	expect(screen.getByTestId("field-api-pi-messages")).toBeTruthy();
+});
+
+// ===== 切 API 格式：Base URL 跟着协议族变 =====
+
+async function selectOpenCodeGoPreset() {
+	fireEvent.focus(screen.getByTestId("preset-search"));
+	const option = screen
+		.getAllByTestId("preset-option")
+		.find((el) => el.dataset.key === "opencode-go");
+	fireEvent.mouseDown(option!);
+	await act(async () => {});
+}
+
+const baseUrlField = () => screen.getByTestId("field-baseUrl") as HTMLInputElement;
+
+test("切到 Anthropic：预设的 Base URL 跟着切到 Anthropic 地址，切回再切回 OpenAI 地址", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectOpenCodeGoPreset();
+	expect(baseUrlField().value).toBe("https://opencode.ai/inference/go/openai/v1");
+
+	fireEvent.click(screen.getByTestId("field-api-anthropic-messages"));
+	expect(baseUrlField().value).toBe("https://opencode.ai/inference/go/anthropic");
+
+	fireEvent.click(screen.getByTestId("field-api-openai-completions"));
+	expect(baseUrlField().value).toBe("https://opencode.ai/inference/go/openai/v1");
+});
+
+test("手改过 Base URL 后切 API 格式：不覆盖自定义地址", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectOpenCodeGoPreset();
+	fireEvent.change(baseUrlField(), { target: { value: "https://my-gateway.example/v1" } });
+	fireEvent.click(screen.getByTestId("field-api-anthropic-messages"));
+	expect(baseUrlField().value).toBe("https://my-gateway.example/v1");
+});
+
+test("没有对应协议族地址的格式（pi-messages）：Base URL 保持不变", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectOpenCodeGoPreset();
+	fireEvent.click(screen.getByTestId("field-api-pi-messages"));
+	expect(baseUrlField().value).toBe("https://opencode.ai/inference/go/openai/v1");
 });
 
 // ===== 新建供应商：表单内直接登录（草稿，不写 auth.json） =====

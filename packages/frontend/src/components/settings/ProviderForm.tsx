@@ -109,9 +109,16 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
       };
       const list = res.presets ?? [];
       setPresets(list);
-      // 编辑模式：用 baseUrl 匹配对应的预设
-      if (initial && initial.baseUrl) {
-        const matched = list.find((p) => p.baseUrl === initial.baseUrl);
+      // 编辑模式：优先按 slug 匹配预设，其次按 baseUrl（含各协议族地址）匹配
+      if (initial) {
+        const matched =
+          (initial.slug && list.find((p) => p.key === initial.slug)) ||
+          (initial.baseUrl &&
+            list.find(
+              (p) =>
+                p.baseUrl === initial.baseUrl ||
+                (p.baseUrls && p.baseUrls[initial.api] === initial.baseUrl),
+            ));
         if (matched) setSelectedPresetKey(matched.key);
       }
     })();
@@ -174,6 +181,20 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
     setDropPos(null);
     setTagKey((k) => k + 1);
     // apiKey 不动（新增时为空）
+  };
+
+  // 切换 API 格式：若预设里该协议族有自己的 Base URL，则跟着切过去；
+  // 只在 Base URL 仍等于预设的任一协议地址（或为空）时才切，用户手改的自定义地址不动。
+  const handleApiChange = (next: ProviderApi): void => {
+    setProviderApi(next);
+    const target = selectedPreset?.baseUrls?.[next];
+    if (!selectedPreset || !target) return;
+    const trimSlash = (u: string) => u.trim().replace(/\/+$/, "");
+    const knownUrls = new Set(
+      [selectedPreset.baseUrl, ...Object.values(selectedPreset.baseUrls ?? {})].map(trimSlash),
+    );
+    const cur = trimSlash(baseUrl);
+    if (cur === "" || knownUrls.has(cur)) setBaseUrl(target);
   };
 
   // 从选中的供应商快捷添加一个模型（带预设参数）
@@ -466,17 +487,19 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
           <div className="flex gap-4">
             <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
               <input
+                data-testid="field-api-openai-completions"
                 type="radio"
                 checked={providerApi === "openai-completions"}
-                onChange={() => setProviderApi("openai-completions")}
+                onChange={() => handleApiChange("openai-completions")}
               />
               {t("settings.provider.openaiCompatible")}
             </label>
             <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
               <input
+                data-testid="field-api-anthropic-messages"
                 type="radio"
                 checked={providerApi === "anthropic-messages"}
-                onChange={() => setProviderApi("anthropic-messages")}
+                onChange={() => handleApiChange("anthropic-messages")}
               />
               Anthropic
             </label>
@@ -485,7 +508,7 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
                 type="radio"
                 data-testid="field-api-pi-messages"
                 checked={providerApi === "pi-messages"}
-                onChange={() => setProviderApi("pi-messages")}
+                onChange={() => handleApiChange("pi-messages")}
               />
               {t("settings.provider.piMessages")}
             </label>
