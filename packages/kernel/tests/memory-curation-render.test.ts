@@ -14,6 +14,7 @@ import {
 	buildInjection,
 } from "../src/memory/curation/render";
 import { INJECTION_MAX_CHARS, INJECTION_OVERHEAD_CHARS } from "../src/memory/curation/constants";
+import { memoryInjectionOverhead } from "@wa-pi/shared";
 import {
 	resolveMemoryPolicyPrompt,
 	DEFAULT_MEMORY_POLICY_PROMPT,
@@ -315,5 +316,47 @@ test("MEMORY_INJECTION_OVERHEAD_CHARS 等于实际拼接中标题/分隔符/提�
     expect(text.length - body).toBe(INJECTION_OVERHEAD_CHARS);
   } finally {
     db.close();
+  }
+});
+
+// ---- 2026-12-25：shared 的开销算法必须与真实拼接逐段一致（空段/部分段组合全枚举） ----
+
+test("memoryInjectionOverhead 与实际拼接开销逐段一致（空段/部分段组合）", () => {
+  const combos = [
+    { profile: "", gNotes: "", summary: "", pNotes: "" },
+    { profile: "P".repeat(3), gNotes: "", summary: "", pNotes: "" },
+    { profile: "", gNotes: "G".repeat(3), summary: "", pNotes: "" },
+    { profile: "P", gNotes: "G", summary: "", pNotes: "" },
+    { profile: "", gNotes: "", summary: "S".repeat(3), pNotes: "" },
+    { profile: "", gNotes: "", summary: "", pNotes: "N".repeat(3) },
+    { profile: "", gNotes: "", summary: "S", pNotes: "N" },
+    { profile: "P", gNotes: "G", summary: "S", pNotes: "N" },
+  ];
+  for (const c of combos) {
+    const db = makeDb();
+    try {
+      if (c.profile) seedDoc(db, "global:profile", "global", null, c.profile);
+      if (c.gNotes) seedDoc(db, "global:notes", "global", null, c.gNotes);
+      if (c.summary) seedDoc(db, "project:p:summary", "project", "p", c.summary);
+      if (c.pNotes) seedDoc(db, "project:p:notes", "project", "p", c.pNotes);
+      const text = buildInjection([
+        renderCurationSnapshot(db, { scope: "global", projectId: null }),
+        renderCurationSnapshot(db, { scope: "project", projectId: "p" }),
+      ]);
+      const overhead = memoryInjectionOverhead({
+        profile: c.profile,
+        globalNotes: c.gNotes,
+        projectSummary: c.summary,
+        projectNotes: c.pNotes,
+      });
+      const body = c.profile.length + c.gNotes.length + c.summary.length + c.pNotes.length;
+      if (text === "") {
+        expect(overhead).toBe(0);
+      } else {
+        expect(text.length - body).toBe(overhead);
+      }
+    } finally {
+      db.close();
+    }
   }
 });

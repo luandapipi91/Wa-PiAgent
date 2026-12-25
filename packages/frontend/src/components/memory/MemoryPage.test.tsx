@@ -7,6 +7,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryPage } from "./MemoryPage";
 import { useMemoryStore } from "../../store/memory";
 import { useProjectsStore } from "../../store/projects";
+import { useToastStore } from "../../store/toast";
 import type { ArchivedMemory, MemoryEntry } from "@wa-pi/shared";
 
 // 锁定界面语言为中文，让 tab testid（tab-已保存 等）稳定可断言
@@ -102,6 +103,7 @@ beforeEach(() => {
 	getMock.mockReset();
 	postMock.mockReset();
 	postMock.mockImplementation(async () => ({ ok: true }));
+	useToastStore.setState({ toasts: [] });
 	archivedEntries = [];
 	getMock.mockImplementation(async (url: string) => {
 		if (url.includes("/config")) {
@@ -210,20 +212,25 @@ test("项目备注草稿不跨项目串写：切换项目后草稿被重置", as
 	render(<MemoryPage />);
 	await screen.findByTestId("memory-page");
 
-	// 切到项目 proj-1，输入未保存的备注草稿
+	// 切到项目 proj-1，进入编辑态输入未保存的备注草稿
 	fireEvent.click(screen.getByTestId("memory-scope-select"));
 	fireEvent.click(screen.getByTestId("memory-scope-option-project-proj-1"));
-	const input1 = (await screen.findByTestId("project-notes-input")) as HTMLTextAreaElement;
+	fireEvent.click(await screen.findByTestId("project-notes-edit"));
+	const input1 = screen.getByTestId("project-notes-input") as HTMLTextAreaElement;
 	fireEvent.change(input1, { target: { value: "A 项目未保存的草稿" } });
 	expect((screen.getByTestId("project-notes-input") as HTMLTextAreaElement).value).toBe(
 		"A 项目未保存的草稿",
 	);
 
-	// 切到项目 proj-2：草稿不得带过来（重挂载重置 draft，避免把 A 的内容错写进 B）
+	// 切到项目 proj-2：草稿不得带过来（重挂载重置编辑态与 draft，避免把 A 的内容错写进 B）
 	fireEvent.click(screen.getByTestId("memory-scope-select"));
 	fireEvent.click(screen.getByTestId("memory-scope-option-project-proj-2"));
-	const input2 = (await screen.findByTestId("project-notes-input")) as HTMLTextAreaElement;
-	expect(input2.value).toBe("");
+	await screen.findByTestId("project-notes-edit");
+	expect(screen.queryByTestId("project-notes-input")).toBeNull();
+	fireEvent.click(screen.getByTestId("project-notes-edit"));
+	const input2 = screen.getByTestId("project-notes-input") as HTMLTextAreaElement;
+	// 草稿不得跨项目带过来（只允许为空或 proj-2 自己的备注）
+	expect(input2.value).not.toBe("A 项目未保存的草稿");
 });
 
 test("指令文件 tab 徽标随作用域筛选联动：筛选 global 时显示 2 而非 3", async () => {
@@ -611,7 +618,7 @@ const mockWithPanelData = (
 	});
 };
 
-test("画像面板：渲染自动正文与我的补充，改备注保存触发 PUT docs/notes（global）", async () => {
+test("画像面板：渲染自动正文与我的补充（展示态纯文本），点编辑后改备注保存触发 PUT docs/notes（global）", async () => {
 	mockWithPanelData();
 	render(<MemoryPage />);
 	await screen.findByTestId("memory-page");
@@ -620,6 +627,13 @@ test("画像面板：渲染自动正文与我的补充，改备注保存触发 P
 	expect(panel.textContent).toContain("全局近期记忆");
 	expect(panel.textContent).toContain("全局画像自动正文");
 
+	// 展示态：备注是纯文本，输入框与保存按钮都不出现
+	expect(screen.getByTestId("profile-notes-display").textContent).toBe("用户备注甲");
+	expect(screen.queryByTestId("profile-notes-input")).toBeNull();
+	expect(screen.queryByTestId("profile-notes-save")).toBeNull();
+
+	// 点「编辑」进入编辑态：输入框带已存备注
+	fireEvent.click(screen.getByTestId("profile-notes-edit"));
 	const input = screen.getByTestId("profile-notes-input") as HTMLTextAreaElement;
 	expect(input.value).toBe("用户备注甲");
 	fireEvent.change(input, { target: { value: "新补充内容" } });
@@ -637,7 +651,7 @@ test("画像面板：渲染自动正文与我的补充，改备注保存触发 P
 	expect(body.content).toBe("新补充内容");
 });
 
-test("项目记忆面板：项目作用域下渲染项目摘要，备注保存 PUT 带 projectId", async () => {
+test("项目记忆面板：项目作用域下渲染项目摘要，点编辑后备注保存 PUT 带 projectId", async () => {
 	mockWithPanelData();
 	useMemoryStore.setState({ memoryScope: "project" });
 	render(<MemoryPage />);
@@ -647,6 +661,7 @@ test("项目记忆面板：项目作用域下渲染项目摘要，备注保存 P
 	expect(panel.textContent).toContain("项目近期记忆");
 	expect(panel.textContent).toContain("项目摘要自动正文");
 
+	fireEvent.click(screen.getByTestId("project-notes-edit"));
 	const input = screen.getByTestId("project-notes-input");
 	fireEvent.change(input, { target: { value: "项目新备注" } });
 	fireEvent.click(screen.getByTestId("project-notes-save"));
@@ -855,6 +870,7 @@ test("备注保存失败：面板渲染错误提示而非静默（回归修复�
 	// 保存前无错误提示
 	expect(screen.queryByTestId("profile-notes-error")).toBeNull();
 
+	fireEvent.click(screen.getByTestId("profile-notes-edit"));
 	fireEvent.change(screen.getByTestId("profile-notes-input"), {
 		target: { value: "会失败的内容" },
 	});
@@ -868,6 +884,58 @@ test("备注保存失败：面板渲染错误提示而非静默（回归修复�
 	expect(screen.getByTestId("profile-notes-error").textContent).toBe(
 		"保存失败，请重试",
 	);
+});
+
+test("备注保存成功：toast 提示「已保存」并回到展示态", async () => {
+	mockWithPanelData();
+	putMock.mockReset();
+	putMock.mockImplementation(async () => ({ ok: true }));
+
+	render(<MemoryPage />);
+	await screen.findByTestId("profile-summary-panel");
+	fireEvent.click(screen.getByTestId("profile-notes-edit"));
+	fireEvent.change(screen.getByTestId("profile-notes-input"), {
+		target: { value: "新补充内容" },
+	});
+	fireEvent.click(screen.getByTestId("profile-notes-save"));
+
+	await waitFor(() => {
+		const toast = useToastStore
+			.getState()
+			.toasts.find((x) => x.message === "已保存");
+		expect(toast?.type).toBe("success");
+	});
+	// 保存成功后退出编辑态（输入框与保存按钮消失，展示态回归）
+	await waitFor(() => {
+		expect(screen.queryByTestId("profile-notes-input")).toBeNull();
+	});
+	expect(screen.getByTestId("profile-notes-display")).toBeTruthy();
+});
+
+test("项目备注保存成功：同样 toast 提示「已保存」并回到展示态", async () => {
+	mockWithPanelData();
+	useMemoryStore.setState({ memoryScope: "project" });
+	putMock.mockReset();
+	putMock.mockImplementation(async () => ({ ok: true }));
+
+	render(<MemoryPage />);
+	await screen.findByTestId("project-memory-panel");
+	fireEvent.click(screen.getByTestId("project-notes-edit"));
+	fireEvent.change(screen.getByTestId("project-notes-input"), {
+		target: { value: "项目新备注" },
+	});
+	fireEvent.click(screen.getByTestId("project-notes-save"));
+
+	await waitFor(() => {
+		const toast = useToastStore
+			.getState()
+			.toasts.find((x) => x.message === "已保存");
+		expect(toast?.type).toBe("success");
+	});
+	await waitFor(() => {
+		expect(screen.queryByTestId("project-notes-input")).toBeNull();
+	});
+	expect(screen.getByTestId("project-notes-display")).toBeTruthy();
 });
 
 test("saved 列表卡片不渲染 sourceType 徽标（仅搜索双通道场景显示，回归修复轮 1）", async () => {
@@ -885,20 +953,77 @@ test("saved 列表卡片不渲染 sourceType 徽标（仅搜索双通道场景�
 	).toBeNull();
 });
 
-// ===== 2026-12-23 后续改进：备注字数上限与注入剩余额度 =====
+// ===== 2026-12-25：备注区展示态/编辑态分离；剩余字数按「还能写多少」算 =====
 
-test("备注编辑框下方显示已用字数与注入剩余额度；超过 800 字禁用保存并标红", async () => {
+test("我的补充：展示态是纯文本 + 「编辑」；编辑态点「取消」丢弃草稿回到展示态", async () => {
 	mockWithPanelData();
 	render(<MemoryPage />);
 	await screen.findByTestId("profile-summary-panel");
+	expect(screen.getByTestId("profile-notes-display").textContent).toBe("用户备注甲");
+
+	fireEvent.click(screen.getByTestId("profile-notes-edit"));
+	const input = screen.getByTestId("profile-notes-input") as HTMLTextAreaElement;
+	expect(input.value).toBe("用户备注甲");
+	fireEvent.change(input, { target: { value: "不会保存的草稿" } });
+	fireEvent.click(screen.getByTestId("profile-notes-cancel"));
+
+	// 退出编辑态、草稿丢弃：展示态仍是原备注；再次编辑从已存值开始
+	expect(screen.queryByTestId("profile-notes-input")).toBeNull();
+	expect(screen.getByTestId("profile-notes-display").textContent).toBe("用户备注甲");
+	fireEvent.click(screen.getByTestId("profile-notes-edit"));
+	expect((screen.getByTestId("profile-notes-input") as HTMLTextAreaElement).value).toBe("用户备注甲");
+});
+
+test("我的补充为空：展示态是「暂无补充」+「添加」，点「添加」进入编辑态", async () => {
+	getMock.mockImplementation(async (url: string) => {
+		if (url.includes("/config"))
+			return { config: { reviewEnabled: true, memoryPolicyStyle: "full" } };
+		if (url.includes("/curation/status"))
+			return { type: "memory:curation:status:get", status: { paused: false } };
+		if (url.includes("/docs"))
+			return {
+				type: "memory:docs:get",
+				docs: { global: { profile: "全局画像自动正文", notes: "" }, project: null },
+			};
+		if (url.includes("/instructions")) return { instructions: [] };
+		if (url.includes("/api/memories?")) return pageResponseFor(url);
+		return null;
+	});
+	render(<MemoryPage />);
+	await screen.findByTestId("profile-summary-panel");
+
+	expect(screen.getByTestId("profile-notes-empty").textContent).toBe("暂无补充");
+	expect(screen.queryByTestId("profile-notes-input")).toBeNull();
+	expect(screen.getByTestId("profile-notes-edit").textContent).toBe("添加");
+
+	fireEvent.click(screen.getByTestId("profile-notes-edit"));
+	expect((screen.getByTestId("profile-notes-input") as HTMLTextAreaElement).value).toBe("");
+});
+
+test("备注编辑态：显示「已用 X / 800 · 还可写 N 字」，随输入递减；超过 800 禁用保存并标红", async () => {
+	mockWithPanelData();
+	render(<MemoryPage />);
+	await screen.findByTestId("profile-summary-panel");
+	fireEvent.click(screen.getByTestId("profile-notes-edit"));
+
 	const meter = screen.getByTestId("profile-notes-meter");
-	// 已用 = "用户备注甲".length = 5
-	expect(meter.textContent).toContain("5 / 800");
-	expect(meter.textContent).toContain("剩余");
-	// 预算算式：5000 − 122 开销 − 画像 8 − 项目摘要 8 − 项目备注 5 = 4857（docs 里项目段也有）
-	expect(meter.getAttribute("data-remaining")).toBe("4857");
+	// 已用 = "用户备注甲".length = 5；单段上限 800 → 剩余 795（注入预算更宽，不构成约束）
+	expect(meter.textContent).toContain("已用 5 / 800");
+	expect(meter.textContent).toContain("还可写 795 字");
+	expect(meter.getAttribute("data-remaining")).toBe("795");
+	expect(meter.getAttribute("data-over")).toBe("false");
 	expect(screen.getByTestId("profile-notes-save").hasAttribute("disabled")).toBe(false);
 
+	// 输入 10 字 → 剩余同步减到 790（旧实现这个数不会变）
+	fireEvent.change(screen.getByTestId("profile-notes-input"), {
+		target: { value: "一二三四五六七八九十" },
+	});
+	const meterAfter = screen.getByTestId("profile-notes-meter");
+	expect(meterAfter.textContent).toContain("已用 10 / 800");
+	expect(meterAfter.textContent).toContain("还可写 790 字");
+	expect(meterAfter.getAttribute("data-remaining")).toBe("790");
+
+	// 801 字：超上限，禁保存、标红
 	fireEvent.change(screen.getByTestId("profile-notes-input"), { target: { value: "字".repeat(801) } });
 	expect(screen.getByTestId("profile-notes-save").hasAttribute("disabled")).toBe(true);
 	expect(screen.getByTestId("profile-notes-meter").getAttribute("data-over")).toBe("true");
@@ -907,6 +1032,36 @@ test("备注编辑框下方显示已用字数与注入剩余额度；超过 800 
 	fireEvent.change(screen.getByTestId("profile-notes-input"), { target: { value: "字".repeat(800) } });
 	expect(screen.getByTestId("profile-notes-save").hasAttribute("disabled")).toBe(false);
 	expect(screen.getByTestId("profile-notes-meter").getAttribute("data-over")).toBe("false");
+	expect(screen.getByTestId("profile-notes-meter").textContent).toContain("还可写 0 字");
+});
+
+test("备注剩余字数：注入总预算比 800 更紧时，以预算为准", async () => {
+	// 画像异常超长（4300 字）：注入预算 5000 扣掉固定开销与其它内容后，留给全局备注的额度只剩 560
+	const longProfile = "P".repeat(4300);
+	getMock.mockImplementation(async (url: string) => {
+		if (url.includes("/config"))
+			return { config: { reviewEnabled: true, memoryPolicyStyle: "full" } };
+		if (url.includes("/curation/status"))
+			return { type: "memory:curation:status:get", status: { paused: false } };
+		if (url.includes("/docs"))
+			return {
+				type: "memory:docs:get",
+				docs: {
+					global: { profile: longProfile, notes: "用户备注甲" },
+					project: { summary: "项目摘要自动正文", notes: "项目备注乙" },
+				},
+			};
+		if (url.includes("/instructions")) return { instructions: [] };
+		if (url.includes("/api/memories?")) return pageResponseFor(url);
+		return null;
+	});
+	render(<MemoryPage />);
+	await screen.findByTestId("profile-summary-panel");
+	fireEvent.click(screen.getByTestId("profile-notes-edit"));
+	const meter = screen.getByTestId("profile-notes-meter");
+	// 5000 − 122（四段标题/分隔符/提示行）− 4300 画像 − 8 项目摘要 − 5 项目备注 − 5 已用备注 = 560
+	expect(meter.getAttribute("data-remaining")).toBe("560");
+	expect(meter.textContent).toContain("还可写 560 字");
 });
 
 // ===== 2026-12-24：删除自动摘要 = 只删除，不触发重新生成（后续定时整理照常） =====

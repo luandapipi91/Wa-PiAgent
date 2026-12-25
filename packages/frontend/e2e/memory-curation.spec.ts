@@ -346,19 +346,24 @@ test.describe
 			await expect(profileTimes).toContainText("更新于");
 
 			// 用户备注（我的补充）写入 → API 回读一致
+			// 2026-12-25：展示态没有输入框，先点「编辑」进入编辑态
+			await expect(page.getByTestId("profile-notes-input")).toHaveCount(0);
+			await page.getByTestId("profile-notes-edit").click();
 			await page.getByTestId("profile-notes-input").fill(NOTES_GLOBAL);
 			await page.getByTestId("profile-notes-save").click();
 			await pollUntil(async () => {
 				const d = await api("GET", "/api/memories/docs");
 				return d?.docs?.global?.notes === NOTES_GLOBAL ? d : null;
 			});
-				// 保存失败文案不出现（saveNotes 失败可见性回归）
+				// 保存成功回展示态（输入框消失，备注以纯文本展示）；失败文案不出现
+			await expect(page.getByTestId("profile-notes-input")).toHaveCount(0);
 			await expect(page.getByTestId("profile-notes-error")).toHaveCount(0);
+			await expect(page.getByTestId("profile-notes-display")).toHaveText(NOTES_GLOBAL);
 
-			// 2026-12-23：备注字数与注入剩余额度；超过 800 字禁保存并标红
+			// 2026-12-25：字数口径 = 「还可写多少字」（随输入递减）；超过 800 字禁保存并标红
+			await page.getByTestId("profile-notes-edit").click();
 			const meter = page.getByTestId("profile-notes-meter");
-			await expect(meter).toContainText(`${NOTES_GLOBAL.length} / 800`);
-			await expect(meter).toContainText("剩余");
+			await expect(meter).toContainText(`已用 ${NOTES_GLOBAL.length} / 800`);
 			await expect(meter).toHaveAttribute("data-over", "false");
 			await page.getByTestId("profile-notes-input").fill("字".repeat(801));
 			await expect(meter).toHaveAttribute("data-over", "true");
@@ -366,6 +371,10 @@ test.describe
 			await expect(page.getByTestId("profile-notes-save")).toBeDisabled();
 			await page.getByTestId("profile-notes-input").fill(NOTES_GLOBAL);
 			await expect(page.getByTestId("profile-notes-save")).toBeEnabled();
+			// 取消退出编辑态 → 展示态（不保存草稿）
+			await page.getByTestId("profile-notes-cancel").click();
+			await expect(page.getByTestId("profile-notes-input")).toHaveCount(0);
+			await expect(page.getByTestId("profile-notes-display")).toHaveText(NOTES_GLOBAL);
 
 			// 手工添加知识 → 卡片出现「已锁定」徽标；saved 列表卡片不带 sourceType 徽标
 			await page.getByTestId("memory-add-button").click();

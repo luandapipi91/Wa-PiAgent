@@ -1,44 +1,33 @@
-// NotesMeter.tsx — 备注字数与注入剩余额度（2026-12-23 后续改进）
-// 用户备注是注入预算的一部分：全局 / 项目备注各 ≤ MEMORY_NOTES_MAX_CHARS（超限后端 400、前端禁保存）；
-// 剩余额度 = 注入总量 − 固定开销 − 画像 − 当前项目摘要 − 另一段备注，三个数都来自 shared 常量，
-// 前后端共用，不在前端各算各的。
-import { MEMORY_INJECTION_MAX_CHARS, MEMORY_INJECTION_OVERHEAD_CHARS, MEMORY_NOTES_MAX_CHARS } from "@wa-pi/shared";
+// NotesMeter.tsx — 备注字数与「还可写多少字」（2026-12-25 改口径）
+// 旧实现显示「注入剩余额度约 4857 字符」：那个数减的是画像/摘要/另一段备注，
+// 既没减本备注自身、也不随输入变化，且与 800 单段上限并存时自相矛盾。
+// 现在统一为「本备注还能写多少字」= min(800 − 已用, 注入总预算剩余)，
+// 注入剩余用 shared 的 memoryInjectionRemaining 精确计算（按实际出现的段算标题开销）。
+import { MEMORY_NOTES_MAX_CHARS } from "@wa-pi/shared";
 import { useTranslation } from "../../i18n/useTranslation";
 
-/** 注入预算里还给这段备注剩多少字符（可为负：表示已超） */
-export function notesRemaining(input: { profile: string; summary: string; otherNotes: string }): number {
-	return (
-		MEMORY_INJECTION_MAX_CHARS -
-		MEMORY_INJECTION_OVERHEAD_CHARS -
-		input.profile.length -
-		input.summary.length -
-		input.otherNotes.length
-	);
-}
-
 export function NotesMeter({
-	value,
+	used,
 	remaining,
 	testId,
 }: {
-	value: string;
+	used: number;
 	remaining: number;
 	testId: string;
 }) {
 	const { t } = useTranslation();
-	const used = value.length;
 	const over = used > MEMORY_NOTES_MAX_CHARS;
 	return (
 		<div
 			className="text-[calc(10px*var(--font-scale))] mt-1"
 			style={{ color: over ? "var(--danger)" : "var(--text-tertiary)" }}
 			data-testid={testId}
-			data-remaining={String(Math.max(remaining, 0))}
+			data-remaining={String(remaining)}
 			data-over={over ? "true" : "false"}
 		>
 			{over
 				? t("memory.notesOverLimit", { used, limit: MEMORY_NOTES_MAX_CHARS })
-				: t("memory.notesMeter", { used, limit: MEMORY_NOTES_MAX_CHARS, remaining: Math.max(remaining, 0) })}
+				: t("memory.notesMeter", { used, limit: MEMORY_NOTES_MAX_CHARS, remaining })}
 		</div>
 	);
 }

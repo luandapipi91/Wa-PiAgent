@@ -151,9 +151,6 @@ interface MemoryState {
   timelineLoading: boolean;
   // 内置整理任务状态（任务面板数据源；本页仅拉取缓存）
   curationStatus: MemoryCurationStatusPayload | null;
-  /** 最近一次用户备注保存结果：saved 成功 / error 失败 / null 从未保存
-   *  （失败绝不能静默：面板据此渲染错误文案，否则用户误以为已保存） */
-  notesSaveState: "saved" | "error" | null;
 
   // actions
   /** 拉取记忆配置（开关状态）；列表已由 loadPage 分页状态机驱动，不再走本入口 */
@@ -185,8 +182,8 @@ interface MemoryState {
   clearSearch: () => void;
   /** 拉取摘要文档（projectId=null 只读全局段） */
   fetchDocs: (projectId: string | null) => void;
-  /** 保存用户备注（locked 语义，整理器永不改写）；返回是否成功，
-   *  并把结果写入 notesSaveState 供面板渲染错误反馈 */
+  /** 保存用户备注（locked 语义，整理器永不改写）；返回是否成功
+   *  （失败绝不能静默：由调用面板渲染错误文案，避免用户误以为已保存） */
   saveNotes: (
     scope: "global" | "project",
     projectId: string | null,
@@ -236,7 +233,6 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
   timelineHasMore: false,
   timelineLoading: false,
   curationStatus: null,
-  notesSaveState: null,
 
   // 仅拉记忆配置；列表改由 loadPage 分页状态机驱动（含 kernel 广播降级重拉），
   // 避免存在「调了 load() 等列表」的旧全量死路径
@@ -492,12 +488,10 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
         ...(scope === "project" && projectId ? { projectId } : {}),
         content,
       });
-      set({ notesSaveState: "saved" });
       return true;
     } catch (err) {
-      // 失败必须可见：console.error + 状态落 store，面板渲染错误文案（不静默）
+      // 失败必须可见：console.error + 返回 false，面板渲染错误文案（不静默）
       console.error("[memory] 保存用户备注失败:", err);
-      set({ notesSaveState: "error" });
       return false;
     }
   },

@@ -5,10 +5,75 @@
 export const MEMORY_INJECTION_MAX_CHARS = 5000;
 /** 注入文本里标题 / 分隔符 / 检索提示行的固定开销（字符）：
  *  按 kernel render.ts 的实际拼接算出 = USER PROFILE 标题 + USER NOTES 标题 + PROJECT MEMORY 标题
- *  + 段内/段间换行 + 检索提示行；render 测试钉住两者一致，改标题要同步改这里 */
+ *  + 段内/段间换行 + 检索提示行；render 测试钉住两者一致，改标题要同步改这里。
+ *  注意：这是「四段内容都存在」时的值，实际开销随空段变化，用 memoryInjectionOverhead 精确计算 */
 export const MEMORY_INJECTION_OVERHEAD_CHARS = 122;
 /** 用户备注长度上限（字符）：全局备注、项目备注各自独立计算 */
 export const MEMORY_NOTES_MAX_CHARS = 800;
+
+// ---- 常驻注入的段标题与检索提示行（kernel render.ts 与前端字数计算共用，防前后端漂移）----
+/** global 段标题（模型侧无迁移成本） */
+export const MEMORY_PROFILE_TITLE = "USER PROFILE (who the user is)";
+/** 用户备注标题：声明权威性——整理器永不改写，模型应优先采信 */
+export const MEMORY_NOTES_TITLE = "USER NOTES (user-authored, authoritative)";
+/** project 段标题 */
+export const MEMORY_PROJECT_TITLE = "PROJECT MEMORY";
+/** 内容为空时追加在最终注入末尾的固定检索提示（恰好一次） */
+export const MEMORY_INJECTION_HINT = "[需要更多记忆时用 memory_search 检索]";
+
+/** 常驻注入的内容四段（按 key 顺序：全局画像 / 全局备注 / 项目摘要 / 项目备注） */
+export interface MemoryInjectionContent {
+  profile: string;
+  globalNotes: string;
+  projectSummary: string;
+  projectNotes: string;
+}
+
+/**
+ * 常驻注入文本里除正文之外的固定开销：按实际出现的段与标题逐项相加。
+ * 段存在规则与 kernel render.ts 一致：global 段存在 = 画像或全局备注非空；
+ * project 段存在 = 项目摘要或项目备注非空。
+ */
+export function memoryInjectionOverhead(content: MemoryInjectionContent): number {
+  const hasProfile = content.profile.trim() !== "";
+  const hasGlobalNotes = content.globalNotes.trim() !== "";
+  const hasSummary = content.projectSummary.trim() !== "";
+  const hasProjectNotes = content.projectNotes.trim() !== "";
+  const hasGlobalSection = hasProfile || hasGlobalNotes;
+  const hasProjectSection = hasSummary || hasProjectNotes;
+  if (!hasGlobalSection && !hasProjectSection) return 0;
+  let overhead = 0;
+  if (hasGlobalSection) {
+    if (hasProfile) overhead += MEMORY_PROFILE_TITLE.length + 1; // 标题 + 其后换行
+    if (hasGlobalNotes) overhead += MEMORY_NOTES_TITLE.length + 1;
+    if (hasProfile && hasGlobalNotes) overhead += 2; // 段内空行
+  }
+  if (hasProjectSection) {
+    overhead += MEMORY_PROJECT_TITLE.length + 1;
+    if (hasSummary && hasProjectNotes) overhead += 2; // 段内空行
+  }
+  if (hasGlobalSection && hasProjectSection) overhead += 2; // 段间空行
+  overhead += 1 + MEMORY_INJECTION_HINT.length; // 提示行前的换行 + 提示行
+  return overhead;
+}
+
+/** 注入总量还剩多少字符（含 content 里已写的内容；负数表示已超预算） */
+export function memoryInjectionRemaining(content: MemoryInjectionContent): number {
+  const body =
+    content.profile.length +
+    content.globalNotes.length +
+    content.projectSummary.length +
+    content.projectNotes.length;
+  return MEMORY_INJECTION_MAX_CHARS - memoryInjectionOverhead(content) - body;
+}
+
+/**
+ * 某段备注「还能写多少字」：单段上限（MEMORY_NOTES_MAX_CHARS − used）与注入剩余取更小者，永不为负。
+ * injectionRemaining 已包含本段备注当前内容（即整段注入的剩余），可直接与上限比较。
+ */
+export function notesWritableChars(input: { used: number; injectionRemaining: number }): number {
+  return Math.max(0, Math.min(MEMORY_NOTES_MAX_CHARS - input.used, input.injectionRemaining));
+}
 
 /** 记忆作用域：来自文件路径 */
 export type MemoryScope = "global" | "project";

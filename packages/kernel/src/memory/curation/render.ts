@@ -12,19 +12,25 @@
 //
 // 旧 snapshot.ts 保留导出供历史测试/回退，但不再被生产调用。
 import type { Database } from "bun:sqlite";
+import {
+	MEMORY_INJECTION_HINT,
+	MEMORY_NOTES_TITLE,
+	MEMORY_PROFILE_TITLE,
+	MEMORY_PROJECT_TITLE,
+} from "@wa-pi/shared";
 import { INJECTION_MAX_CHARS } from "./constants";
 import { CurationStore } from "./store";
 import { firstThreatMessage } from "../threat-patterns";
 
-/** 内容为空时追加在最终注入末尾的固定检索提示（恰好一次） */
-export const INJECTION_HINT = "[需要更多记忆时用 memory_search 检索]";
+/** 内容为空时追加在最终注入末尾的固定检索提示（恰好一次；与前端字数计算共用同一常量） */
+export const INJECTION_HINT = MEMORY_INJECTION_HINT;
 
 /** global 段标题（与旧渲染的画像标题保持一致，模型侧无迁移成本） */
-const PROFILE_TITLE = "USER PROFILE (who the user is)";
+const PROFILE_TITLE = MEMORY_PROFILE_TITLE;
 /** 用户备注标题：声明权威性——整理器永不改写，模型应优先采信 */
-const NOTES_TITLE = "USER NOTES (user-authored, authoritative)";
+const NOTES_TITLE = MEMORY_NOTES_TITLE;
 /** project 段标题 */
-const PROJECT_TITLE = "PROJECT MEMORY";
+const PROJECT_TITLE = MEMORY_PROJECT_TITLE;
 
 export interface CurationSnapshotContext {
 	scope: "global" | "project";
