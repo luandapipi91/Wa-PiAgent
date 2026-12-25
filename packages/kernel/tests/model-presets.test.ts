@@ -27,6 +27,24 @@ test("model:presets：不含仅支持账号登录的两家；API Key 可用的�
 	for (const p of body.presets) expect(p.models.length).toBeGreaterThan(0);
 });
 
+test("model:presets：混用协议的供应商预设优先采用 openai-completions 分节的 api 与 baseUrl", async () => {
+	const ws = makeStubServer();
+	const res = await ws.callApi({ type: "model:presets" });
+	const body = (await res.json()) as {
+		presets: Array<{ key: string; api: string; baseUrl: string }>;
+	};
+	const byKey = new Map(body.presets.map((p) => [p.key, p]));
+	// 目录按 api 分节排列（anthropic-messages 在最前），预设不能因此填成 Anthropic 地址
+	expect(byKey.get("opencode-go")?.api).toBe("openai-completions");
+	expect(byKey.get("opencode-go")?.baseUrl).toBe(
+		"https://opencode.ai/inference/go/openai/v1",
+	);
+	expect(byKey.get("opencode")?.api).toBe("openai-completions");
+	expect(byKey.get("opencode")?.baseUrl).toBe(
+		"https://opencode.ai/inference/openai/v1",
+	);
+});
+
 test("model:presets：支持 OAuth 的供应商带 supportsOAuth 标记（供新建表单显示登录入口）", async () => {
 	const ws = makeStubServer();
 	const res = await ws.callApi({ type: "model:presets" });

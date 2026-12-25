@@ -3091,7 +3091,13 @@ export class WSServer {
 								models: [] as any[],
 							});
 						const e = map.get(k)!;
-						if (!e.baseUrl && m.baseUrl) e.baseUrl = m.baseUrl;
+						// 预设统一优先采用 openai-completions 分节的 baseUrl/api：目录按 api 分节排列
+						// （如 opencode-go 第一节是 anthropic-messages），取第一条会把预设填成
+						// Anthropic 格式 + /go/anthropic，而多数模型实际走 OpenAI 兼容。
+						if (m.api === "openai-completions" && e.api !== "openai-completions") {
+							e.api = m.api;
+							e.baseUrl = m.baseUrl || e.baseUrl;
+						} else if (!e.baseUrl && m.baseUrl) e.baseUrl = m.baseUrl;
 						e.models.push({
 							id: m.id,
 							contextWindow: m.contextWindow,

@@ -1,4 +1,5 @@
 ## 2026-12-25
+- fix(kernel): 供应商预设默认采用 openai-completions 分节的 Base URL 与 API 格式——此前选 OpenCode Go 预设会被填成 Anthropic（/inference/go/anthropic、anthropic-messages），根因 model:presets 取目录第一条模型（anthropic-messages 分节排最前）；现统一优先取 openai-completions 分节（opencode-go → /inference/go/openai/v1、opencode → /inference/openai/v1），其余混协议供应商（azure/cloudflare-ai-gateway/fireworks/github-copilot/openrouter）同步改取 openai-completions；测试：kernel model-presets 新增 1 例（先红后绿）
 - feat(memory,frontend): 记忆页「我的补充」区分展示态/编辑态——默认纯文本展示（空时「暂无补充」）+「编辑/添加」按钮，点编辑才出现输入框、字数统计与保存/取消；保存成功弹「已保存」并回展示态。备注剩余字数口径改正：由「注入剩余额度约 4857 字符」（未算本备注、不随输入变化、与 800 上限自相矛盾）改为「还可写 N 字」= min(800 − 已用, 注入总预算剩余)，每输入一字剩余减一；注入开销算法与段标题/检索提示行常量下沉 shared，kernel 渲染改为同一来源，并加 8 组空段/部分段组合对拍测试防前后端漂移；保存失败的提示改为面板本地状态（此前共享 store 的值会让两个面板同时弹错）。测试：shared +5 例、kernel render +1、MemoryPage 组件 12 例改/增、E2E 备注段同步（编辑态流程 + 取消回展示态）
 
 ## 2026-12-24
