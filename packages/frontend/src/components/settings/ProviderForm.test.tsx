@@ -200,12 +200,32 @@ test("手改过 Base URL 后切 API 格式：不覆盖自定义地址", async ()
 	expect(baseUrlField().value).toBe("https://my-gateway.example/v1");
 });
 
-test("没有对应协议族地址的格式（pi-messages）：Base URL 保持不变", async () => {
+test("选了预设只显示它支持的 API 格式：OpenCode Go 不显示 pi-messages", async () => {
 	render(<ProviderForm onSaved={() => {}} />);
 	await act(async () => {});
 	await selectOpenCodeGoPreset();
-	fireEvent.click(screen.getByTestId("field-api-pi-messages"));
-	expect(baseUrlField().value).toBe("https://opencode.ai/inference/go/openai/v1");
+	expect(screen.getByTestId("field-api-openai-completions")).toBeTruthy();
+	expect(screen.getByTestId("field-api-anthropic-messages")).toBeTruthy();
+	expect(screen.queryByTestId("field-api-pi-messages")).toBeNull();
+});
+
+test("仅支持 pi-messages 的预设（Radius）：只显示 pi-messages", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectRadiusPreset();
+	expect(screen.getByTestId("field-api-pi-messages")).toBeTruthy();
+	expect(screen.queryByTestId("field-api-openai-completions")).toBeNull();
+	expect(screen.queryByTestId("field-api-anthropic-messages")).toBeNull();
+});
+
+test("清除预设后恢复显示全部 API 格式", async () => {
+	render(<ProviderForm onSaved={() => {}} />);
+	await act(async () => {});
+	await selectOpenCodeGoPreset();
+	fireEvent.click(screen.getByTestId("preset-clear"));
+	expect(screen.getByTestId("field-api-openai-completions")).toBeTruthy();
+	expect(screen.getByTestId("field-api-anthropic-messages")).toBeTruthy();
+	expect(screen.getByTestId("field-api-pi-messages")).toBeTruthy();
 });
 
 // ===== 新建供应商：表单内直接登录（草稿，不写 auth.json） =====

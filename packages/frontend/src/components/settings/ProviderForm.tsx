@@ -86,6 +86,14 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
     : presets;
   const selectedPreset = presets.find((p) => p.key === selectedPresetKey);
 
+  // 选了预设时只显示它支持的 API 格式（默认 api + baseUrls 里的协议族）；
+  // 当前已选格式始终保留，避免存量配置的格式被藏掉；自定义供应商（无预设）全部可选。
+  const presetSupportsApi = (api: ProviderApi): boolean => {
+    if (!selectedPreset) return true;
+    if (providerApi === api || selectedPreset.api === api) return true;
+    return Boolean(selectedPreset.baseUrls && api in selectedPreset.baseUrls);
+  };
+
   // 「账号登录」是否可选：slug 命中内置 OAuth 能力，或本身已是 oauth 存量条目
   const canUseOAuth = Boolean(
     slug && (selectedPreset?.supportsOAuth === true || initial?.auth === "oauth"),
@@ -485,33 +493,39 @@ export function ProviderForm({ initial, onSaved, onCancel }: Props) {
             {t("settings.provider.apiFormatLabel")}
           </span>
           <div className="flex gap-4">
-            <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
-              <input
-                data-testid="field-api-openai-completions"
-                type="radio"
-                checked={providerApi === "openai-completions"}
-                onChange={() => handleApiChange("openai-completions")}
-              />
-              {t("settings.provider.openaiCompatible")}
-            </label>
-            <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
-              <input
-                data-testid="field-api-anthropic-messages"
-                type="radio"
-                checked={providerApi === "anthropic-messages"}
-                onChange={() => handleApiChange("anthropic-messages")}
-              />
-              Anthropic
-            </label>
-            <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
-              <input
-                type="radio"
-                data-testid="field-api-pi-messages"
-                checked={providerApi === "pi-messages"}
-                onChange={() => handleApiChange("pi-messages")}
-              />
-              {t("settings.provider.piMessages")}
-            </label>
+            {presetSupportsApi("openai-completions") && (
+              <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
+                <input
+                  data-testid="field-api-openai-completions"
+                  type="radio"
+                  checked={providerApi === "openai-completions"}
+                  onChange={() => handleApiChange("openai-completions")}
+                />
+                {t("settings.provider.openaiCompatible")}
+              </label>
+            )}
+            {presetSupportsApi("anthropic-messages") && (
+              <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
+                <input
+                  data-testid="field-api-anthropic-messages"
+                  type="radio"
+                  checked={providerApi === "anthropic-messages"}
+                  onChange={() => handleApiChange("anthropic-messages")}
+                />
+                Anthropic
+              </label>
+            )}
+            {presetSupportsApi("pi-messages") && (
+              <label className="flex items-center gap-1.5 text-sm text-primary cursor-pointer">
+                <input
+                  type="radio"
+                  data-testid="field-api-pi-messages"
+                  checked={providerApi === "pi-messages"}
+                  onChange={() => handleApiChange("pi-messages")}
+                />
+                {t("settings.provider.piMessages")}
+              </label>
+            )}
           </div>
         </div>
         <div className="flex flex-col gap-1">
