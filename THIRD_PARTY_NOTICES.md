@@ -40,7 +40,7 @@ wa-pi 遵循各依赖自身的开源许可证。所有直接运行时依赖均�
 
 ## Cua Driver 安装脚本（随「自动化控制」插件部署，运行时从 OSS 拉取驱动资产）
 
-- **MIT**：Cua Driver 安装脚本 5 份——`install.ps1`、`_install-common.psm1`（Windows）、`install.sh`、`_install-rust.sh`、`_install-common.sh`（macOS/Linux），取自 https://cua.ai/driver/（2026-12-19 取回，脚本内嵌版本 0.77.0），源仓库 [trycua/cua](https://github.com/trycua/cua)（MIT License，Copyright 2026 Cua AI, Inc.）。存放于 `packages/kernel/src/assets/cua-driver/`，部署到 `<agentDir>/pi-extensions/cua/cua-driver/`，使用时通过 `CUA_DRIVER_RS_DOWNLOAD_BASE_URL` 把资产下载指向本项目的 OSS 镜像。驱动二进制本身（Cua Driver，MIT）**不随本产物分发**。
+- **MIT**：Cua Driver 安装脚本 5 份——`install.ps1`、`_install-common.psm1`（Windows）、`install.sh`、`_install-rust.sh`、`_install-common.sh`（macOS/Linux），取自 https://cua.ai/driver/（2026-12-25 取回，脚本内嵌版本 0.86.0），源仓库 [trycua/cua](https://github.com/trycua/cua)（MIT License，Copyright 2026 Cua AI, Inc.）。存放于 `packages/kernel/assets/cua-driver/`，部署到 `<agentDir>/pi-extensions/cua/cua-driver/`，使用时通过 `CUA_DRIVER_RS_DOWNLOAD_BASE_URL` 把资产下载指向本项目的 OSS 镜像。驱动二进制本身（Cua Driver，MIT）**不随本产物分发**。
 
 ## 构建 / 开发工具链依赖（不进运行时产物，仅供审计参考）
 

@@ -724,6 +724,10 @@ function setupInstall(opts: {
 	explicitDriverEnv?: string;
 	exit?: number | "never";
 	driverAfter?: string | null;
+	/** 一开始就装着驱动（升级场景）；不设则安装前找不到、spawn 后才找到 */
+	driverPresent?: string;
+	/** 一开始的驱动版本（配合 driverVersionFn 模拟升级） */
+	installedVersion?: string;
 	permissions?: boolean;
 	timeoutMs?: number;
 }) {
@@ -740,8 +744,10 @@ function setupInstall(opts: {
 	const handlers = new Map<string, (event: any, ctx: any) => any>();
 	let locateCalls = 0;
 	const driverAfter = opts.driverAfter === undefined ? "C:/fake/cua-driver.exe" : opts.driverAfter;
+	let currentVersion: string | null = opts.installedVersion ?? null;
 	const locateDriver = () => {
 		locateCalls++;
+		if (opts.driverPresent) return opts.driverPresent;
 		// 安装前找不到、安装后（spawn 之后）才找到：以是否已 spawn 为分界
 		return commands.length > 0 ? driverAfter : null;
 	};
@@ -777,9 +783,11 @@ function setupInstall(opts: {
 			commands.push(cmd);
 			if (cmd.args.includes("permissions")) return { exited: Promise.resolve(0), kill: () => {} };
 			if (opts.exit === "never") return { exited: new Promise<number>(() => {}), kill: () => {} };
+			if ((opts.exit ?? 0) === 0) currentVersion = MANIFEST.version;
 			return { exited: Promise.resolve(opts.exit ?? 0), kill: () => {} };
 		},
 		locateDriverFn: locateDriver,
+		driverVersionFn: () => currentVersion,
 	} as never);
 	const fire = (e: string, payload: any, ctx: any) => handlers.get(e)?.(payload, ctx);
 	const waitFor = async (pred: () => boolean, ms = 2000) => {
@@ -789,7 +797,7 @@ function setupInstall(opts: {
 			await new Promise((r) => setTimeout(r, 5));
 		}
 	};
-	return { root, env, commands, registered, fire, waitFor, handlers, locateCalls: () => locateCalls, commandOpts: () => commandOpts, unregistered, perm };
+	return { root, env, commands, registered, fire, waitFor, handlers, locateCalls: () => locateCalls, commandOpts: () => commandOpts, unregistered, perm, getVersion: () => currentVersion };
 }
 
 test("session_start：缺驱动 + win32 → 后台自动安装；桩脚本退出 0 且之后找到驱动 → done、failures 归零", async () => {
@@ -827,6 +835,64 @@ test("成功退出但 locateDriver 仍为空 → failed 且 message 含「未找
 	s.fire("session_start", {}, fakeCtx().ctx);
 	await s.waitFor(() => readInstallProgress(s.root)?.state === "failed");
 	expect(readInstallProgress(s.root)?.message).toContain("未找到驱动");
+});
+
+test("已装旧驱动：session_start 自动升级到 latest.json 版本，完成后再刷新时重连 MCP（先注销再注册）", async () => {
+	const s = setupInstall({
+		driverPresent: "C:/fake/cua-driver.exe",
+		installedVersion: "0.70.0",
+	});
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await s.waitFor(() => readInstallProgress(s.root)?.state === "done");
+	expect(s.commands).toHaveLength(1);
+	expect(s.commands[0]!.args).toContain("-Release");
+	expect(s.commands[0]!.args).toContain("0.73.7");
+	expect(readInstallProgress(s.root)).toMatchObject({
+		state: "done",
+		version: "0.73.7",
+		upgrading: true,
+		upgradedFrom: "0.70.0",
+		failures: 0,
+	});
+	expect(s.getVersion()).toBe("0.73.7");
+	expect(s.registered).toHaveLength(1);
+	expect(s.unregistered).toHaveLength(0);
+	// 升级完成后的下一个回合边界：注销旧连接并按新驱动重新注册
+	s.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, fakeCtx().ctx);
+	expect(s.unregistered).toEqual(["cua-driver"]);
+	expect(s.registered).toHaveLength(2);
+});
+
+test("已装驱动且已是 latest.json 版本：session_start 不下载不启动安装", async () => {
+	const s = setupInstall({
+		driverPresent: "C:/fake/cua-driver.exe",
+		installedVersion: MANIFEST.version,
+	});
+	s.fire("session_start", {}, fakeCtx().ctx);
+	await new Promise((r) => setTimeout(r, 80));
+	expect(s.commands).toHaveLength(0);
+	expect(readInstallProgress(s.root)).toBeNull();
+	expect(s.registered).toHaveLength(1);
+});
+
+test("已装旧驱动升级中：状态条显示「驱动升级中…」且仍保留驱动注册（旧驱动可用）", async () => {
+	const s = setupInstall({
+		driverPresent: "C:/fake/cua-driver.exe",
+		installedVersion: MANIFEST.version,
+	});
+	writeInstallProgress(s.root, {
+		state: "installing",
+		startedAt: isoNow(),
+		updatedAt: isoNow(),
+		failures: 0,
+		upgrading: true,
+		upgradedFrom: "0.70.0",
+		version: "0.73.7",
+	});
+	const { ctx, statuses } = fakeCtx();
+	s.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, ctx);
+	expect(statuses.at(-1)?.[1]).toContain("驱动升级中…");
+	expect(s.registered).toHaveLength(1);
 });
 
 test("触发门：等级 off / 设置了 WA_CUA_DRIVER / 已装驱动 → session_start 不安装", async () => {

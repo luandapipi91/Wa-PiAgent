@@ -179,6 +179,7 @@ export type StatusView =
 	| { kind: "conflict" }
 	| { kind: "registerFailed" }
 	| { kind: "installing" }
+	| { kind: "updating" }
 	| { kind: "installFailed" }
 	| { kind: "needsPermission" };
 
@@ -309,6 +310,7 @@ const STATUS_TEXT: Readonly<
 			conflict: "驱动被其他扩展占用",
 			registerFailed: "驱动注册失败",
 			installing: "驱动安装中…",
+			updating: "驱动升级中…",
 			installFailed: "驱动安装失败",
 			needsPermission: "驱动需授权",
 		},
@@ -321,6 +323,7 @@ const STATUS_TEXT: Readonly<
 			conflict: "Driver in use by another extension",
 			registerFailed: "Driver registration failed",
 			installing: "Installing driver…",
+			updating: "Updating driver…",
 			installFailed: "Driver installation failed",
 			needsPermission: "Driver needs permission",
 		},
@@ -334,7 +337,7 @@ export function formatStatus(view: StatusView, lang: CuaLang = "zh"): string {
 		return `🖥 ${colorize(`${text.prefix} · ${text.levels[view.level]}`, STATUS_COLORS[view.level])}`;
 	}
 	const color =
-		view.kind === "installing" || view.kind === "needsPermission"
+		view.kind === "installing" || view.kind === "updating" || view.kind === "needsPermission"
 			? STATUS_COLORS.guide
 			: STATUS_COLORS.alert;
 	return `🖥 ${colorize(`${text.prefix} · ${text.details[view.kind]}`, color)}`;
@@ -1100,7 +1103,8 @@ export function writeGuideFile(cwd: string, svg: string): string {
 // ── 驱动自动安装（OSS 镜像 + 内置官方脚本） ──────────────
 //
 // 国内用户装不到 Cua Driver（cua.ai / GitHub 不可达）。缺驱动时从自家 OSS 拉 latest.json 钉死版本的资产，
-// 用随扩展部署的官方安装脚本（镜像变量指向 OSS）后台安装。进度文件兼作互斥锁与节流计数。
+// 已装但版本旧于 latest.json 时同样自动升级；用随扩展部署的官方安装脚本（镜像变量指向 OSS）后台安装。
+// 进度文件兼作互斥锁与节流计数。
 
 /** OSS 镜像根地址（末尾带斜杠），资产按 <base>/<tag>/<asset> 布局 */
 export const CUA_DRIVER_MIRROR_URL = "https://oss.wapiagent.top/cua-driver/";
@@ -1135,6 +1139,10 @@ export interface InstallProgress {
 	updatedAt: string;
 	version?: string;
 	message?: string;
+	/** 本次是升级已有驱动（而非首装） */
+	upgrading?: boolean;
+	/** 升级前的驱动版本 */
+	upgradedFrom?: string;
 	/** 连续自动安装失败次数（done 归零） */
 	failures: number;
 }
@@ -1158,6 +1166,38 @@ export function parseManifest(json: unknown): DriverManifest | null {
 	const marker = `-${version}-`;
 	if (!a.win32.includes(marker) || !a.darwin.includes(marker)) return null;
 	return { version, tag, assets: { win32: a.win32, darwin: a.darwin } };
+}
+
+/** 从 `cua-driver --version` 输出解析 x.y.z 版本号。 */
+export function parseDriverVersion(output: string): string | null {
+	const m = /(\d+\.\d+\.\d+)/.exec(output);
+	return m ? m[1]! : null;
+}
+
+/** 比较两个 x.y.z 版本：a 旧于 b 返回负数，相同返回 0，新于返回正数。 */
+export function compareDriverVersions(a: string, b: string): number {
+	const pa = a.split(".").map(Number);
+	const pb = b.split(".").map(Number);
+	for (let i = 0; i < 3; i++) {
+		const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+		if (d !== 0) return d;
+	}
+	return 0;
+}
+
+/** 运行 `cua-driver --version` 读取已安装版本；启动失败或输出无法解析 → null。 */
+export function readInstalledDriverVersion(driver: string): string | null {
+	try {
+		const r = spawnSync(driver, ["--version"], {
+			encoding: "utf8",
+			timeout: 5000,
+			windowsHide: true,
+		});
+		if (r.error) return null;
+		return parseDriverVersion(`${r.stdout ?? ""}${r.stderr ? `\n${r.stderr}` : ""}`);
+	} catch {
+		return null;
+	}
 }
 
 /**
@@ -1324,6 +1364,8 @@ export interface InstallDeps {
 	logDir?: string;
 	/** macOS 权限是否已授（辅助功能 + 屏幕录制）；缺省调驱动的 permissions status */
 	permissionsStatusFn?: (driver: string) => boolean;
+	/** 读取已安装驱动版本；缺省跑 `driver --version` */
+	driverVersionFn?: (driver: string) => string | null;
 }
 
 /** 扩展目录旁的脚本目录（部署在 pi-extensions/cua/，脚本在 pi-extensions/cua/cua-driver/）。 */
@@ -1331,16 +1373,41 @@ export function defaultScriptsDir(): string {
 	return fileURLToPath(new URL("./cua-driver/", import.meta.url));
 }
 
+/** 读取 OSS latest.json；失败/非法 → null。 */
+async function fetchLatestManifest(deps: InstallDeps): Promise<DriverManifest | null> {
+	try {
+		const res = await deps.fetchFn(`${deps.mirrorUrl}latest.json`, {
+			signal: AbortSignal.timeout(10_000),
+		});
+		return parseManifest(await res.json());
+	} catch {
+		return null;
+	}
+}
+
+/** 安装/升级选项：upgrading 表示已有旧驱动，本次是升级到 manifest 版本。 */
+export interface InstallOptions {
+	upgrading?: boolean;
+	fromVersion?: string;
+	manifest?: DriverManifest;
+}
+
 /**
  * 执行一次安装：进度 installing → 读 latest.json → 校验脚本 → 跑官方脚本 → 复核驱动 → done/failed。
  * 任何失败都落到进度文件（failures+1），绝不抛错。
  */
-export async function installCuaDriverNow(deps: InstallDeps): Promise<InstallProgress> {
+export async function installCuaDriverNow(
+	deps: InstallDeps,
+	opts: InstallOptions = {},
+): Promise<InstallProgress> {
 	const nowMs = deps.now ?? Date.now;
 	const iso = () => new Date(nowMs()).toISOString();
 	const prev = readInstallProgress(deps.rootDir);
 	const startedAt = iso();
 	let version: string | undefined;
+	const upgradeMeta = opts.upgrading
+		? { upgrading: true, ...(opts.fromVersion ? { upgradedFrom: opts.fromVersion } : {}) }
+		: {};
 	const write = (p: InstallProgress): InstallProgress => {
 		writeInstallProgress(deps.rootDir, p);
 		return p;
@@ -1353,6 +1420,7 @@ export async function installCuaDriverNow(deps: InstallDeps): Promise<InstallPro
 			version,
 			message,
 			failures: (prev?.failures ?? 0) + 1,
+			...upgradeMeta,
 		});
 
 	if (!isAllowedMirrorUrl(deps.mirrorUrl)) {
@@ -1363,14 +1431,15 @@ export async function installCuaDriverNow(deps: InstallDeps): Promise<InstallPro
 		return (
 			readInstallProgress(deps.rootDir) ?? {
 				state: "installing",
-				startedAt: startedAt,
+				startedAt,
 				updatedAt: startedAt,
 				failures: prev?.failures ?? 0,
+				...upgradeMeta,
 			}
 		);
 	}
 	try {
-	return await runInstall(deps, { prev, startedAt, iso, write, fail, version: (v: string) => { version = v; }, getVersion: () => version });
+	return await runInstall(deps, opts, { prev, startedAt, iso, write, fail, version: (v: string) => { version = v; }, getVersion: () => version });
 	} finally {
 		releaseInstallLock(deps.rootDir);
 	}
@@ -1379,6 +1448,7 @@ export async function installCuaDriverNow(deps: InstallDeps): Promise<InstallPro
 /** 安装主体（已持锁）：读 latest.json → 校验脚本 → 跑官方脚本 → 复核驱动 → done/failed。 */
 async function runInstall(
 	deps: InstallDeps,
+	opts: InstallOptions,
 	h: {
 		prev: InstallProgress | null;
 		startedAt: string;
@@ -1392,17 +1462,18 @@ async function runInstall(
 	const { prev, startedAt, iso, write, fail } = h;
 	const version = h.getVersion;
 	const setVersion = h.version;
-	write({ state: "installing", startedAt, updatedAt: startedAt, failures: prev?.failures ?? 0 });
+	const upgradeMeta = opts.upgrading
+		? { upgrading: true, ...(opts.fromVersion ? { upgradedFrom: opts.fromVersion } : {}) }
+		: {};
+	write({
+		state: "installing",
+		startedAt,
+		updatedAt: startedAt,
+		failures: prev?.failures ?? 0,
+		...upgradeMeta,
+	});
 
-	let manifest: DriverManifest | null = null;
-	try {
-		const res = await deps.fetchFn(`${deps.mirrorUrl}latest.json`, {
-			signal: AbortSignal.timeout(10_000),
-		});
-		manifest = parseManifest(await res.json());
-	} catch {
-		manifest = null;
-	}
+	const manifest = opts.manifest ?? (await fetchLatestManifest(deps));
 	if (!manifest) return fail("读取 latest.json 失败或内容非法");
 	setVersion(manifest.version);
 
@@ -1449,6 +1520,15 @@ async function runInstall(
 		? deps.locateDriver()
 		: locateDriver(deps.env, deps.platform);
 	if (!found) return fail("安装脚本成功退出但未找到驱动");
+	if (opts.upgrading) {
+		// 升级后驱动文件仍在旧路径：复核版本，避免脚本「成功」但没换掉旧驱动
+		const nowVersion = (deps.driverVersionFn ?? readInstalledDriverVersion)(found);
+		if (!nowVersion || compareDriverVersions(nowVersion, manifest.version) < 0) {
+			return fail(
+				`升级后驱动版本仍为 ${nowVersion ?? "未知"}（目标 ${manifest.version}）`,
+			);
+		}
+	}
 	if (deps.platform === "darwin") {
 		// macOS 装完要用户在系统设置里授权辅助功能/屏幕录制：后台拉起官方引导窗，不等它
 		try {
@@ -1461,7 +1541,14 @@ async function runInstall(
 			/* 引导弹窗失败不影响安装结果 */
 		}
 	}
-	return write({ state: "done", startedAt, updatedAt: iso(), version: version(), failures: 0 });
+	return write({
+		state: "done",
+		startedAt,
+		updatedAt: iso(),
+		version: version(),
+		failures: 0,
+		...upgradeMeta,
+	});
 }
 
 /** 默认进程启动：输出追加写日志文件，Windows 隐藏控制台窗口。 */
@@ -1528,14 +1615,12 @@ export function installStale(progress: InstallProgress, now: number): boolean {
 
 /**
  * 安装门（同步）：force（/wa-cua install）绕过「等级 off」与「连续失败」两道门，其余门不绕。
- * 驱动已在也返回 ok:false（无需安装）。
+ * 驱动已在不再阻止：是否要装/升级由调用方按已装版本与 latest.json 决定（手动 force 即重装）。
  */
 export function cuaDriverGate(
 	deps: InstallDeps,
 	force = false,
 ): { ok: true } | { ok: false; reason: string } {
-	const locateNow = deps.locateDriver ?? (() => locateDriver(deps.env, deps.platform));
-	if (locateNow()) return { ok: false, reason: "driver-present" };
 	const gate = shouldAutoInstall({
 		platform: deps.platform,
 		level: readLevel(deps.rootDir),
@@ -1550,10 +1635,25 @@ export function cuaDriverGate(
 	return { ok: true };
 }
 
-/** 启动检查：缺驱动且门通过时在后台跑一次安装（不等待）。 */
+/**
+ * 启动检查：缺驱动则安装；已装驱动但旧于 OSS latest.json 则自动升级（后台，不等待）。
+ * 版本读不出（自定义/损坏）或查不到 latest.json 时保持现状，不擅自替换也不计失败。
+ */
 export async function ensureCuaDriver(deps: InstallDeps): Promise<InstallProgress | null> {
 	if (!cuaDriverGate(deps).ok) return null;
-	return installCuaDriverNow(deps);
+	const locateNow = deps.locateDriver ?? (() => locateDriver(deps.env, deps.platform));
+	const driver = locateNow();
+	if (!driver) return installCuaDriverNow(deps);
+	const installed = (deps.driverVersionFn ?? readInstalledDriverVersion)(driver);
+	if (!installed) return null;
+	const manifest = await fetchLatestManifest(deps);
+	if (!manifest) return null;
+	if (compareDriverVersions(installed, manifest.version) >= 0) return null;
+	return installCuaDriverNow(deps, {
+		upgrading: true,
+		fromVersion: installed,
+		manifest,
+	});
 }
 
 // ── 扩展接线 ────────────────────────────────────────────
@@ -1619,7 +1719,6 @@ const CUA_COMMAND_TEXT: Readonly<Record<CuaLang, CuaCommandText>> = {
 		gateReasons: {
 			"explicit-driver": "已设置 WA_CUA_DRIVER，驱动由你自行管理",
 			"unsupported-platform": "当前平台不支持自动安装",
-			"driver-present": "驱动已安装，无需重复安装",
 			"already-running": "驱动正在安装中",
 			"level-off": "自动化控制已关闭",
 			"too-many-failures": "连续安装失败次数过多",
@@ -1666,7 +1765,6 @@ const CUA_COMMAND_TEXT: Readonly<Record<CuaLang, CuaCommandText>> = {
 			"explicit-driver": "WA_CUA_DRIVER is set; the driver is managed manually",
 			"unsupported-platform":
 				"Automatic installation is not supported on this platform",
-			"driver-present": "The driver is already installed",
 			"already-running": "The driver is already installing",
 			"level-off": "Automation control is off",
 			"too-many-failures": "Too many consecutive installation failures",
@@ -1696,6 +1794,7 @@ export interface CuaExtensionOverrides {
 	timeoutMs?: number;
 	locateDriverFn?: () => string | null;
 	permissionsStatusFn?: (driver: string) => boolean;
+	driverVersionFn?: InstallDeps["driverVersionFn"];
 }
 
 interface ApplyHelpers {
@@ -1790,24 +1889,32 @@ function applyLevel(
 				}
 			}
 			else if (conflict) view = { kind: "conflict" };
-			else if (helpers && !helpers.permissionsStatus(driver)) {
-				// macOS 未授辅助功能/屏幕录制：驱动在但用不了——不注入提示词；已注册的 MCP 注销，等用户授权
-				view = { kind: "needsPermission" };
-				needsPermission = true;
-				if (registeredLevel.value !== null) {
-					pi.unregisterMcpServer(MCP_SERVER_NAME);
-					registeredLevel.value = null;
+			else {
+				progress = readInstallProgress(rootDir);
+				const updating =
+					progress?.state === "installing" &&
+					Boolean(progress.upgrading) &&
+					!installStale(progress, deps.now?.() ?? Date.now());
+				if (helpers && !helpers.permissionsStatus(driver)) {
+					// macOS 未授辅助功能/屏幕录制：驱动在但用不了——不注入提示词；已注册的 MCP 注销，等用户授权
+					view = { kind: "needsPermission" };
+					needsPermission = true;
+					if (registeredLevel.value !== null) {
+						pi.unregisterMcpServer(MCP_SERVER_NAME);
+						registeredLevel.value = null;
+					}
+				} else if (registeredLevel.value !== level) {
+					// 同名重复注册会替换先前的；只在等级变化时重注册，避免每轮重启 MCP 进程
+					pi.registerMcpServer(MCP_SERVER_NAME, {
+						command: driver,
+						args: mcpServerArgs(probeLegacyMcpFlag(driver)),
+						description: SERVER_DESCRIPTION,
+						...exposureFor(level),
+					});
+					registeredLevel.value = level;
 				}
-			}
-			else if (registeredLevel.value !== level) {
-				// 同名重复注册会替换先前的；只在等级变化时重注册，避免每轮重启 MCP 进程
-				pi.registerMcpServer(MCP_SERVER_NAME, {
-					command: driver,
-					args: mcpServerArgs(probeLegacyMcpFlag(driver)),
-					description: SERVER_DESCRIPTION,
-					...exposureFor(level),
-				});
-				registeredLevel.value = level;
+				// 已有旧驱动在后台升级：旧驱动仍可用（照常注册），状态条只提示升级中
+				if (!needsPermission && updating) view = { kind: "updating" };
 			}
 		}
 	} catch (err) {
@@ -1867,6 +1974,7 @@ export default function cuaExtension(
 		timeoutMs: overrides.timeoutMs,
 		locateDriver: locate,
 		permissionsStatusFn: permissionsStatus,
+		driverVersionFn: overrides.driverVersionFn,
 	};
 	const windowControl = overrides.windowControl ?? createWindowControl(deps.platform);
 
@@ -1942,19 +2050,42 @@ export default function cuaExtension(
 			.catch(() => {});
 	};
 
+	let needsMcpRestart = false;
+
 	pi.on("session_start", (_event, ctx) => {
 		lastCtx = ctx;
 		startSettingsWatch();
 		applyLevel(deps, ctx, undefined, helpers);
-		// 启动检查：缺驱动且允许时后台自动安装，不阻塞会话
-		void ensureCuaDriver(installDeps).catch((err) => {
-			console.error("[wa-cua] 自动安装驱动失败:", err);
-		});
+		// 启动检查：缺驱动则安装、旧于 latest.json 则自动升级，不阻塞会话
+		void ensureCuaDriver(installDeps)
+			.then((progress) => {
+				if (progress?.state === "done" && progress.upgrading) {
+					// 驱动路径不变但二进制已换：清「--legacy-mcp」探测缓存，下个回合边界重连 MCP
+					const driver = locate();
+					if (driver) legacyMcpProbeCache.delete(driver);
+					needsMcpRestart = true;
+				}
+			})
+			.catch((err) => {
+				console.error("[wa-cua] 自动安装/升级驱动失败:", err);
+			});
 	});
 
 	pi.on("before_agent_start", (event, ctx) => {
 		lastCtx = ctx;
 		startSettingsWatch();
+		// 自动升级完成后在回合边界断开旧 MCP 连接，applyLevel 随即用新驱动重新注册/连接
+		if (needsMcpRestart) {
+			needsMcpRestart = false;
+			if (deps.registeredLevel.value !== null) {
+				try {
+					pi.unregisterMcpServer(MCP_SERVER_NAME);
+				} catch (err) {
+					console.error("[wa-cua] 断开旧驱动连接失败:", err);
+				}
+				deps.registeredLevel.value = null;
+			}
+		}
 		applyLevel(
 			deps,
 			ctx,

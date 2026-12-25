@@ -931,3 +931,131 @@ test("mcpServerArgs：只有支持该参数时才带上，旧驱动保持原样"
 	expect(mcpServerArgs(true)).toEqual(["mcp", "--legacy-mcp"]);
 	expect(mcpServerArgs(false)).toEqual(["mcp"]);
 });
+
+test("parseDriverVersion / compareDriverVersions：解析 --version 输出并按数值逐段比较", async () => {
+	const { parseDriverVersion, compareDriverVersions } = await import("../src/cua.extension");
+	expect(parseDriverVersion("cua-driver 0.84.1\n")).toBe("0.84.1");
+	expect(parseDriverVersion("cua-driver v0.86.0")).toBe("0.86.0");
+	expect(parseDriverVersion("no version here")).toBeNull();
+	expect(compareDriverVersions("0.84.1", "0.86.0")).toBeLessThan(0);
+	expect(compareDriverVersions("0.86.0", "0.86.0")).toBe(0);
+	expect(compareDriverVersions("0.9.0", "0.10.0")).toBeLessThan(0);
+	expect(compareDriverVersions("1.0.0", "0.99.99")).toBeGreaterThan(0);
+});
+
+test("ensureCuaDriver 自动升级：已装旧版 → 按 latest.json 版本跑安装脚本，复核版本并记 upgrading；已是最新 → 不动", async () => {
+	const { ensureCuaDriver, readInstallProgress } = await import("../src/cua.extension");
+	const manifest = {
+		version: "0.86.0",
+		tag: "cua-driver-rs-v0.86.0",
+		assets: {
+			win32: "cua-driver-rs-0.86.0-windows-x86_64.zip",
+			darwin: "cua-driver-rs-0.86.0-darwin-universal.tar.gz",
+		},
+	};
+	const root = mkdtempSync(join(tmpdir(), "wa-cua-upg-"));
+	try {
+		const scriptsDir = join(root, "scripts");
+		mkdirSync(scriptsDir, { recursive: true });
+		for (const f of ["install.ps1", "_install-common.psm1", "install.sh", "_install-rust.sh", "_install-common.sh"])
+			writeFileSync(join(scriptsDir, f), "# stub\n", "utf8");
+		let version = "0.84.1";
+		let spawns = 0;
+		let fetches = 0;
+		const cmds: any[] = [];
+		const deps = {
+			rootDir: root, platform: "win32" as const, env: {}, mirrorUrl: "https://oss.wapiagent.top/cua-driver/", scriptsDir,
+			fetchFn: (async () => { fetches++; return new Response(JSON.stringify(manifest)); }) as never,
+			spawnFn: (cmd: any) => {
+				cmds.push(cmd);
+				spawns++;
+				version = manifest.version;
+				return { exited: Promise.resolve(0), kill: () => {} } as never;
+			},
+			now: () => 10_000_000,
+			locateDriver: () => "C:/fake/cua-driver.exe",
+			driverVersionFn: () => version,
+		};
+		const r = await ensureCuaDriver(deps as never);
+		expect(r?.state).toBe("done");
+		expect(r?.version).toBe("0.86.0");
+		expect(r?.upgrading).toBe(true);
+		expect(r?.upgradedFrom).toBe("0.84.1");
+		expect(r?.failures).toBe(0);
+		expect(spawns).toBe(1);
+		expect(fetches).toBe(1);
+		expect(cmds[0].args).toContain("-Release");
+		expect(cmds[0].args).toContain("0.86.0");
+		expect(readInstallProgress(root)).toMatchObject({ state: "done", version: "0.86.0", upgrading: true, upgradedFrom: "0.84.1" });
+		// 已是最新：只读 latest.json 比对，不再下载/启动安装
+		expect(await ensureCuaDriver(deps as never)).toBeNull();
+		expect(spawns).toBe(1);
+		expect(fetches).toBe(2);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("ensureCuaDriver 升级边界：读不出版本/查不到 latest.json 保持现状；脚本退出 0 但版本没变 → failed", async () => {
+	const { ensureCuaDriver, readInstallProgress } = await import("../src/cua.extension");
+	const manifest = {
+		version: "0.86.0",
+		tag: "cua-driver-rs-v0.86.0",
+		assets: {
+			win32: "cua-driver-rs-0.86.0-windows-x86_64.zip",
+			darwin: "cua-driver-rs-0.86.0-darwin-universal.tar.gz",
+		},
+	};
+	const mk = (opts: { version?: string | null; fetchFail?: boolean; exit?: number }) => {
+		const root = mkdtempSync(join(tmpdir(), "wa-cua-upg-"));
+		const scriptsDir = join(root, "scripts");
+		mkdirSync(scriptsDir, { recursive: true });
+		for (const f of ["install.ps1", "_install-common.psm1", "install.sh", "_install-rust.sh", "_install-common.sh"])
+			writeFileSync(join(scriptsDir, f), "# stub\n", "utf8");
+		let fetches = 0;
+		let spawns = 0;
+		const deps = {
+			rootDir: root, platform: "win32" as const, env: {}, mirrorUrl: "https://oss.wapiagent.top/cua-driver/", scriptsDir,
+			fetchFn: (async () => {
+				fetches++;
+				if (opts.fetchFail) throw new Error("offline");
+				return new Response(JSON.stringify(manifest));
+			}) as never,
+			spawnFn: () => {
+				spawns++;
+				return { exited: Promise.resolve(opts.exit ?? 0), kill: () => {} } as never;
+			},
+			now: () => 10_000_000,
+			locateDriver: () => "C:/fake/cua-driver.exe",
+			driverVersionFn: () => opts.version ?? null,
+		};
+		return { root, deps, fetches: () => fetches, spawns: () => spawns };
+	};
+	// 读不出版本（自定义/异常驱动）：不查也不动
+	const unknown = mk({ version: null });
+	expect(await ensureCuaDriver(unknown.deps as never)).toBeNull();
+	expect(unknown.fetches()).toBe(0);
+	expect(unknown.spawns()).toBe(0);
+	rmSync(unknown.root, { recursive: true, force: true });
+	// 查不到 latest.json：不升级也不计失败
+	const offline = mk({ version: "0.84.1", fetchFail: true });
+	expect(await ensureCuaDriver(offline.deps as never)).toBeNull();
+	expect(offline.spawns()).toBe(0);
+	expect(readInstallProgress(offline.root)).toBeNull();
+	rmSync(offline.root, { recursive: true, force: true });
+	// 脚本退出 0 但驱动版本仍是旧的：复核拦下
+	const stuck = mk({ version: "0.84.1", exit: 0 });
+	const r = await ensureCuaDriver(stuck.deps as never);
+	expect(r?.state).toBe("failed");
+	expect(r?.message).toContain("升级后驱动版本仍为 0.84.1");
+	expect(r?.upgrading).toBe(true);
+	expect(r?.failures).toBe(1);
+	rmSync(stuck.root, { recursive: true, force: true });
+});
+
+test("formatStatus：updating 显示「驱动升级中…」/「Updating driver…」（琥珀色，非红色告警）", async () => {
+	expect(formatStatus({ kind: "updating" }, "zh")).toContain("驱动升级中…");
+	const en = formatStatus({ kind: "updating" }, "en");
+	expect(en).toContain("Updating driver…");
+	expect(en).toContain("\x1b[38;2;251;191;36m");
+});
