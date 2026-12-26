@@ -703,7 +703,7 @@ const zh = {
 		loginFailed: "登录失败",
 		builtin: "内置",
 		browserMissing:
-			"未检测到可用浏览器（Chrome / Chromium / Edge / Brave），安装后才能使用浏览器工具。",
+			"未检测到可用浏览器（支持 Chrome / Chromium / Brave），点「安装浏览器」下载后即可使用浏览器工具。",
 		installBrowser: "安装浏览器",
 		installing: "安装中…",
 	},

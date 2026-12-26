@@ -1,3 +1,6 @@
+## 2026-12-26
+- fix(frontend): MCP 连接器「未检测到可用浏览器」提示去掉误导的「Edge」——agent-browser 的浏览器探测只认 Chrome / Chrome Canary / Chromium / Brave，根本不检测 Edge（Windows 新机默认只带 Edge 时必现此提示，且 doctor 无视 AGENT_BROWSER_EXECUTABLE_PATH）；文案改为「支持 Chrome / Chromium / Brave」并提示点「安装浏览器」下载，纯 i18n 文案改动不动逻辑
+
 ## 2026-12-25
 - chore(release): 0.14.2 正式版发布完成（GitHub Actions「Release」run 51740105526 全绿：全量测试门禁 → mac 双架构 + win 签名构建 → 校验签名与清单哈希 → 上传 OSS → tag v0.14.2（08fe416f）+ GitHub Release 497033204；本次共 5 次尝试：前 2 次 macOS runner 排队 15 分钟被取消、第 3/4 次分别撞上存量 flaky 测试超时 background-tasks / delegate-snapshot、第 5 次成功；发版后核对：线上 latest.yml / latest-mac.yml / version-history.json 首条均为 0.14.2 且 releaseNotes 含本次条目，version-history 与本地 167 条逐字一致，5 个线上安装包大小与 sha512 一致）
 - chore(release): 0.14.2 发版物料——版本号 0.14.1→0.14.2；RELEASE_NOTES.md 与 version-history.json 首条按 v0.14.1..HEAD 两条用户可感知改动编写：CUA 驱动自动升级（含 0.86.0 镜像与官方安装脚本同步、`/wa-cua install` 可重装驱动）、压缩后再次压缩不再误报失败
