@@ -82,6 +82,7 @@ import { resolveProjectKey } from "./memory/projects";
 import type { MemoryToolContext } from "./memory/tools";
 import { renderCurationSnapshot, buildInjection } from "./memory/curation/render";
 import { reconcileDanglingAsks } from "./ask-tool";
+import { trimBurstToolCalls } from "./session-history";
 import {
 	makeDelegateTool,
 	makeCanInvoke,
@@ -2015,7 +2016,7 @@ export class AgentManager {
 		// 重启兜底：对「无 result 的 ask 调用」在快照里注入 cancelled，避免前端展示悬挂提问。
 		try {
 			const messages = await client.getMessages();
-			handle.messages = reconcileDanglingAsks(messages) as any[];
+			handle.messages = reconcileDanglingAsks(trimBurstToolCalls(messages)) as any[];
 		} catch (err) {
 			// dispose 打断 getMessages 是预期路径（reapIdleSessions/session:delete 与冷启动并发），
 			// 静默不打印；非 dispose 的拉取失败（进程崩溃等）仍打 error 便于排障。
@@ -2615,7 +2616,7 @@ export class AgentManager {
 			if (handle.messagesStale) {
 				try {
 					handle.messages = reconcileDanglingAsks(
-						await handle.client.getMessages(),
+						trimBurstToolCalls(await handle.client.getMessages()),
 					) as any[];
 					handle.messagesStale = false;
 				} catch {

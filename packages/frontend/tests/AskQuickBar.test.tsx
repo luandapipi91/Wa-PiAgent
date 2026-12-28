@@ -573,3 +573,23 @@ describe("AskQuickBar 提交受理上报", () => {
 		expect(accepted).toBe(0);
 	});
 });
+
+describe("AskQuickBar 畸形参数防御", () => {
+	it("params={}（缺 questions）：不抛错、不渲染便签", () => {
+		const bad = { toolCallId: "bad1", agentName: "dev" as const, params: {} as any };
+		let container: HTMLElement;
+		expect(() => {
+			container = render(
+				<AskQuickBar
+					sessionId="s1"
+					ask={bad}
+					stale={false}
+					drafts={{}}
+					onDraftChange={() => {}}
+					onExpand={() => {}}
+				/>,
+			).container;
+		}).not.toThrow();
+		expect(container!.innerHTML).toBe("");
+	});
+});

@@ -585,3 +585,45 @@ describe("AskDock 关闭标记跨会话存活", () => {
 		expect(screen.queryByTestId("ask-card-tc1")).toBeNull();
 	});
 });
+
+describe("AskDock 畸形参数防御（2026-12-28 整页崩溃回归）", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		useSessionStore.setState({ messagesBySession: {} });
+		useDismissedAskStore.setState({ bySession: {} });
+		pendingIds = [];
+		askStates = null;
+		getCalls.length = 0;
+	});
+
+	it("5200 个空参 ask 调用：不崩、不渲染卡片、不阻塞输入、不请求 /asks", async () => {
+		seedPendingAsk(
+			"s-bad",
+			Array.from({ length: 5200 }, (_, i) => ({
+				type: "toolCall",
+				id: `bad-${i}`,
+				name: "ask_user_question",
+				arguments: {},
+			})),
+		);
+		const { container } = render(<AskDock sessionId="s-bad" />);
+		await flush();
+		expect(screen.queryByTestId("ask-dock-s-bad")).toBeNull();
+		expect(container.innerHTML).toBe("");
+		const { result } = renderHook(() => useIsBlocked("s-bad"));
+		expect(result.current).toBe(false);
+		expect(getCalls.some((p) => p.includes("/asks"))).toBe(false);
+	});
+
+	it("混合：1 个合法 ask + 空参调用 → 只渲染合法卡片，畸形项被跳过", async () => {
+		pendingIds = ["tc1"];
+		seedPendingAsk("s-mix", [
+			{ type: "toolCall", id: "bad-1", name: "ask_user_question", arguments: {} },
+			askCall,
+		]);
+		render(<AskDock sessionId="s-mix" />);
+		await flush();
+		expect(screen.getByTestId("ask-card-tc1")).toBeTruthy();
+		expect(screen.queryByTestId("ask-card-bad-1")).toBeNull();
+	});
+});

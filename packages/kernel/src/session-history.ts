@@ -158,6 +158,52 @@ function injectTurnElapsedMs(msgs: AgentMessage[]): AgentMessage[] {
 	return msgs;
 }
 
+/** 展示层单条 assistant 消息的工具调用上限（与 wa-pi-bridge 扩展的 message_end 裁剪同值）。 */
+export const MAX_HISTORY_TOOL_CALLS_PER_MESSAGE = 32;
+
+/**
+ * 展示层收敛「截断的工具调用风暴」（2026-12-28 事故的历史会话兜底）。
+ * 模型异常输出可能在一轮里生成几千个 toolCall（并撞上输出 token 上限 stopReason=length）。
+ * 这类消息原样送前端会让消息区一次渲染几千个工具块（卡死/崩溃），必须收敛。
+ * 规则（只影响展示数据，JSONL 原文不动）：
+ * - stopReason === "length"：参数可能已被截断、pi 也从未执行它们 → 全部 toolCall 丢弃；
+ * - 其它 stopReason：只保留前 MAX 个正常调用，其余拒绝；
+ * - 被丢弃 toolCall 对应的 toolResult 一并移除（否则前端出现大量无主工具结果）；
+ * - 在该 assistant 消息尾部追加说明文本（丢弃数量）。
+ * 无超限消息时原样返回同一数组引用。
+ */
+export function trimBurstToolCalls(messages: any[]): any[] {
+	const droppedIds = new Set<string>();
+	let changed = false;
+	const trimmed = messages.map((m) => {
+		if (!m || m.role !== "assistant" || !Array.isArray(m.content)) return m;
+		const toolCalls = m.content.filter((b: any) => b?.type === "toolCall");
+		if (toolCalls.length <= MAX_HISTORY_TOOL_CALLS_PER_MESSAGE) return m;
+		changed = true;
+		const truncated = m.stopReason === "length";
+		const kept = truncated ? [] : toolCalls.slice(0, MAX_HISTORY_TOOL_CALLS_PER_MESSAGE);
+		const keptSet = new Set<unknown>(kept);
+		for (const c of toolCalls) {
+			if (!keptSet.has(c) && typeof (c as any)?.id === "string") {
+				droppedIds.add((c as any).id);
+			}
+		}
+		const dropped = toolCalls.length - kept.length;
+		const content = m.content.filter(
+			(b: any) => b?.type !== "toolCall" || keptSet.has(b),
+		);
+		const notice = truncated
+			? `\n\n⚠️ 输出达到 token 上限被截断：本轮共生成 ${toolCalls.length} 个工具调用（超过单轮上限 ${MAX_HISTORY_TOOL_CALLS_PER_MESSAGE}），已全部忽略、均未执行。请重新发起真正需要的工具调用。`
+			: `\n\n⚠️ 本轮生成 ${toolCalls.length} 个工具调用，超过单轮上限 ${MAX_HISTORY_TOOL_CALLS_PER_MESSAGE}：仅保留并执行前 ${kept.length} 个，其余 ${dropped} 个已拒绝未执行。`;
+		return { ...m, content: [...content, { type: "text", text: notice }] };
+	});
+	if (!changed) return messages;
+	return trimmed.filter(
+		(m: any) =>
+			!(m?.role === "toolResult" && typeof m.toolCallId === "string" && droppedIds.has(m.toolCallId)),
+	);
+}
+
 /**
  * 解析 pi 会话文件，返回当前分支的历史消息（含 reconcileDanglingAsks 对账）。
  * @param opts.isSessionActive 当 session 仍在活跃运行时跳过 dangling ask 对账
@@ -321,7 +367,7 @@ export async function readSessionHistory(
 	// 重启兜底：对「无 result 的 ask 调用」注入 cancelled（若 session 活跃则跳过，避免误杀 pending ask）
 	// 解析器仅产出有效 message 条目（见上方 filter），这里收窄为 AgentMessage[]。
 	return injectTurnElapsedMs(
-		reconcileDanglingAsks(messages, {
+		reconcileDanglingAsks(trimBurstToolCalls(messages), {
 			isSessionActive: opts?.isSessionActive,
 		}) as AgentMessage[],
 	);

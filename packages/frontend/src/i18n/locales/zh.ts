@@ -916,6 +916,7 @@ const zh = {
 		customAnswerPlaceholder: "输入自定义答案…",
 		notesLabel: "备注(可选)",
 		errorStale: "该提问已失效，请重新发起",
+		errorInvalid: "提问参数异常，无法作答（可关闭此卡片）",
 		errorCancel: "取消失败，请重试",
 		errorSubmit: "提交失败，请重试",
 		accepted: "已提交，等待 Agent 回执（同批工具跑完才会落盘，稍候会自行收起）",

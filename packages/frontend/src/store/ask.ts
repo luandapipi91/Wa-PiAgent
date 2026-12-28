@@ -2,12 +2,24 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import { useSessionStore } from "./session";
+import { validateAskParams } from "@wa-pi/shared";
 import type { AgentName, AskParams, AskReply, AskState, SessionMessage } from "@wa-pi/shared";
 
 export interface PendingAsk {
   toolCallId: string;
   agentName?: AgentName;
   params: AskParams;
+}
+
+/** 参数是否带可渲染的提问列表：只要求 questions 是非空数组（字段级容错由卡片渲染兜底）。
+ *  空对象 / 缺 questions / 非数组（模型异常输出的典型形态）都要挡住，绝不直接 .forEach/.map。 */
+export function hasQuestionList(params: unknown): params is AskParams {
+  return (
+    !!params &&
+    typeof params === "object" &&
+    Array.isArray((params as { questions?: unknown }).questions) &&
+    (params as { questions: unknown[] }).questions.length > 0
+  );
 }
 
 /** 从一条会话的消息里找出「无 toolResult 的 ask_user_question 工具调用」。纯函数。 */
@@ -22,9 +34,12 @@ export function selectPendingAsks(messages: SessionMessage[]): PendingAsk[] {
     const m = sm.message as any;
     if (m?.role !== "assistant" || !Array.isArray(m.content)) continue;
     for (const b of m.content as any[]) {
-      if (b?.type === "toolCall" && b.name === "ask_user_question" && typeof b.id === "string" && !answered.has(b.id)) {
-        pending.push({ toolCallId: b.id, agentName: sm.agentName, params: b.arguments as AskParams });
-      }
+      if (!b || b.type !== "toolCall" || b.name !== "ask_user_question" || typeof b.id !== "string" || answered.has(b.id)) continue;
+      // 畸形参数防御：模型异常输出（如 arguments={} 缺 questions）的调用不是可作答的提问。
+      // 用与内核 runAskTool 同一份校验：不通过就跳过——不渲染卡片、不阻塞输入，
+      // 更不能让一个坏调用把整个界面崩成错误页（2026-12-28 整页崩溃的直接死因）。
+      if (validateAskParams(b.arguments) !== null) continue;
+      pending.push({ toolCallId: b.id, agentName: sm.agentName, params: b.arguments as AskParams });
     }
   }
   return pending;
@@ -159,10 +174,11 @@ function emptyDraft(): AskDraft {
 	return { mode: "option", selected: new Set(), custom: "", notes: "" };
 }
 
-/** 按问题列表生成空白草稿。 */
-export function initDrafts(params: AskParams): AskDrafts {
+/** 按问题列表生成空白草稿。畸形参数（缺 questions / 非数组）返回空草稿，不抛错。 */
+export function initDrafts(params: AskParams | null | undefined): AskDrafts {
 	const drafts: AskDrafts = {};
-	params.questions.forEach((_, i) => {
+	const questions = hasQuestionList(params) ? params.questions : [];
+	questions.forEach((_, i) => {
 		drafts[i] = emptyDraft();
 	});
 	return drafts;
@@ -190,7 +206,9 @@ export function patchPickOther(d: AskDraft): AskDraft {
 
 /** 草稿 → 提交体。任一问题未作答（普通模式无选中 / 「其他」文字为空）返回 null（不可提交）。
  *  后端契约：/answer 一次提交整个 toolCallId 的全部问题，不能逐问题提交。 */
-export function buildReplyFromDraft(params: AskParams, drafts: AskDrafts): AskReply | null {
+export function buildReplyFromDraft(params: AskParams | null | undefined, drafts: AskDrafts): AskReply | null {
+	// 畸形参数（缺 questions / 非数组 / 空列表）不可提交
+	if (!hasQuestionList(params)) return null;
 	const replies = params.questions.map((_, qi) => {
 		const d = drafts[qi];
 		if (!d) return null;

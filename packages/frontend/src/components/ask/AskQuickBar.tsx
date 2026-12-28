@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api-client";
 import { useTranslation } from "../../i18n/useTranslation";
-import { buildReplyFromDraft, patchPickOption } from "../../store/ask";
+import { buildReplyFromDraft, hasQuestionList, patchPickOption } from "../../store/ask";
 import type { AskDrafts, PendingAsk } from "../../store/ask";
 
 interface Props {
@@ -44,7 +44,7 @@ export function AskQuickBar({
 	const optsRowRef = useRef<HTMLDivElement>(null);
 
 	const params = ask.params;
-	const totalQuestions = params.questions.length;
+	const totalQuestions = hasQuestionList(params) ? params.questions.length : 0;
 
 	// 点 chip 与展开卡片点选项同一套规则（单选替换 / 多选叠加）
 	const toggle = (qi: number, label: string, multi: boolean) =>
@@ -124,6 +124,10 @@ export function AskQuickBar({
 		return () => el.removeEventListener("wheel", onWheel);
 	}, [params]);
 
+	// 畸形参数（questions 缺失/非数组/结构非法）不渲染便签：没有可作答的选项。
+	// 正常路径 selectPendingAsks 已过滤；这里是组件独立使用时的兜底防御。
+	if (!hasQuestionList(params)) return null;
+
 	return (
 		<div
 			className="flex items-center gap-2 h-[42px] px-3 rounded-md border border-hairline bg-surface shadow-sm"
@@ -182,7 +186,7 @@ export function AskQuickBar({
 							<span className="text-tertiary text-[calc(11px*var(--font-scale))] mx-0.5">
 								Q{totalQuestions > 1 ? qi + 1 : ""}
 							</span>
-							{q.options.map((o) => {
+							{(q.options ?? []).map((o) => {
 								const d = drafts[qi];
 								const checked = !!d && d.mode === "option" && d.selected.has(o.label);
 								return (

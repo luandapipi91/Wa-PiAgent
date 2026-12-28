@@ -9,6 +9,7 @@
 
 import type {
 	ExtensionAPI,
+	MessageEndEvent,
 	ToolCallEvent,
 	ToolExecutionEndEvent,
 	UsageRecord,
@@ -90,6 +91,9 @@ const DELEGATE_TIMEOUT_MS = 600_000; // delegate：10 分钟无任何帧才判�
 // 用户停止（delegate）：kernel 侧中止快照轮询——500ms × 最多 10 次 = 5 秒窗口
 const SNAPSHOT_POLL_INTERVAL_MS = 500;
 const SNAPSHOT_POLL_MAX_ATTEMPTS = 10;
+// 单条 assistant 消息允许的工具调用上限（异常输出风暴防护，见下方 message_end 钩子）。
+// 正常一轮回复通常只有几个到十几个工具调用；超过此值视为模型复读/异常输出。
+const MAX_TOOL_CALLS_PER_MESSAGE = 32;
 
 // bridge 偶发断开重试：pi 侧 fetch 的 socket 可能被 Bun 非确定性清理（GC/keep-alive），
 // 断开后重试能恢复长连接（ask 等用户回答期间尤其需要）。重试前校验 signal 未 abort
@@ -944,6 +948,38 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_call", () => {
 		const message = takeDateMessage();
 		if (message) pi.sendMessage(message, { deliverAs: "steer" });
+	});
+
+	// ———— 单条 assistant 消息工具调用数上限（异常输出风暴防护）————
+	// 事故（2026-12-28）：模型一轮复读 5200 个空参 ask_user_question，撞上输出 token 上限
+	// 被截断（stopReason=length）。pi 对截断消息会为每个 toolCall 逐个发
+	// tool_execution_start/end + toolResult 消息事件，内核照单广播 → 前端整页崩溃。
+	// message_end 是 pi 允许替换最终消息的最后时机（替换结果在持久化与 RPC 输出之前生效，
+	// runLoop 也基于替换后的 content 决定执行哪些调用），在此收敛：
+	// - stopReason === "length"：参数可能已被截断，本轮所有工具调用一律不执行；
+	// - 其它 stopReason：只保留前 MAX_TOOL_CALLS_PER_MESSAGE 个正常调用，其余拒绝。
+	// 两种情况都追加一段文本，把丢弃数量告知模型（下一轮上下文可见）与用户（界面可见）。
+	pi.on("message_end", (event: MessageEndEvent) => {
+		const message = event.message;
+		if (!message || message.role !== "assistant" || !Array.isArray(message.content)) return;
+		const toolCalls = message.content.filter((b: any) => b?.type === "toolCall");
+		if (toolCalls.length <= MAX_TOOL_CALLS_PER_MESSAGE) return;
+		const truncated = message.stopReason === "length";
+		const kept = truncated ? [] : toolCalls.slice(0, MAX_TOOL_CALLS_PER_MESSAGE);
+		const keptSet = new Set<unknown>(kept);
+		const dropped = toolCalls.length - kept.length;
+		const content = message.content.filter(
+			(b: any) => b?.type !== "toolCall" || keptSet.has(b),
+		);
+		const notice = truncated
+			? `\n\n⚠️ 输出达到 token 上限被截断：本轮共生成 ${toolCalls.length} 个工具调用（超过单轮上限 ${MAX_TOOL_CALLS_PER_MESSAGE}），已全部忽略、均未执行。请重新发起真正需要的工具调用，并精简本轮输出。`
+			: `\n\n⚠️ 本轮生成 ${toolCalls.length} 个工具调用，超过单轮上限 ${MAX_TOOL_CALLS_PER_MESSAGE}：仅保留并执行前 ${kept.length} 个，其余 ${dropped} 个已拒绝未执行。请下一轮分批发起。`;
+		return {
+			message: {
+				...message,
+				content: [...content, { type: "text" as const, text: notice }],
+			},
+		};
 	});
 
 	// ———— 后台任务回写注入（定制消息通道）————

@@ -5,6 +5,7 @@ import { api } from "../../api-client";
 import { useSessionStore } from "../../store/session";
 import {
 	buildReplyFromDraft,
+	hasQuestionList,
 	initDrafts,
 	patchPickOption,
 	patchPickOther,
@@ -87,6 +88,10 @@ export function AskFormCard({
 
 	// 选「其他」：切到 other 模式（普通选项的选中保留，切回可恢复）。
 	const chooseOther = (qi: number) => patch(qi, patchPickOther);
+
+	// 畸形参数防御（模型异常输出可能给到 {} / 缺 questions 的 ask 调用）：
+	// 这类提问不可作答 → 降级为只读提示卡片，绝不访问 params.questions.* 导致整页崩溃。
+	const invalidParams = !hasQuestionList(params);
 
 	// 「其他」必须输入非空文字；普通模式必须有选中项
 	const reply = buildReplyFromDraft(params, state);
@@ -197,6 +202,44 @@ export function AskFormCard({
 			</span>
 		</div>
 	);
+
+	// 畸形参数（questions 缺失/非数组/结构非法）→ 只读降级卡片。
+	// 一个坏调用不能把整页崩成「应用发生错误」；也不显示可提交表单（内核必然拒绝）。
+	if (invalidParams) {
+		return (
+			<div className={shellClass} data-testid={`ask-card-${toolCallId}`}>
+				{header}
+				<div className="px-4 py-3 space-y-1.5">
+					<span
+						className="block text-[calc(11.5px*var(--font-scale))] text-danger"
+						role="alert"
+						data-testid={`ask-invalid-${toolCallId}`}
+					>
+						{t("ask.errorInvalid")}
+					</span>
+				</div>
+				<div className="flex justify-end gap-2 px-4 py-2 border-t border-hairline">
+					{onCollapse && (
+						<button
+							onClick={onCollapse}
+							className="text-[calc(12px*var(--font-scale))] px-3 py-1 rounded-pill bg-surface-elevated text-secondary border-0 cursor-pointer mr-auto"
+						>
+							{t("ask.collapse")}
+						</button>
+					)}
+					{onDismiss && (
+						<button
+							onClick={() => onDismiss()}
+							className="text-[calc(12px*var(--font-scale))] px-3 py-1 rounded-pill bg-surface-elevated text-secondary border-0 cursor-pointer"
+						>
+							{t("common.close")}
+						</button>
+					)}
+				</div>
+			</div>
+		);
+	}
+
 	const questionLines = params.questions.map((q, qi) => (
 		<div
 			key={qi}
@@ -278,7 +321,7 @@ export function AskFormCard({
 					const s = state[qi];
 					const multi = q.multiSelect === true;
 					const selPreview = [...s.selected]
-						.map((lbl) => q.options.find((o) => o.label === lbl)?.preview)
+						.map((lbl) => q.options?.find((o) => o.label === lbl)?.preview)
 						.find(Boolean);
 					const otherActive = s.mode === "other";
 					return (

@@ -1,10 +1,12 @@
 // packages/kernel/tests/session-history.test.ts
-import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync, utimesSync } from "node:fs";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import {
 	readSessionHistory,
 	computeSessionUsage,
+	trimBurstToolCalls,
+	MAX_HISTORY_TOOL_CALLS_PER_MESSAGE,
 } from "../src/session-history";
 import { errorCodeOf } from "./helpers/kernel-error-code";
 
@@ -967,3 +969,79 @@ test("computeSessionUsage：返回的是拷贝，改返回值不污染缓存", a
   expect((await computeSessionUsage(file)).main.input).toBe(100);
 });
 
+
+// ── 截断工具调用风暴收敛（2026-12-28 整页崩溃事故兜底）──
+describe("trimBurstToolCalls", () => {
+	const emptyAskCall = (i: number) => ({ type: "toolCall", id: `tc-${i}`, name: "ask_user_question", arguments: {} });
+	const askResult = (i: number) => ({ role: "toolResult", toolCallId: `tc-${i}`, toolName: "ask_user_question", content: [{ type: "text", text: "not executed" }], isError: true, timestamp: 3 });
+
+	test("length 截断 + 5200 个空参调用：全部丢弃、对应 toolResult 一并移除、尾部追加说明", () => {
+		const msgs = [
+			{ role: "assistant", content: [{ type: "text", text: "开头" }, ...Array.from({ length: 5200 }, (_, i) => emptyAskCall(i))], stopReason: "length", timestamp: 2 },
+			...Array.from({ length: 5200 }, (_, i) => askResult(i)),
+		];
+		const out = trimBurstToolCalls(msgs);
+		expect(out).toHaveLength(1);
+		const asst = out[0] as any;
+		expect(asst.content.filter((b: any) => b.type === "toolCall")).toHaveLength(0);
+		expect(asst.content[0]).toEqual({ type: "text", text: "开头" });
+		expect(asst.content.at(-1).type).toBe("text");
+		expect(asst.content.at(-1).text).toContain("5200");
+		expect(asst.content.at(-1).text).toContain("token 上限");
+	});
+
+	test("非截断但超限（tool_use）：保留前 32 个调用与对应回执，其余拒绝并说明", () => {
+		const N = 40;
+		const msgs = [
+			{ role: "assistant", content: Array.from({ length: N }, (_, i) => emptyAskCall(i)), stopReason: "tool_use", timestamp: 2 },
+			...Array.from({ length: N }, (_, i) => askResult(i)),
+		];
+		const out = trimBurstToolCalls(msgs);
+		const asst = out[0] as any;
+		const calls = asst.content.filter((b: any) => b.type === "toolCall");
+		expect(calls).toHaveLength(MAX_HISTORY_TOOL_CALLS_PER_MESSAGE);
+		expect(calls.at(-1).id).toBe(`tc-${MAX_HISTORY_TOOL_CALLS_PER_MESSAGE - 1}`);
+		const results = out.filter((m: any) => m.role === "toolResult");
+		expect(results).toHaveLength(MAX_HISTORY_TOOL_CALLS_PER_MESSAGE);
+		expect(results.every((r: any) => Number(r.toolCallId.slice(3)) < MAX_HISTORY_TOOL_CALLS_PER_MESSAGE)).toBe(true);
+		expect(asst.content.at(-1).text).toContain("40");
+	});
+
+	test("未超限：原样返回同一数组引用", () => {
+		const msgs = [{ role: "assistant", content: [emptyAskCall(0)], stopReason: "tool_use" }];
+		expect(trimBurstToolCalls(msgs)).toBe(msgs);
+	});
+});
+
+test("readSessionHistory：已落盘的截断工具调用风暴被收敛展示（JSONL 原文不动）", async () => {
+	const file = join(dir, "burst.jsonl");
+	const lines: string[] = [JSON.stringify({ type: "session", version: 3, id: "uuid-burst" })];
+	let parent: string | null = null;
+	const add = (m: any) => {
+		const id = `e${lines.length}`;
+		lines.push(JSON.stringify({ type: "message", id, parentId: parent, timestamp: new Date(1000 + lines.length).toISOString(), message: m }));
+		parent = id;
+	};
+	add({ role: "user", content: [{ type: "text", text: "review" }], timestamp: 1 });
+	const N = 60;
+	add({
+		role: "assistant",
+		content: Array.from({ length: N }, (_, i) => ({ type: "toolCall", id: `tc-${i}`, name: "ask_user_question", arguments: {} })),
+		stopReason: "length",
+		timestamp: 2,
+	});
+	for (let i = 0; i < N; i++) {
+		add({ role: "toolResult", toolCallId: `tc-${i}`, toolName: "ask_user_question", content: [{ type: "text", text: "not executed" }], isError: true, timestamp: 3 });
+	}
+	writeFileSync(file, lines.join("\n"));
+
+	const history = (await readSessionHistory(file)) as any[];
+	// user + assistant（toolResult 全部是无主结果被剔除；被裁掉的调用不再触发 dangling ask 对账）
+	expect(history).toHaveLength(2);
+	const asst = history[1];
+	expect(asst.content.filter((b: any) => b.type === "toolCall")).toHaveLength(0);
+	expect(asst.content.at(-1).text).toContain("60");
+	// 文件原文不动
+	const raw = readFileSync(file, "utf8");
+	expect(raw).toContain(`"tc-59"`);
+});

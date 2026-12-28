@@ -680,3 +680,37 @@ describe("AskFormCard 提交超时重试 / 重试耗尽自动取消", () => {
 		expect(cancelCalls()).toHaveLength(0);
 	});
 });
+
+describe("AskFormCard 畸形参数降级", () => {
+	it("params={}（缺 questions）：不抛错，渲染只读提示卡片（无提交/取消），可关闭", () => {
+		let dismissed = false;
+		expect(() =>
+			render(
+				<AskFormCard
+					sessionId="s1"
+					toolCallId="bad1"
+					params={{} as any}
+					onDismiss={() => (dismissed = true)}
+				/>,
+			),
+		).not.toThrow();
+		expect(screen.getByTestId("ask-invalid-bad1")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "提交" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+		expect(dismissed).toBe(true);
+	});
+
+	it("params.questions 是字符串：同样降级不崩", () => {
+		expect(() =>
+			render(
+				<AskFormCard
+					sessionId="s1"
+					toolCallId="bad2"
+					params={{ questions: "nope" } as any}
+				/>,
+			),
+		).not.toThrow();
+		expect(screen.getByTestId("ask-invalid-bad2")).toBeTruthy();
+	});
+});

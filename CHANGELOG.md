@@ -1,3 +1,6 @@
+## 2026-12-28
+- fix(frontend,kernel): 修复模型异常输出数千个空参 ask_user_question 导致前端整页「应用发生错误」（Cannot read properties of undefined (reading 'forEach')）——前端 selectPendingAsks 用内核同源校验过滤畸形调用（不渲染卡片、不阻塞输入），initDrafts/buildReplyFromDraft 容忍缺失 questions，AskFormCard 降级只读提示卡片、AskQuickBar 不渲染；内核 pi 桥扩展在 message_end 增量收敛超限工具调用（单条 assistant 消息 >32 个：stopReason=length 全部忽略、其它保留前 32 个，尾部追加说明文本，从源头杜绝逐调用 tool_execution_start/end + toolResult 事件风暴）；history 回读 readSessionHistory/内核消息快照对已落盘的畸形调用与无主回执做展示层收敛（JSONL 原文不动）。测试：kernel 单测（bridge-message-end 4 例、session-history +4 例）、真实 pi 假 LLM 集成 2 例（length 40 调用零事件 / tool_calls 40 调用仅执行 32）、前端组件与单测（store-ask +4、AskFormCard +2、AskDock +2、AskQuickBar +1）、E2E 3 例（真实 5200 调用历史回读 + 原始畸形消息 + 混合合法提问）全过
+
 ## 2026-12-26
 - fix(frontend): MCP 连接器「未检测到可用浏览器」提示去掉误导的「Edge」——agent-browser 的浏览器探测只认 Chrome / Chrome Canary / Chromium / Brave，根本不检测 Edge（Windows 新机默认只带 Edge 时必现此提示，且 doctor 无视 AGENT_BROWSER_EXECUTABLE_PATH）；文案改为「支持 Chrome / Chromium / Brave」并提示点「安装浏览器」下载，纯 i18n 文案改动不动逻辑
 

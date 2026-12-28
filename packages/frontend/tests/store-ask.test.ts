@@ -205,3 +205,39 @@ describe("classifyAsk：双检状态 → 卡片该用什么形态", () => {
 		expect(classifyAsk(undefined)).toBe("stale");
 	});
 });
+
+// ── 畸形 ask 参数防御（2026-12-28 整页崩溃：args={} 的 ask_user_question 导致 forEach undefined）──
+describe("畸形参数防御：空参 ask_user_question 不崩界面", () => {
+  it("selectPendingAsks：arguments={} / 缺 questions / 空数组 / 非数组 都不算 pending", () => {
+    const msgs = [assistantMsg([
+      { type: "toolCall", id: "bad-1", name: "ask_user_question", arguments: {} },
+      { type: "toolCall", id: "bad-2", name: "ask_user_question" },
+      { type: "toolCall", id: "bad-3", name: "ask_user_question", arguments: { questions: [] } },
+      { type: "toolCall", id: "bad-4", name: "ask_user_question", arguments: { questions: "nope" } },
+      askCall,
+    ])];
+    const pending = selectPendingAsks(msgs);
+    expect(pending).toHaveLength(1);
+    expect(pending[0].toolCallId).toBe("tc1");
+  });
+
+  it("selectPendingAsks：5200 个空参调用（真实事故形态）全部忽略，不返回任何 pending", () => {
+    const msgs = [assistantMsg(
+      Array.from({ length: 5200 }, (_, i) => ({ type: "toolCall", id: `bad-${i}`, name: "ask_user_question", arguments: {} })),
+    )];
+    expect(selectPendingAsks(msgs)).toHaveLength(0);
+  });
+
+  it("initDrafts：params 为 {} / null / undefined / questions 非数组 → 返回空草稿、不抛错", () => {
+    expect(initDrafts({} as any)).toEqual({});
+    expect(initDrafts(null)).toEqual({});
+    expect(initDrafts(undefined)).toEqual({});
+    expect(initDrafts({ questions: "x" } as any)).toEqual({});
+  });
+
+  it("buildReplyFromDraft：畸形参数返回 null（不可提交），空 questions 也不返回空回复", () => {
+    expect(buildReplyFromDraft({} as any, {})).toBeNull();
+    expect(buildReplyFromDraft(null, {})).toBeNull();
+    expect(buildReplyFromDraft({ questions: [] }, {})).toBeNull();
+  });
+});

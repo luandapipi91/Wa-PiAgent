@@ -941,6 +941,7 @@ const en = {
 		customAnswerPlaceholder: "Enter a custom answer…",
 		notesLabel: "Notes (optional)",
 		errorStale: "This question has expired. Please re-ask.",
+		errorInvalid: "Malformed question parameters; cannot answer (you can close this card).",
 		errorCancel: "Cancel failed, please retry.",
 		errorSubmit: "Submit failed, please retry.",
 		accepted: "Submitted. Waiting for the agent to acknowledge.",
