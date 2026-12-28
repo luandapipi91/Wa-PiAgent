@@ -1,3 +1,6 @@
+## 2026-12-29
+- fix(kernel): 后台任务偶发永久停在「运行中」——BackgroundTaskManager.start 在 spawn 后先 await 回写 pid 才挂 close/error 监听，echo/exit 等快命令在慢盘上可能于 await 期间退出而丢 close 事件；改为登记后同步挂监听，新增 entry.ready 让 settle / terminateEntry 等首次落盘完成再写终态（防首次写盘回盖终态）；测试：background-tasks 40 pass、background-task-deliver/tools/scheduler 84 pass、kernel typecheck 过；macOS 发版门禁连续 4 次随机超时此类用例（echo hi / exit / clearFinished）由此根治
+
 ## 2026-12-28
 - chore(release): 0.14.3 发版物料——版本号 0.14.2→0.14.3；RELEASE_NOTES.md 与 version-history.json 首条按 v0.14.2..HEAD 用户可感知改动编写：pi 引擎升级至 1.12.0（新增模型、渲染/命令提速、路径与 OAuth 修复、semver ReDoS）、MCP 连接器浏览器提示修正、畸形 ask 参数与截断工具调用风暴防御
 - chore(kernel): pi 引擎三件套 1.10.0 → 1.12.0（三包精确钉版齐步，无业务代码适配；pi-version-alignment 注释同步 1.12.0）——1.11 带来长对话/长提示渲染提速（流式帧按开销节流、未变组件零重算、千行提示上移 365ms→0.5ms、撤销历史上限 1000 步）、新模型（Claude Opus/Sonnet 5.6、Gemini Helium 等）、models.json 支持决策/图像模型类型、文件工具保留 @ 开头路径与 Unicode 空格、Windows bash/powershell 命令启动省 ~100–250ms、provider 路由与 OAuth 凭证刷新修复；1.12 修 semver 版本区间解析 ReDoS（semver 7.8.6）与 bash 超时计时文案；验证：kernel 全量 4101 pass / 2 fail（均为既有本机环境项：%TEMP%/package.json 干扰 tui-command-filter、npx 冷下载超时 mcp-probe，单跑均通过）、全仓 typecheck 0、desktop sidecar/运行时依赖 42 pass、浏览器 E2E app-flow 3 pass 1 skip

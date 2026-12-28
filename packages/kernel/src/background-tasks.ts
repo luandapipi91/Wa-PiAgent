@@ -147,6 +147,8 @@ interface RunningEntry {
 	record: BackgroundTaskRecord;
 	child: ChildProcess;
 	fd: number;
+	/** 启动后回写 pid 的首次落盘 Promise：settle 等它完成后再写终态，避免互相覆盖 */
+	ready: Promise<void>;
 	timer?: ReturnType<typeof setTimeout>;
 	/** 超时触发标记：settle 时据此置 timeout 状态（timeout 不能直接改 status，否则 settle 会误判为已终态） */
 	timedOut?: boolean;
@@ -287,14 +289,16 @@ export class BackgroundTaskManager {
 		}
 
 		record.pid = child.pid;
-		// 先登记再回写 pid：回写失败时进程仍在跟踪中（后续 settle 正常），只告警不抛
-		const entry: RunningEntry = { record, child, fd };
+		// 先登记并同步挂好 close/error 监听，再 await 回写 pid：快命令（echo hi / exit 1）
+		// 可能在回写 await 期间就已退出，等回写完成才挂监听会丢掉 close 事件 → 任务永远
+		// 停在 running（mac 全量测试批上表现为后台任务用例 15s 超时）。
+		// 回写失败时进程仍在跟踪中（后续 settle 正常），只告警不抛。
+		let resolveReady!: () => void;
+		const ready = new Promise<void>((resolve) => {
+			resolveReady = resolve;
+		});
+		const entry: RunningEntry = { record, child, fd, ready };
 		this.running.set(id, entry);
-		try {
-			await atomicWrite(taskJsonPath(record), JSON.stringify(record)); // 回写 pid
-		} catch (err) {
-			console.warn(`[background-tasks] 回写 pid 失败（任务仍被跟踪）${id}:`, err);
-		}
 
 		child.on("error", (err) => {
 			if (!record.pid) {
@@ -311,6 +315,14 @@ export class BackgroundTaskManager {
 		});
 		// 用 close 而非 exit：close 在 stdio 结束后触发，settle 读 .log 尾部时字节已全部落盘
 		child.on("close", (code, signal) => void this.settle(id, code, signal));
+
+		try {
+			await atomicWrite(taskJsonPath(record), JSON.stringify(record)); // 回写 pid
+		} catch (err) {
+			console.warn(`[background-tasks] 回写 pid 失败（任务仍被跟踪）${id}:`, err);
+		} finally {
+			resolveReady();
+		}
 
 		if (input.timeoutSec && input.timeoutSec > 0) {
 			const timer = setTimeout(() => {
@@ -644,6 +656,8 @@ export class BackgroundTaskManager {
 			clearTimeout(entry.timer);
 			entry.timer = undefined;
 		}
+		// 等启动期 pid 回写完成后才写终态，避免首次写盘晚一步把终态覆盖回 running
+		await entry.ready;
 		await atomicWrite(taskJsonPath(rec), JSON.stringify(rec)).catch(() => {});
 		this.broadcast(changedEvent(rec));
 		return rec;
@@ -675,6 +689,9 @@ export class BackgroundTaskManager {
 	): Promise<void> {
 		const entry = this.running.get(taskId);
 		if (!entry) return;
+		// 快命令可能在 pid 回写 await 期间就 close：先等首次落盘完成再改终态，
+		// 否则首次写盘可能晚一步把终态覆盖回 running（快慢磁盘竞态）。
+		await entry.ready;
 		const rec = entry.record;
 		this.cleanupEntry(entry); // clearTimeout + 关 fd + 从内存移除
 		if (rec.status !== "running") return; // 只 settle 一次
