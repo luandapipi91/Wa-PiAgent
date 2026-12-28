@@ -1,4 +1,5 @@
 ## 2026-12-29
+- chore(release): 0.14.3 发版物料补充——RELEASE_NOTES.md 与 version-history.json 首条补入后台任务偶发卡「运行中」修复说明并把版本历史日期改为 2026-12-29（版本号仍 0.14.3，本次发版含 pi 引擎 1.12.0 + 后台任务竞态修复）
 - fix(kernel): 后台任务偶发永久停在「运行中」——BackgroundTaskManager.start 在 spawn 后先 await 回写 pid 才挂 close/error 监听，echo/exit 等快命令在慢盘上可能于 await 期间退出而丢 close 事件；改为登记后同步挂监听，新增 entry.ready 让 settle / terminateEntry 等首次落盘完成再写终态（防首次写盘回盖终态）；测试：background-tasks 40 pass、background-task-deliver/tools/scheduler 84 pass、kernel typecheck 过；macOS 发版门禁连续 4 次随机超时此类用例（echo hi / exit / clearFinished）由此根治
 
 ## 2026-12-28
