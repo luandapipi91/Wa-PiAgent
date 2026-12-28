@@ -102,7 +102,10 @@ test("有 pending ask（thinking）→ 显示问号，不显示 spinner", () => 
                     {
                       question: "Q?",
                       header: "h",
-                      options: [{ label: "A", description: "x" }],
+                      options: [
+                        { label: "A", description: "x" },
+                        { label: "B", description: "y" },
+                      ],
                     },
                   ],
                 },
