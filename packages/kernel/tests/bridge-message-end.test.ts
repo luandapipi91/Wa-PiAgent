@@ -84,11 +84,11 @@ describe("message_end 工具调用数量上限", () => {
 		expect(content.filter((b: any) => b.type === "toolCall")).toHaveLength(5200);
 	});
 
-	test("正常完成但超限（tool_use）：保留前 32 个调用，其余拒绝并说明数量", async () => {
+	test("正常完成但超限（tool_use）：超过 256 才收敛，保留前 256 个调用，其余拒绝并说明数量", async () => {
 		const handlers = await loadHandlers();
 		const message: any = {
 			role: "assistant",
-			content: Array.from({ length: 40 }, (_, i) => toolCall(i)),
+			content: Array.from({ length: 300 }, (_, i) => toolCall(i)),
 			stopReason: "tool_use",
 			timestamp: 1,
 		};
@@ -96,20 +96,37 @@ describe("message_end 工具调用数量上限", () => {
 			await handlers["message_end"][0]({ type: "message_end", message })
 		).message;
 		const calls = out.content.filter((b: any) => b.type === "toolCall");
-		expect(calls).toHaveLength(32);
+		expect(calls).toHaveLength(256);
 		expect(calls[0].id).toBe("tc-0");
-		expect(calls[31].id).toBe("tc-31");
+		expect(calls[255].id).toBe("tc-255");
 		const notice = out.content.at(-1);
 		expect(notice.type).toBe("text");
-		expect(notice.text).toContain("40");
-		expect(notice.text).toContain("8");
+		expect(notice.text).toContain("300");
+		expect(notice.text).toContain("44");
 	});
 
-	test("未超限（≤32 个）不替换：保持 pi 原行为", async () => {
+	test("正常并行（40 个调用，length 或 tool_use）不被当成异常：不替换，保持 pi 原行为", async () => {
+		const handlers = await loadHandlers();
+		for (const stopReason of ["length", "tool_use"] as const) {
+			const message: any = {
+				role: "assistant",
+				content: Array.from({ length: 40 }, (_, i) => toolCall(i)),
+				stopReason,
+				timestamp: 1,
+			};
+			const ret = await handlers["message_end"][0]({
+				type: "message_end",
+				message,
+			});
+			expect(ret).toBeUndefined();
+		}
+	});
+
+	test("边界：恰好 256 个调用不替换", async () => {
 		const handlers = await loadHandlers();
 		const message: any = {
 			role: "assistant",
-			content: Array.from({ length: 32 }, (_, i) => toolCall(i)),
+			content: Array.from({ length: 256 }, (_, i) => toolCall(i)),
 			stopReason: "length",
 			timestamp: 1,
 		};

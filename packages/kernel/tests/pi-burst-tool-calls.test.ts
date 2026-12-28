@@ -6,10 +6,10 @@
 //
 // 本测试用本地假 OpenAI SSE 服务器 + 真 pi --mode rpc（与 pi-tool-contract.test.ts 同套路），
 // 验证 wa-pi-bridge 扩展的 message_end 钩子确实在 pi 运行时生效：
-// - finish_reason=length + 40 个 tool calls → 全部不执行（0 个 tool_execution_start），
-//   消息被替换为文本提示（含数量），RPC 事件流不再有 40 条回执风暴；
-// - finish_reason=tool_calls + 40 个 tool calls → 只保留前 32 个执行（32 对事件），
-//   其余 8 个被拒绝并在消息文本里说明。
+// - finish_reason=length + 300 个 tool calls → 全部不执行（0 个 tool_execution_start），
+//   消息被替换为文本提示（含数量），RPC 事件流不再有 300 条回执风暴；
+// - finish_reason=tool_calls + 300 个 tool calls → 只保留前 256 个执行（256 对事件），
+//   其余 44 个被拒绝并在消息文本里说明。
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,7 +34,7 @@ function sseChunk(delta: any, finish: string | null): string {
 	})}\n\n`;
 }
 
-/** 40 个 read 调用（合法内置工具，args 完整），id 依次 call_0..call_39。 */
+/** 300 个 read 调用（合法内置工具，args 完整），id 依次 call_0..call_299。 */
 function burstToolCalls(n: number): any[] {
 	return Array.from({ length: n }, (_, i) => ({
 		name: "read",
@@ -42,7 +42,7 @@ function burstToolCalls(n: number): any[] {
 	}));
 }
 
-const BURST = 40;
+const BURST = 300;
 
 async function runBurst(opts: {
 	finishReason: "length" | "tool_calls";
@@ -196,7 +196,7 @@ describe("真实 pi：单条 assistant 消息工具调用上限（message_end �
 		).events;
 	}, 180_000);
 
-	test("finish_reason=length + 40 个 tool calls：一个都不执行，事件流无回执风暴，消息带截断提示", () => {
+	test("finish_reason=length + 300 个 tool calls：一个都不执行，事件流无回执风暴，消息带截断提示", () => {
 		const starts = lengthEvents.filter(
 			(e) => e.type === "tool_execution_start",
 		);
@@ -221,20 +221,20 @@ describe("真实 pi：单条 assistant 消息工具调用上限（message_end �
 		expect(
 			assistantEnd.message.content.some((b: any) => b.type === "toolCall"),
 		).toBe(false);
-		expect(assistantEnd.message.content.at(-1).text).toContain("40");
+		expect(assistantEnd.message.content.at(-1).text).toContain("300");
 	});
 
-	test("finish_reason=tool_calls + 40 个 tool calls：只执行前 32 个，其余 8 个被拒绝", () => {
+	test("finish_reason=tool_calls + 300 个 tool calls：只执行前 256 个，其余 44 个被拒绝", () => {
 		const starts = toolEvents.filter((e) => e.type === "tool_execution_start");
 		const ends = toolEvents.filter((e) => e.type === "tool_execution_end");
-		expect(starts).toHaveLength(32);
-		expect(ends).toHaveLength(32);
+		expect(starts).toHaveLength(256);
+		expect(ends).toHaveLength(256);
 		const startedIds = starts.map((e) => e.toolCallId);
 		expect(startedIds).toContain("call_0");
-		expect(startedIds).toContain("call_31");
-		expect(startedIds).not.toContain("call_32");
-		expect(startedIds).not.toContain("call_39");
-		// 第一条 assistant 消息保留 32 个 toolCall + 拒绝说明
+		expect(startedIds).toContain("call_255");
+		expect(startedIds).not.toContain("call_256");
+		expect(startedIds).not.toContain("call_299");
+		// 第一条 assistant 消息保留 256 个 toolCall + 拒绝说明
 		const firstAssistant = toolEvents.find(
 			(e) =>
 				e.type === "message_end" &&
@@ -246,10 +246,10 @@ describe("真实 pi：单条 assistant 消息工具调用上限（message_end �
 		const toolCallBlocks = firstAssistant.message.content.filter(
 			(b: any) => b.type === "toolCall",
 		);
-		expect(toolCallBlocks).toHaveLength(32);
+		expect(toolCallBlocks).toHaveLength(256);
 		const notice = firstAssistant.message.content.at(-1);
 		expect(notice.type).toBe("text");
-		expect(notice.text).toContain("40");
-		expect(notice.text).toContain("8");
+		expect(notice.text).toContain("300");
+		expect(notice.text).toContain("44");
 	});
 });

@@ -158,8 +158,9 @@ function injectTurnElapsedMs(msgs: AgentMessage[]): AgentMessage[] {
 	return msgs;
 }
 
-/** 展示层单条 assistant 消息的工具调用上限（与 wa-pi-bridge 扩展的 message_end 裁剪同值）。 */
-export const MAX_HISTORY_TOOL_CALLS_PER_MESSAGE = 32;
+/** 展示层单条 assistant 消息的工具调用上限（与 wa-pi-bridge 扩展的 message_end 裁剪同值）。
+ *  256 远高于正常并行量（一轮调几十个工具很常见，不能误伤），只兜模型复读式异常输出。 */
+export const MAX_HISTORY_TOOL_CALLS_PER_MESSAGE = 256;
 
 /**
  * 展示层收敛「截断的工具调用风暴」（2026-12-28 事故的历史会话兜底）。

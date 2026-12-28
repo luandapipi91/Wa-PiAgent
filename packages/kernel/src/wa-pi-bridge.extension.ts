@@ -92,8 +92,9 @@ const DELEGATE_TIMEOUT_MS = 600_000; // delegate：10 分钟无任何帧才判�
 const SNAPSHOT_POLL_INTERVAL_MS = 500;
 const SNAPSHOT_POLL_MAX_ATTEMPTS = 10;
 // 单条 assistant 消息允许的工具调用上限（异常输出风暴防护，见下方 message_end 钩子）。
-// 正常一轮回复通常只有几个到十几个工具调用；超过此值视为模型复读/异常输出。
-const MAX_TOOL_CALLS_PER_MESSAGE = 32;
+// 注意阈值必须远高于正常并行量：一轮回复并行调几十个工具（批量读文件/搜索/子代理）很常见，
+// 不能被当成异常。256 在正常并行上限之上留足余量，又能兜住模型复读式输出（本次事故 5200 个）。
+const MAX_TOOL_CALLS_PER_MESSAGE = 256;
 
 // bridge 偶发断开重试：pi 侧 fetch 的 socket 可能被 Bun 非确定性清理（GC/keep-alive），
 // 断开后重试能恢复长连接（ask 等用户回答期间尤其需要）。重试前校验 signal 未 abort

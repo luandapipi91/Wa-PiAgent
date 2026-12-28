@@ -990,8 +990,8 @@ describe("trimBurstToolCalls", () => {
 		expect(asst.content.at(-1).text).toContain("token 上限");
 	});
 
-	test("非截断但超限（tool_use）：保留前 32 个调用与对应回执，其余拒绝并说明", () => {
-		const N = 40;
+	test("非截断但超限（tool_use）：超过 256 才收敛，保留前 256 个调用与对应回执，其余拒绝并说明", () => {
+		const N = 300;
 		const msgs = [
 			{ role: "assistant", content: Array.from({ length: N }, (_, i) => emptyAskCall(i)), stopReason: "tool_use", timestamp: 2 },
 			...Array.from({ length: N }, (_, i) => askResult(i)),
@@ -1004,12 +1004,14 @@ describe("trimBurstToolCalls", () => {
 		const results = out.filter((m: any) => m.role === "toolResult");
 		expect(results).toHaveLength(MAX_HISTORY_TOOL_CALLS_PER_MESSAGE);
 		expect(results.every((r: any) => Number(r.toolCallId.slice(3)) < MAX_HISTORY_TOOL_CALLS_PER_MESSAGE)).toBe(true);
-		expect(asst.content.at(-1).text).toContain("40");
+		expect(asst.content.at(-1).text).toContain("300");
 	});
 
-	test("未超限：原样返回同一数组引用", () => {
-		const msgs = [{ role: "assistant", content: [emptyAskCall(0)], stopReason: "tool_use" }];
-		expect(trimBurstToolCalls(msgs)).toBe(msgs);
+	test("正常并行（40 个调用）与边界 256 个不算异常：原样返回同一数组引用", () => {
+		for (const n of [40, 256]) {
+			const msgs = [{ role: "assistant", content: Array.from({ length: n }, (_, i) => emptyAskCall(i)), stopReason: "tool_use" }];
+			expect(trimBurstToolCalls(msgs)).toBe(msgs);
+		}
 	});
 });
 
@@ -1023,7 +1025,7 @@ test("readSessionHistory：已落盘的截断工具调用风暴被收敛展示�
 		parent = id;
 	};
 	add({ role: "user", content: [{ type: "text", text: "review" }], timestamp: 1 });
-	const N = 60;
+	const N = 300;
 	add({
 		role: "assistant",
 		content: Array.from({ length: N }, (_, i) => ({ type: "toolCall", id: `tc-${i}`, name: "ask_user_question", arguments: {} })),
@@ -1040,8 +1042,8 @@ test("readSessionHistory：已落盘的截断工具调用风暴被收敛展示�
 	expect(history).toHaveLength(2);
 	const asst = history[1];
 	expect(asst.content.filter((b: any) => b.type === "toolCall")).toHaveLength(0);
-	expect(asst.content.at(-1).text).toContain("60");
+	expect(asst.content.at(-1).text).toContain("300");
 	// 文件原文不动
 	const raw = readFileSync(file, "utf8");
-	expect(raw).toContain(`"tc-59"`);
+	expect(raw).toContain(`"tc-299"`);
 });
