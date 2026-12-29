@@ -189,8 +189,8 @@ const EST_ROW_BASE_USER = 55; // user 气泡内边距（无元信息行，实测
 const EST_ROW_BASE_ASSISTANT = 51; // assistant 折叠行：元信息行 + 正文气泡内边距（实测 3 段正文 184px）
 const EST_ROW_BASE_ASSISTANT_BARE = EST_ROW_META; // assistant 无正文行只有元信息（实测「本轮过程 · N 个步骤」一行 51px）
 const EST_ROW_BASE_DEFAULT = 28; // 其它角色（无元信息行）
-const EST_LINE_HEIGHT = 25; // 正文单行高度（实测普通段落 13.5px × 1.55 + 段内边距约 25px）
-const EST_PARA_GAP = 18; // 空行分隔的段落间距（实测 600 段长消息约 41.8px/段 = 25 行高 + 18 间距）
+const EST_LINE_HEIGHT = 22; // 正文单行高度（2026-12-29 实测：14px × 1.6 = 22.4px；旧值 25 按已废弃字号估的，每行虚高 2.6px）
+const EST_PARA_GAP = 16; // 空行分隔的段落间距（2026-12-29 实测 <p> margin-bottom 16px；与行高合计 38.4px/段，旧值 43 高估 ~11%）
 const EST_CJK_PER_LINE = 80; // 正文每行可容纳的字符数（中文正文约 55；代码/JSON/日志行短且换行密集，按 80 避免把单行再折成多行）
 const EST_NOTICE_HEIGHT = 56; // 系统提示行（extension_notify 等居中提示）
 const EST_TURN_SUMMARY = 30; // TurnSummary 折叠摘要行（「本轮过程 · N 个步骤」）
