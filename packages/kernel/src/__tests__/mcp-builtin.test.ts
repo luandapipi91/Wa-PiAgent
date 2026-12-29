@@ -3,7 +3,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpFile } from "../mcp-file";
-import { builtinAgentBrowserEntry } from "../mcp-builtin";
+import { BUILTIN_MCP_DESCRIPTION, builtinAgentBrowserEntry } from "../mcp-builtin";
 
 async function setup() {
   const dir = await mkdtemp(join(tmpdir(), "wa-pi-builtin-"));
@@ -20,7 +20,7 @@ test("缺失时写入内置条目（含 description 与 env 模板）", async ()
     command: "/abs/agent-browser",
     args: ["mcp"],
     exposure: "codemode",
-    description: "浏览器自动化（agent-browser）",
+    description: BUILTIN_MCP_DESCRIPTION,
     env: { AGENT_BROWSER_SESSION: "${WA_PI_BROWSER_SESSION}", AGENT_BROWSER_IDLE_TIMEOUT_MS: "600000" },
   });
 });
@@ -58,4 +58,11 @@ test("全局 mcp.json 损坏时跳过物化，不抛错也不覆写", async () =
   expect(result).toEqual({ created: false, repaired: false });
   // 坏文件原样保留：覆写会把用户自定义条目连同损坏内容一起清掉，等用户修复后下次启动自然补回
   expect(await readFile(globalPath, "utf8")).toBe("{ 损坏的内容");
+});
+
+test("内置 description 为单行 ≤250 字并带无头约束（codemode 命名空间摘要只取首行、截 250 字）", () => {
+  expect(BUILTIN_MCP_DESCRIPTION).not.toContain("\n");
+  expect(BUILTIN_MCP_DESCRIPTION.length).toBeLessThanOrEqual(250);
+  expect(BUILTIN_MCP_DESCRIPTION).toContain("浏览器自动化（agent-browser）");
+  expect(BUILTIN_MCP_DESCRIPTION).toContain("不要传 headed:true");
 });
