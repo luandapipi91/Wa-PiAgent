@@ -367,12 +367,18 @@ test("settings.json 语言变化 → 无需下一轮对话即按新语言重刷�
 			join(s.root, "settings.json"),
 			JSON.stringify({ language: "en" }),
 		);
-		const deadline = Date.now() + 3000;
+		// CI（macOS runner）偶发 FSEvents 首事件丢失/延迟：3s 等待在 0.14.3、0.14.4 发版门禁各超时一次
+		// （本机 30ms 必过）。等待上限放宽到 10s，并周期重写同一内容重新触发 change，避开首写竞态。
+		const deadline = Date.now() + 10_000;
 		while (
 			Date.now() < deadline &&
 			!statuses.some(([, t]) => t?.includes("Automation · Off"))
 		) {
-			await new Promise((r) => setTimeout(r, 25));
+			writeFileSync(
+				join(s.root, "settings.json"),
+				JSON.stringify({ language: "en" }),
+			);
+			await new Promise((r) => setTimeout(r, 250));
 		}
 		expect(statuses.some(([, t]) => t?.includes("Automation · Off"))).toBe(true);
 	} finally {
