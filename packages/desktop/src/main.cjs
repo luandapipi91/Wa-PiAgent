@@ -171,18 +171,54 @@ const registryOpts = {
 const CANVAS_BG = "#F5F5F7";
 const BRAND_GREEN = "#4BA26F";
 
-// 「跟随系统」在 Windows 上需区分「系统主题」与「应用主题」：
-// 前端 prefers-color-scheme 默认跟随「应用主题」（AppsUseLightTheme），而用户期望跟随
-// 「系统主题」（SystemUsesLightTheme）。用 shouldUseDarkColorsForSystemIntegratedUI
-// （Windows 上区分两者）显式同步 themeSource，使 prefers-color-scheme 对齐系统主题。
-function syncThemeSource() {
-	try {
-		const sysDark = nativeTheme.shouldUseDarkColorsForSystemIntegratedUI;
-		const target = sysDark ? "dark" : "light";
-		if (nativeTheme.themeSource !== target) {
-			nativeTheme.themeSource = target;
+// Windows「跟随系统」要跟的是「系统模式」（SystemUsesLightTheme，任务栏/开始菜单），
+// 而 prefers-color-scheme 默认跟「应用模式」（AppsUseLightTheme）。不依赖 Electron 的
+// shouldUseDarkColorsForSystemIntegratedUI（首次更新前回退成应用模式；Electron 39–44 在
+// updated 后返回错误/过期值 electron#52308；45+ themeSource 被覆盖时不再发 updated PR #54595），
+// 直接读注册表，并只在检测到变化时改 themeSource 驱动渲染层 prefers-color-scheme。
+// macOS/Linux 无系统/应用之分，保持默认 themeSource='system' 原生跟随（不启动本同步）。
+const {
+	WM_SETTINGCHANGE,
+	WM_THEMECHANGED,
+	readWindowsSystemTheme,
+} = require("./util/win-system-theme.cjs");
+const WIN_THEME_DEBOUNCE_MS = 120;
+let winThemeTarget = null;
+let winThemeDebounceTimer = null;
+async function syncWindowsSystemTheme() {
+	if (process.platform !== "win32") return;
+	const theme = await readWindowsSystemTheme();
+	if (!theme || theme === winThemeTarget) return;
+	winThemeTarget = theme;
+	if (nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme;
+}
+// 一次系统变更会广播给多个窗口、多条消息（SETTINGCHANGE + THEMECHANGED + updated）——
+// 合并 120ms 后再读一次注册表，避免重复起 reg.exe。
+function scheduleWindowsSystemThemeSync() {
+	if (process.platform !== "win32") return;
+	if (winThemeDebounceTimer) clearTimeout(winThemeDebounceTimer);
+	winThemeDebounceTimer = setTimeout(() => {
+		winThemeDebounceTimer = null;
+		void syncWindowsSystemTheme();
+	}, WIN_THEME_DEBOUNCE_MS);
+	winThemeDebounceTimer.unref?.();
+}
+function startWindowsSystemThemeSync() {
+	if (process.platform !== "win32") return;
+	void syncWindowsSystemTheme();
+	// 系统主题/任务栏模式变化时 Windows 向顶层窗口广播 WM_SETTINGCHANGE（ImmersiveColorSet）
+	// 与 WM_THEMECHANGED：直接在窗口 WndProc 上接（Electron hookWindowMessage，Windows 专用），
+	// 纯事件驱动、不轮询，也不依赖 themeSource 被覆盖后 Electron 45+ 不再发的 updated。
+	// updated 与窗口重新获得焦点仅作零开销的补充兜底（窗口消息漏收时补读一次）。
+	app.on("browser-window-created", (_event, win) => {
+		for (const message of [WM_SETTINGCHANGE, WM_THEMECHANGED]) {
+			try {
+				win.hookWindowMessage(message, scheduleWindowsSystemThemeSync);
+			} catch {}
 		}
-	} catch {}
+	});
+	nativeTheme.on("updated", scheduleWindowsSystemThemeSync);
+	app.on("browser-window-focus", scheduleWindowsSystemThemeSync);
 }
 
 let splashWindow = null;
@@ -726,10 +762,9 @@ app.whenReady().then(async () => {
 	} catch (e) {
 		log.error("[crash] 读取 crashpad 状态失败（跳过）", e);
 	}
-	// 「跟随系统」主题：同步系统主题到 themeSource（Windows 区分系统/应用主题），
-	// 并监听系统主题变化（nativeTheme updated）持续同步。
-	syncThemeSource();
-	nativeTheme.on("updated", syncThemeSource);
+	// 「跟随系统」主题：Windows 按系统模式（SystemUsesLightTheme）同步 themeSource；
+	// macOS/Linux 不覆盖 themeSource，由 Electron 原生跟随 OS 明暗变化。
+	startWindowsSystemThemeSync();
 
 	// GPU 信息取证：确认合成到底有没有走硬件加速（vs 软件渲染）。
 	// 注意 log.info 只接受一个参数（log.cjs 的 info: (m) => write(...)），
