@@ -58,12 +58,15 @@ export function bunVersionOf(exe: string): string | null {
   }
 }
 
+/** 单次下载总超时：bun zip 约 70MB，慢速网络（~1.5MB/s）也需近 1 分钟，20s 必超时 */
+export const DEV_BUN_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
 async function downloadToFile(url: string, dest: string): Promise<boolean> {
   try {
     console.log(`[dev] 下载 ${url}`);
     const r = await fetch(url, {
       redirect: "follow",
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(DEV_BUN_DOWNLOAD_TIMEOUT_MS),
     });
     if (!r.ok || !r.body) {
       console.warn(`[dev] HTTP ${r.status} ${url}`);

@@ -7,6 +7,7 @@ import {
   cachedBunPath,
   isUsableBunFile,
   bunVersionOf,
+  DEV_BUN_DOWNLOAD_TIMEOUT_MS,
 } from "../bun-dev-runtime";
 
 const ORIG = { env: { ...process.env }, platform: process.platform };
@@ -100,4 +101,8 @@ test("bunVersionOf: 当前进程 bun 返回版本", async () => {
 
 test("bunVersionOf: 不存在的路径返回 null", async () => {
   expect(await bunVersionOf(join(tmpdir(), "no-such-bun-xyz"))).toBeNull();
+});
+
+test("DEV_BUN_DOWNLOAD_TIMEOUT_MS: 下载总超时 10 分钟（72MB 级 zip 慢速网络也下得完）", () => {
+  expect(DEV_BUN_DOWNLOAD_TIMEOUT_MS).toBe(10 * 60 * 1000);
 });
