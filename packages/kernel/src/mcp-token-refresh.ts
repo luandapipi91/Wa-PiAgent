@@ -96,17 +96,37 @@ function errorMessage(err: unknown): string {
 }
 
 /**
+ * 进程内 single-flight：同一个 (agentDir, key) 的并发刷新共享同一次执行。
+ * 并发探测（如「连接测试」与列表探测同时跑）不再各发一次刷新请求——refresh token 轮换时
+ * 多发一次就可能丢 grant；也不必在文件锁上排队重试。跨进程仍由 proper-lockfile + 锁内重读兜底。
+ */
+const inflightRefresh = new Map<string, Promise<McpTokenRefreshOutcome>>();
+
+/**
  * access token 过期 / 缺失时，用 refresh_token 向授权服务器的 token_endpoint 换新令牌。
  *
  * 返回 `refreshed` 时新 token、新 refresh_token 与新的 tokensExpireAt 已写回 mcp-auth.json
  * （原子替换，保留其它 server 的条目）。其余返回见 {@link McpTokenRefreshOutcome}。
  */
-export async function refreshExpiredMcpAccessToken(
-  opts: RefreshMcpTokenOpts,
-): Promise<McpTokenRefreshOutcome> {
+export function refreshExpiredMcpAccessToken(opts: RefreshMcpTokenOpts): Promise<McpTokenRefreshOutcome> {
   const canonical = normalizeMcpAuthKey(opts.serverUrl);
-  if (!canonical) return { kind: "none" };
+  if (!canonical) return Promise.resolve({ kind: "none" });
   const key = `${mcpNamespace(opts.serverName)}|${canonical}`;
+  const flightKey = `${opts.agentDir}\0${key}`;
+  const running = inflightRefresh.get(flightKey);
+  if (running) return running;
+  const p = doRefreshExpiredMcpAccessToken(opts, canonical, key).finally(() => {
+    if (inflightRefresh.get(flightKey) === p) inflightRefresh.delete(flightKey);
+  });
+  inflightRefresh.set(flightKey, p);
+  return p;
+}
+
+async function doRefreshExpiredMcpAccessToken(
+  opts: RefreshMcpTokenOpts,
+  canonical: string,
+  key: string,
+): Promise<McpTokenRefreshOutcome> {
   const path = join(opts.agentDir, "mcp-auth.json");
   const readEntry = async (): Promise<StoredAuthEntry | undefined> => {
     const all = await readAuthFile(path);
