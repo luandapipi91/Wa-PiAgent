@@ -1,4 +1,5 @@
 ## 2026-12-30
+- chore(release): 0.14.6 发版物料——版本号 0.14.5→0.14.6；RELEASE_NOTES.md 与 version-history.json 首条按 v0.14.5..HEAD 用户可感知改动编写：MCP 状态区分连接失败与授权失败
 - fix(kernel,frontend): MCP 状态区分「连接失败」与「授权失败」——探测只把 401 或 403+WWW-Authenticate insufficient_scope 判 needs-auth，普通 403（权限/网关拦截）归 failed(HTTP 403)；McpServerStatus 新增 needs-auth，连接测试结果保留 needs-auth，卡片显示「需登录」不再落成「连接失败」；测试：kernel mcp-probe +2、mcp-routes-probe +1、frontend store-mcp +1、McpPage +1
 
 ## 2026-12-29
