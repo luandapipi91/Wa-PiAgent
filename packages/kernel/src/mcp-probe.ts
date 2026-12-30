@@ -3,7 +3,8 @@
 // 背景（2026-11-04 设计缺陷修复）：此前「连接测试 / 查看工具」走全量 `pi mcp list --json`，
 // 一台 server 卡住（如 OAuth 刷新挂 60s）就把所有台的测试一起拖死。探测器让单台彻底独立：
 // 纯 fetch / Bun.spawn 实现、单台一个总截止时间、不 import pi SDK（仓库约定 kernel 不引用
-// pi SDK API）、不做 OAuth 刷新（刷新正是可能挂死的环节——token 过期如实报 needs-auth）。
+// pi SDK API）。OAuth：仅在 access token 过期但 refresh_token 还在时做一次刷新（见 mcp-token-refresh，
+// 有 15s 上限且与 pi 同一把刷新锁）；其它情况不做 OAuth 交互——不刷新成功又 401 才如实报 needs-auth。
 //
 // 协议子集（JSON-RPC 2.0，与 pi 连 server 的报文一致）：
 //   → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{...}}        （握手）
@@ -16,6 +17,7 @@ import { join } from "node:path";
 import { WA_PI_DIR, toolParamsFromSchema } from "@wa-pi/shared";
 import type { McpServerConfig, McpToolSummary } from "@wa-pi/shared";
 import { canUseOAuth, mcpNamespace, normalizeMcpAuthKey } from "./mcp-admin";
+import { refreshExpiredMcpAccessToken } from "./mcp-token-refresh";
 import { killProcessTree } from "./process-tree";
 
 export type McpProbeState = "connected" | "needs-auth" | "failed" | "disabled";
@@ -166,7 +168,7 @@ async function readValidToken(
 
 async function probeHttp(
   config: McpServerConfig,
-  deadline: number,
+  timeoutMs: number,
   agentDir: string,
 ): Promise<McpProbeResult> {
   const url = config.url!;
@@ -175,7 +177,22 @@ async function probeHttp(
   let token: string | null = null;
   if (canUseOAuth(config)) {
     token = await readValidToken(agentDir, config.name, url!);
+    if (!token) {
+      // access token 过期/缺失但 refresh_token 还在 → 先刷新：授权没失效，不该让用户重新登录
+      const refreshed = await refreshExpiredMcpAccessToken({
+        agentDir,
+        serverName: config.name,
+        serverUrl: url!,
+      });
+      if (refreshed.kind === "refreshed") token = refreshed.accessToken;
+      else if (refreshed.kind === "needs-auth") {
+        return { state: "needs-auth", tools: [], toolSummaries: [] };
+      } else if (refreshed.kind === "error") return failed(refreshed.error);
+      // none：没有可用的 OAuth 凭据（未登录 / 无 refresh_token）→ 照旧不带 token 探测
+    }
   }
+  // 截止时间从刷新之后起算：刷新是探测的一部分，但它耗掉的时间不该把后续握手挤没
+  const deadline = Date.now() + timeoutMs;
   const buildHeaders = (): Record<string, string> => ({
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
@@ -517,7 +534,7 @@ export async function probeMcpServer(
   const type = config.type ?? (config.url ? "http" : config.command ? "stdio" : undefined);
   if (type === "http" || type === "streamable-http") {
     if (!config.url) return failed("配置缺少 url，无法探测");
-    return probeHttp(config, deadline, agentDir);
+    return probeHttp(config, timeoutMs, agentDir);
   }
   if (type === "stdio") {
     if (!config.command) return failed("配置缺少 command，无法探测");
