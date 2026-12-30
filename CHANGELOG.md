@@ -1,4 +1,5 @@
 ## 2026-12-30
+- chore(release): 0.14.7 正式版发布完成（GitHub Actions「Release」run 52693198452 attempt 1 全绿：全量测试门禁 → mac x64+arm64 + win 签名构建 → 校验签名与清单哈希 → 上传 OSS → tag v0.14.7（84ee4f7f）+ GitHub Release 503526048；发版后核对：线上 latest.yml / latest-mac.yml / version-history.json 首条均为 0.14.7 且 releaseNotes 含本次条目（version-history 172 条与本地逐条一致），5 个线上安装包（exe + 2 zip + 2 dmg）大小与 sha512 全部一致）
 - chore(release): 0.14.7 发版物料——版本号 0.14.6→0.14.7；RELEASE_NOTES.md 与 version-history.json 首条按 v0.14.6..HEAD 用户可感知改动编写：MCP 登录令牌过期自动刷新（含并发防护）
 - test(kernel,frontend): MCP 过期 token 自动刷新的验收测试补全——第 3 层路由测试：/api/mcp/test 遇过期 token+refresh_token → 先刷新再广播 connected（mcp-routes-probe +1，另带真实 HTTP 的 token/MCP mock）；第 4 层 E2E：真实隔离 kernel + Chromium 预置过期凭据（a-old/r-old），POST /api/mcp 后打开 MCP 设置页卡片 data-state=connected（非需登录）、刷新仅 1 次、重载后仍已连接且不再刷新（e2e/mcp-expired-token-refresh.spec.ts，1 passed）；第 2 层组件：本次无前端组件改动
 - fix(kernel): MCP 令牌刷新防并发——进程内 single-flight（同一 agentDir+server 的并发调用共享同一次刷新，10 并发只发 1 次刷新请求）；跨进程与 pi 共用同一把 proper-lockfile 刷新锁：会话已开（pi 正在刷新）时同时打开 MCP 设置页，探测等锁→锁内重读直接用 pi 的新 token，不会抢着刷第二次（refresh token 轮换会丢 grant）；并发测试 3 例（同进程 10 并发/pi 持锁模拟/5 个并发 probe）全过
