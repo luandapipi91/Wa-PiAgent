@@ -797,14 +797,16 @@ describe("stdio 子进程的兜底 cwd（EOVERRIDE 缺陷回归）", () => {
     }));
     try {
       // opts.cwd 指向 /tmp（无冲突 package.json 的干净目录）→ 探测应正常握手
+      // 超时搁宽到 60s：npx 首次冷下载 @upstash/context7-mcp@latest 在 CI 上单靠 15s 不够
+      //（既有 flaky：0.14.4 发版门禁也偶发超时，单跑均过）
       const res = await probeMcpServer(
         { name: "c7", type: "stdio", command: "npx", args: ["-y", "@upstash/context7-mcp@latest"] },
-        { timeoutMs: 15000, cwd: "/tmp" },
+        { timeoutMs: 60000, cwd: "/tmp" },
       );
       expect(res.state).toBe("connected");
       expect(res.tools.length).toBeGreaterThan(0);
     } finally {
       rmSync(badCwd, { recursive: true, force: true });
     }
-  }, 20000);
+  }, 90000);
 });

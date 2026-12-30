@@ -112,6 +112,10 @@ test("连续写入不各起一个定时器：debounce 只到期一次（不叠�
   // 去掉 scheduleIndexPendingMemories 里的 `if (timer) return`（每次写入各起一个定时器）
   // → 本断言收到 3，红；合并成一个待触发任务 → 1。
   expect(scheduleFiresForTest()).toBe(1);
+  // 等这轮定时器触发的回填真正结束再让 afterEach 关库：模块级 running 会把 in-flight 的
+  // indexPendingMemories 共享给下一条用例，若它撞上已关的库（closed database），下一轮的
+  // flush 会直接拿到这个失败 promise，listUnindexed 仍为 5（CI 并行负载下偶发）
+  await flushScheduledIndexForTest();
 });
 
 test.skipIf(modelUnavailable)(

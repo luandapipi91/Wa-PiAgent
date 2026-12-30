@@ -183,10 +183,15 @@ describe("BackgroundTaskManager", () => {
 		expect(cancelled.status).toBe("cancelled");
 		expect(cancelled.cancelledBy).toBe("user");
 		if (process.platform !== "win32") {
-			// 进程组被杀：1s 后 pgrep 找不到 sleep 30（-fx 精确匹配整条命令行，
-			// 避免误伤机器上无关的 sleep 300 等进程）
-			await new Promise((res) => setTimeout(res, 1000));
-			const pg = spawnSync("pgrep", ["-fx", "sleep 30"]);
+			// 进程组被杀：轮询到 pgrep 找不到 sleep 30 为止（最多 5s；原来固定等 1s，
+			// CI 负载下信号送达/进程退出可能晚于 1s 而误报，0.14.6 发版 attempt 2 即为此）；
+			// -fx 精确匹配整条命令行，避免误伤机器上无关的 sleep 300 等进程
+			const deadline = Date.now() + 5000;
+			let pg = spawnSync("pgrep", ["-fx", "sleep 30"]);
+			while (pg.status === 0 && Date.now() < deadline) {
+				await new Promise((res) => setTimeout(res, 100));
+				pg = spawnSync("pgrep", ["-fx", "sleep 30"]);
+			}
 			expect(pg.status).not.toBe(0);
 		}
 	});

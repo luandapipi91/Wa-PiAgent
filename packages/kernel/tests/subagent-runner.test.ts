@@ -484,7 +484,7 @@ test("事件持续到达（tool_execution_update）不断刷新兜底 → 不判
 		cliPath: TOOL_EXEC_UPDATE_PI,
 		runtime: RUNTIME,
 		commandTimeoutMs: 60_000,
-		livenessFallbackMs: 200, // 每 50ms 一个 update，远超兜底窗口也不判死
+		livenessFallbackMs: 1000, // 每 50ms 一个 update，远超兜底窗口也不判死（CI 假 pi 启动慢时 200ms 先被判死，放宽到 1000ms）
 		probeIntervalMs: 100,
 		abortGraceMs: 300,
 		signal: ctrl.signal,
@@ -493,7 +493,7 @@ test("事件持续到达（tool_execution_update）不断刷新兜底 → 不判
 	void resultP.then(() => {
 		returned = true;
 	});
-	await new Promise((r) => setTimeout(r, 800));
+	await new Promise((r) => setTimeout(r, 2000)); // 超过兜底窗口 1000ms：靠每 50ms 的 update 续命
 	expect(returned).toBe(false);
 	ctrl.abort();
 	const result = await resultP;
