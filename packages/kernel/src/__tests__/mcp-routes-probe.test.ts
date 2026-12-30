@@ -214,4 +214,82 @@ describe("MCP 路由：test/listTools 单台独立（不再依赖全量 list）"
       authServer.stop(true);
     }
   });
+
+  test("access token 过期 + refresh_token 有效 → 连接测试先刷新再用新 token，广播 connected（不误报需登录）", async () => {
+    events.length = 0;
+    let tokenCalls = 0;
+    const tokenServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        tokenCalls++;
+        const body = new URLSearchParams(await req.text());
+        if (body.get("grant_type") !== "refresh_token" || body.get("refresh_token") !== "r-old") {
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
+        }
+        return Response.json({ access_token: "a-new", expires_in: 7200 });
+      },
+    });
+    const mcpServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        if (req.headers.get("authorization") !== "Bearer a-new") {
+          return new Response("unauthorized", { status: 401 });
+        }
+        const msg = (await req.json()) as { id?: number; method?: string };
+        if (msg.method === "initialize") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "m", version: "1" } },
+          });
+        }
+        if (msg.method === "tools/list") {
+          return Response.json({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "t1" }] } });
+        }
+        return Response.json({ jsonrpc: "2.0", id: msg.id, result: {} });
+      },
+    });
+    const authPath = join(dir, "mcp-auth.json");
+    try {
+      const url = `http://127.0.0.1:${mcpServer.port}/mcp`;
+      writeFileSync(
+        authPath,
+        JSON.stringify({
+          [`mcp__expired_auth|${url}`]: {
+            tokens: { access_token: "a-old", refresh_token: "r-old" },
+            tokensExpireAt: Date.now() - 60_000,
+            discovery: {
+              authorizationServerUrl: `http://127.0.0.1:${tokenServer.port}`,
+              authorizationServerMetadata: {
+                token_endpoint: `http://127.0.0.1:${tokenServer.port}/oauth/token`,
+                token_endpoint_auth_methods_supported: ["none"],
+              },
+              resourceMetadata: { resource: url },
+            },
+            clientInformation: { client_id: "cid", token_endpoint_auth_method: "none" },
+          },
+        }),
+      );
+      const cfgPath = join(dir, "mcp.json");
+      const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+      cfg.mcpServers["expired_auth"] = { type: "http", url, enabled: true };
+      writeFileSync(cfgPath, JSON.stringify(cfg));
+
+      await handlers.test({ serverName: "expired_auth" });
+      expect(tokenCalls).toBe(1);
+      expect(events.at(-1)).toMatchObject({
+        type: "mcp:testResult",
+        serverName: "expired_auth",
+        success: true,
+        status: "connected",
+        toolCount: 1,
+      });
+    } finally {
+      mcpServer.stop(true);
+      tokenServer.stop(true);
+      rmSync(authPath, { force: true });
+    }
+  });
 });
