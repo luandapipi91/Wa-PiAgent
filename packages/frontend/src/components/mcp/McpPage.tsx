@@ -315,12 +315,13 @@ export function McpPage() {
  *
  *  - stale（清单是上一条缓存）→ 一律「状态未知」，不把可能过期的连接态当成最新
  *  - 测试得到的 `disconnected` 只可能来自 pi 的 `disabled`（kernel test 路由的映射）→ 保持「已停用」
+ *  - `needs-auth` 是授权失败（服务器要求登录）→ 原样显示「需登录」，不能归到「连接失败」
  */
 function effectiveState(
   entry: McpServerEntry,
   s: {
     stale: boolean;
-    serverStatuses: Record<string, "disconnected" | "connected" | "error">;
+    serverStatuses: Record<string, "disconnected" | "connected" | "error" | "needs-auth">;
   },
 ): string | undefined {
   // stale = 本次清单是骨架（状态还在后台并发池里逐台探测）。
@@ -329,6 +330,7 @@ function effectiveState(
   if (s.stale && entry.state === undefined) return undefined;
   const tested = s.serverStatuses[entry.name];
   if (tested === "connected") return "connected";
+  if (tested === "needs-auth") return "needs-auth";
   if (tested === "error") return "failed";
   if (tested === "disconnected") return "disabled";
   return entry.state;

@@ -124,6 +124,17 @@ function errorMessage(err: unknown): string {
 }
 
 /**
+ * 「确需登录」的响应：401，或 403 且 `WWW-Authenticate` 明确要求补授权范围
+ * （RFC 6750 `insufficient_scope`，OAuth step-up）。普通 403 是权限不足/网关拦截，
+ * 不是登录问题——归 failed（HTTP 403），不能显示成「需登录」。与 pi-mcp 的 needsAuthorization 同判据。
+ */
+function needsAuthorization(res: Response): boolean {
+  if (res.status === 401) return true;
+  if (res.status !== 403) return false;
+  return /(?:^|[\s,])error="?insufficient_scope"?/i.test(res.headers.get("www-authenticate") ?? "");
+}
+
+/**
  * 读 `<agentDir>/mcp-auth.json` 里该 server（名 + URL）的**未过期** access_token。
  *
  * 探测不做 OAuth 刷新：token 过期就返回 null（请求将得到 401 → 如实报 needs-auth）。
@@ -215,7 +226,7 @@ async function probeHttp(
         }),
         signal: ac.signal,
       });
-      if (discoverRes.status === 401 || discoverRes.status === 403) {
+      if (needsAuthorization(discoverRes)) {
         return { state: "needs-auth", tools: [], toolSummaries: [] };
       }
       const payload = parseRpcPayload(await discoverRes.text());
@@ -247,7 +258,7 @@ async function probeHttp(
       }),
       signal: ac.signal,
     });
-    if (initRes.status === 401 || initRes.status === 403) {
+    if (needsAuthorization(initRes)) {
       return { state: "needs-auth", tools: [], toolSummaries: [] };
     }
     if (!initRes.ok) {

@@ -2,7 +2,7 @@
 // 与全量 `pi mcp list` 彻底解耦——状态读取层（admin）卡死/失败时，
 // 单台测试仍能独立返回结果（2026-11-04 缺陷：hlk 刷新挂 60s 拖死所有台的测试）。
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMcpHandlers } from "../routes/mcp";
@@ -185,5 +185,33 @@ describe("MCP 路由：test/listTools 单台独立（不再依赖全量 list）"
     expect(last.type).toBe("mcp:testResult");
     expect(last.serverName).toBe("turned-off");
     expect(last.status).toBe("disconnected");
+  });
+
+  test("HTTP 401 → 广播 needs-auth（授权失败 ≠ 连接失败）", async () => {
+    events.length = 0;
+    const authServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("unauthorized", { status: 401 }),
+    });
+    try {
+      const cfgPath = join(dir, "mcp.json");
+      const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+      cfg.mcpServers["auth-401"] = {
+        type: "http",
+        url: `http://127.0.0.1:${authServer.port}/mcp`,
+        enabled: true,
+      };
+      writeFileSync(cfgPath, JSON.stringify(cfg));
+      await handlers.test({ serverName: "auth-401" });
+      expect(events.at(-1)).toMatchObject({
+        type: "mcp:testResult",
+        serverName: "auth-401",
+        success: false,
+        status: "needs-auth",
+      });
+    } finally {
+      authServer.stop(true);
+    }
   });
 });

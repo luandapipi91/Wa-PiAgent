@@ -201,6 +201,22 @@ test("needs-auth 的 server 提示需登录", () => {
   );
 });
 
+test("连接测试结果是 needs-auth → 卡片显示「需登录」，不是「连接失败」", () => {
+  useMcpStore.setState({
+    servers: [{ name: "auth-test", url: "https://x/mcp", state: "failed" }],
+  });
+  useMcpStore.getState().setTestResult({
+    type: "mcp:testResult",
+    serverName: "auth-test",
+    success: false,
+    status: "needs-auth",
+  });
+  render(<McpPage />);
+  const badge = screen.getByTestId("mcp-state-auth-test");
+  expect(badge.textContent).toContain("需登录");
+  expect(badge.textContent).not.toContain("连接失败");
+});
+
 test("pi 未报状态的 server 显示「状态未知」", () => {
   useMcpStore.setState({
     servers: [{ name: "unknown-svr", command: "echo" }],

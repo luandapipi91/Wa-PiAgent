@@ -351,6 +351,19 @@ test("setTestResult 失败（带 code）按字典渲染错误并清 testing 标�
   expect(useMcpStore.getState().errors["dbx"]).not.toContain("mcp.serverNotFound");
 });
 
+test("setTestResult 授权失败（needs-auth）不写连接错误，状态保持 needs-auth", () => {
+  useMcpStore.getState().testConnection("auth-svr");
+  useMcpStore.getState().setTestResult({
+    type: "mcp:testResult",
+    serverName: "auth-svr",
+    success: false,
+    status: "needs-auth",
+  });
+  expect(useMcpStore.getState().testingServers["auth-svr"]).toBeUndefined();
+  expect(useMcpStore.getState().serverStatuses["auth-svr"]).toBe("needs-auth");
+  expect(useMcpStore.getState().errors["auth-svr"]).toBeUndefined();
+});
+
 test("testConnection 清掉上一次错误", () => {
   useMcpStore.setState({ errors: { dbx: "上次失败" } });
   useMcpStore.getState().testConnection("dbx", "p1");

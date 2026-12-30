@@ -28,7 +28,7 @@ export interface McpServerEntry extends McpServerConfig {
   scope?: string;
   /**
    * pi 报的**原始** state 串：connected / failed / needs-auth / disabled / 其它
-   * —— **不是** shared 里的三值联合 `McpServerStatus`（后者只用于本会话内的测试结果）。
+   * —— **不是** shared 里的测试结果联合 `McpServerStatus`（后者只用于本会话内的测试结果）。
    * 缺省 = pi 没报（未连上 / 未受信 / 状态读不到）→ UI 显示「状态未知」。
    */
   state?: string;

@@ -166,8 +166,11 @@ export function toolParamsFromSchema(inputSchema: unknown): McpToolParam[] | und
   return params.length > 0 ? params : undefined;
 }
 
-/** 服务器运行时状态 */
-export type McpServerStatus = "disconnected" | "connected" | "error";
+/**
+ * 连接测试结果的状态：connected 已连上；needs-auth 服务器要求登录（授权失败，不是连接失败）；
+ * disconnected 已停用；error 连接/协议等其它失败。
+ */
+export type McpServerStatus = "disconnected" | "connected" | "error" | "needs-auth";
 
 // ===== WS 协议事件 =====
 

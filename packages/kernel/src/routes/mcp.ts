@@ -255,11 +255,13 @@ export function probeTimeoutFor(config: McpServerConfig): number {
   return type === "stdio" ? PROBE_TIMEOUT_STDIO_MS : PROBE_TIMEOUT_HTTP_MS;
 }
 
-/** `pi mcp list` 的 state → 前端 McpServerStatus（规格 §7：测试/列工具取其 state） */
+/** 探测 state → 前端 McpServerStatus（规格 §7：测试/列工具取其 state） */
 function toServerStatus(state: string | undefined): McpServerStatus {
   if (state === "connected") return "connected";
   // 用户主动关掉的 server pi 会报 state:"disabled"、退出码 0：那不是故障，不该在卡片上标红
   if (state === "disabled") return "disconnected";
+  // 授权失败 ≠ 连接失败：原样保留，前端显示「需登录」而不是「连接失败」
+  if (state === "needs-auth") return "needs-auth";
   return "error";
 }
 

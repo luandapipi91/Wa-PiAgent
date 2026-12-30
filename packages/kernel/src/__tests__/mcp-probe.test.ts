@@ -316,6 +316,33 @@ describe("probeMcpServer", () => {
 			}
 		});
 
+		test("403（权限/网关拦截）→ failed，不是 needs-auth", async () => {
+			const mock = startMockMcpHttp(() => new Response("forbidden", { status: 403 }));
+			try {
+				const res = await probeMcpServer({ name: "forbidden", type: "http", url: `http://127.0.0.1:${mock.port}/mcp` });
+				expect(res.state).toBe("failed");
+				expect(res.error).toContain("403");
+			} finally {
+				mock.close();
+			}
+		});
+
+		test("403 + WWW-Authenticate insufficient_scope → needs-auth（OAuth step-up）", async () => {
+			const mock = startMockMcpHttp(
+				() =>
+					new Response("forbidden", {
+						status: 403,
+						headers: { "WWW-Authenticate": 'Bearer realm="mcp", error="insufficient_scope"' },
+					}),
+			);
+			try {
+				const res = await probeMcpServer({ name: "scope", type: "http", url: `http://127.0.0.1:${mock.port}/mcp` });
+				expect(res.state).toBe("needs-auth");
+			} finally {
+				mock.close();
+			}
+		});
+
 		test("500 → failed + 错误信息", async () => {
 			const mock = startMockMcpHttp(() => new Response("boom", { status: 500 }));
 			try {

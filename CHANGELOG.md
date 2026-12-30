@@ -1,3 +1,6 @@
+## 2026-12-30
+- fix(kernel,frontend): MCP 状态区分「连接失败」与「授权失败」——探测只把 401 或 403+WWW-Authenticate insufficient_scope 判 needs-auth，普通 403（权限/网关拦截）归 failed(HTTP 403)；McpServerStatus 新增 needs-auth，连接测试结果保留 needs-auth，卡片显示「需登录」不再落成「连接失败」；测试：kernel mcp-probe +2、mcp-routes-probe +1、frontend store-mcp +1、McpPage +1
+
 ## 2026-12-29
 - chore(release): 0.14.5 正式版发布完成（GitHub Actions「Release」run 52538972148 attempt 1 全绿：全量测试门禁 → mac x64+arm64 + win 签名构建 → 校验签名与清单哈希 → 上传 OSS → tag v0.14.5（4b0ec982）+ GitHub Release 502535305；发版后核对：线上 latest.yml / latest-mac.yml / version-history.json 首条均为 0.14.5 且 releaseNotes 含本次全部条目（version-history 170 条与本地逐条一致），5 个线上安装包（exe + 2 zip + 2 dmg）大小与 sha512 全部一致）
 - chore(release): 0.14.5 发版物料——版本号 0.14.4→0.14.5；RELEASE_NOTES.md 与 version-history.json 首条按 v0.14.4..HEAD 用户可感知改动编写：「跟随系统」主题双端修复（macOS 原生跟随 / Windows 读注册表事件驱动）、内置浏览器自动化工具描述注入无头约束（不传 headed:true，避免 Chrome 窗口跳到前台）
